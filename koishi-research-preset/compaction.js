@@ -1,12 +1,13 @@
 import { importHostModule } from './host-api.js';
-import { buildSummaryRequest, collectSummary, finalizeCheckpoint, splitResearchConfig } from './compaction-core.js';
+import { buildSummaryRequest, collectSummary, splitResearchConfig } from './compaction-core.js';
+import { summarizeWithLengthRecovery } from './compaction-recovery.js';
 import { archiveCompactionInput } from './compaction-evidence.js';
 
 export const name = 'koishi-research-compaction';
 export const inject = ['loader', 'llm', 'tokenMeter', 'sessions', 'spillStore'];
 
 export async function apply(ctx, config = {}) {
-  const { engineConfig, summaryPolicy } = splitResearchConfig(config);
+  const { engineConfig, summaryPolicy, recoveryPolicy, summaryProfile } = splitResearchConfig(config);
   const [{ BasicCompactionEngine }, { BlockAssembler, LlmError }] = await Promise.all([
     importHostModule(ctx, '@deepseek-ai/dsh-compaction-basic'),
     importHostModule(ctx, '@deepseek-ai/dsh-llm'),
@@ -21,22 +22,25 @@ export async function apply(ctx, config = {}) {
     async summarize(input, agent, signal) {
       signal?.throwIfAborted();
       // Already inside the official transaction. Failure leaves history intact.
-      const { footer } = await archiveCompactionInput({ input, session: agent.session, store, signal });
-      const options = buildSummaryRequest(input, agent, this.config, signal, { summaryPolicy, evidenceFooter: footer });
-      let output;
+      const { footer } = await archiveCompactionInput({ input, session: agent.session, store, signal, summaryProfile });
+      const options = buildSummaryRequest(input, agent, this.config, signal, { summaryPolicy, evidenceFooter: footer, summaryProfile });
       try {
-        output = await collectSummary(this.ctx.llm.stream(options), BlockAssembler, signal);
+        const checkpoint = await summarizeWithLengthRecovery({
+          options, footer, summaryPolicy, recoveryPolicy, summaryProfile, store, signal,
+          run: (request, observation) => collectSummary(this.ctx.llm.stream(request), BlockAssembler, signal, observation),
+        });
+        signal?.throwIfAborted();
+        // Both dispatches use this exact route. Audit/usage belong to the selected
+        // completed stream; recovery evidence records any additional attempt.
+        return { ...checkpoint, llmStreamCall: true, provider: options.provider, model: options.model, maxTokens: options.maxTokens };
       } catch (error) {
+        if (error?.finishKind === 'aborted' || error?.code === 'ABORTED') throw error;
         if (error?.llmFailure) {
           const failure = error.llmFailure;
           throw new LlmError(failure.message, failure.code, failure);
         }
         throw error;
       }
-      signal?.throwIfAborted();
-      // Count the complete custom checkpoint, including both exact locators.
-      const checkpoint = finalizeCheckpoint(output, footer, summaryPolicy);
-      return { ...checkpoint, llmStreamCall: true, provider: options.provider, model: options.model, maxTokens: options.maxTokens };
     }
   }
   // The inherited Config sees only engine fields. Research-only controls have

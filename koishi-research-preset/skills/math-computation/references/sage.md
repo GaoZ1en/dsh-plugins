@@ -1,6 +1,6 @@
 # Sage
 
-环境：SageMath 10.9，含 SymPy 1.14.0；本机 CLI 为 `/usr/local/bin/sage --nodotsage`。例如 `--nodotsage -c 'from sage.all import *; print(factor(123456))'`。代码使用 Python 兼容语法（幂写 `**`），不要依赖预解析或上次调用的变量。
+如本机安装了 SageMath 并可从 PATH 找到，可用 `sage --nodotsage -c 'from sage.all import *; print(factor(123456))'`。代码使用 Python 兼容语法（幂写 `**`），不要依赖预解析或上次调用的变量。
 
 - `mcp__sage__sage_run`：在 `code` 中自包含定义环、域、基、秩、表示标签及待算对象；适合探索与批量计算。
 - `mcp__sage__sage_verify_checks`：`setup` 定义共同环境，`checks` 中每项只有 `label` 与 `condition`。每项必须得到精确的 Python `True` 或 `False`；结果可能为 `passed`、`failed`、`non_boolean` 或 `error`。

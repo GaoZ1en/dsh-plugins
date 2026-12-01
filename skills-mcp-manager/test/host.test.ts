@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import { installExecutor, executeOne } from './sdk.ts'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { connectMcp } from '../src/host.ts'
 
@@ -16,6 +17,7 @@ test('official SDK connection, actual tool call, isolated retest and awaited tea
   new SystemPrompt(ctx, { includeHarnessIdentity: false })
   const serverSections = async () => (await ctx.systemPrompt.assemble()).sections.filter(s => s.name === 'mcp:koishi_fixture')
   new ToolRuntime(ctx)
+  await installExecutor(ctx)
   const trace = join(dir, 'trace.jsonl')
   const config = { name: 'koishi_fixture', enabled: true, transport: 'stdio' as const, command: process.execPath, args: [fileURLToPath(new URL('./fixtures/mcp-stub.mjs', import.meta.url)), trace] }
   const handles: Array<{ dispose(): Promise<void> }> = []
@@ -24,7 +26,7 @@ test('official SDK connection, actual tool call, isolated retest and awaited tea
     assert.equal(live.toolCount(), 1)
     assert.ok(ctx.tools.get('mcp__koishi_fixture__ping'))
     assert.equal((await serverSections()).length, 1, 'real system prompt contains the active server instructions')
-    const result = await ctx.tools.execute({ callId: 'fixture-call' as never, name: 'mcp__koishi_fixture__ping', arguments: { message: 'safe' }, signal: new AbortController().signal })
+    const result = await executeOne(ctx, { callId: 'fixture-call' as never, name: 'mcp__koishi_fixture__ping', arguments: { message: 'safe' }, signal: new AbortController().signal })
     assert.equal(result.isError, false)
     assert.match(JSON.stringify(result.content), /pong:safe/)
     const before = await readFile(trace, 'utf8')

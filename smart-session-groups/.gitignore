@@ -1,0 +1,5 @@
+node_modules/
+.cordis/
+artifacts/
+coverage/
+.DS_Store

@@ -1,0 +1,20 @@
+{
+  "name": "dsh-desk-note-vendor-build",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "keywords": [],
+  "type": "commonjs",
+  "dependencies": {
+    "@codemirror/autocomplete": "6.18.7",
+    "@codemirror/commands": "6.8.1",
+    "@codemirror/lang-markdown": "6.5.0",
+    "@codemirror/language": "6.11.3",
+    "@codemirror/state": "6.5.2",
+    "@codemirror/view": "6.38.6",
+    "@esbuild/darwin-arm64": "0.25.12",
+    "@lezer/markdown": "1.4.3",
+    "katex": "0.19.1"
+  },
+  "private": true
+}

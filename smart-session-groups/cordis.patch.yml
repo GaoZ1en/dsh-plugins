@@ -1,0 +1,5 @@
+# Keep the official workspace provider, conversation input, menus and shortcuts mounted.
+# The client adds only its own sidebar render occurrence and uniquely named child aliases.
+- insert:
+    - id: koishi-smart-session-groups
+      name: '@koishi/dsh-smart-session-groups'

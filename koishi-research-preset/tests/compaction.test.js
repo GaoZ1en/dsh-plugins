@@ -19,7 +19,7 @@ test('durable route, prefix, tool history, cancellation and audit fields are pre
   assert.equal(r.purpose, 'compaction'); assert.equal(r.maxTokens, 32768);
   assert.equal(r.messages.at(-1).content[0].text, researchSummaryInstruction());
   assert.ok(r.messages.at(-1).content[0].text.includes(RESEARCH_SUMMARY_INSTRUCTION));
-  for (const term of ['假设', '边界条件', '规范选择', '关键公式', '正负号', '核验', '文件', '截断']) assert.ok(RESEARCH_SUMMARY_INSTRUCTION.includes(term));
+  for (const term of ['假设', '边界条件', '规范选择', '关键公式', '正负号', '物理含义', '哪些推广仍待检验', '文件', '截断']) assert.ok(RESEARCH_SUMMARY_INSTRUCTION.includes(term));
 });
 test('fallback route and missing tools remain faithful to the base contract', () => {
   const r = buildSummaryRequest({ messages: [] }, agent(undefined, { provider: 'p', model: 'm' }), base);
@@ -112,3 +112,4 @@ test('UTF-16 limits never truncate an emoji, formula, or incomplete summary', ()
   assert.throws(() => finalizeCheckpoint({ summary: [{ type: 'reasoning', text: 'private' }] }, footer), /text summary/);
   assert.throws(() => finalizeCheckpoint({ summary: [{ type: 'text', text: '  ' }] }, footer), /no text/);
 });
+

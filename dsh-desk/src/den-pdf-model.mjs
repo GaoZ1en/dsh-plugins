@@ -1,0 +1,157 @@
+export const DEN_PDF_MAX_BYTES = 64 * 1024 * 1024
+export const DEN_PDF_SEARCH_PAGE_LIMIT = 1000
+export const DEN_PDF_SELECTION_LIMIT = 8192
+export const DEN_PDF_MIN_ZOOM = 0.5
+export const DEN_PDF_MAX_ZOOM = 3
+
+export function denPdfZoom(value) {
+  return Number.isFinite(value) ? Math.min(DEN_PDF_MAX_ZOOM, Math.max(DEN_PDF_MIN_ZOOM, Math.round(value * 100) / 100)) : 1
+}
+
+export function denPdfPage(value, count = Number.MAX_SAFE_INTEGER) {
+  return Math.min(Math.max(1, count), Number.isSafeInteger(value) && value > 0 ? value : 1)
+}
+
+export function denPdfPageInput(text, count) {
+  if (typeof text !== 'string' || !/^\d{1,8}$/u.test(text.trim())) return null
+  const value = Number(text)
+  return Number.isSafeInteger(value) && value > 0 && value <= count ? value : null
+}
+
+export function denPdfBytes(source) {
+  const value = source instanceof Uint8Array ? source : source instanceof ArrayBuffer ? new Uint8Array(source) : null
+  if (!value?.byteLength || value.byteLength > DEN_PDF_MAX_BYTES) return null
+  // PDF.js transfers the buffer to its worker. The source belongs to the file
+  // board and must remain usable for retry, refresh and other views.
+  return new Uint8Array(value)
+}
+
+class DenPdfOfflineBinaryFactory {
+  fetch() { return Promise.reject(new Error('PDF optional external resources are disabled')) }
+}
+
+export function denPdfDocumentOptions(data, worker) {
+  return { data, worker, enableXfa: false, isEvalSupported: false, useWasm: false, useWorkerFetch: false,
+    enableHWA: false, disableWorkerRendering: true, disableAutoFetch: true, disableStream: true, disableRange: true,
+    BinaryDataFactory: DenPdfOfflineBinaryFactory, maxImageSize: 24_000_000, canvasMaxAreaInBytes: 64_000_000 }
+}
+
+/** The only executed URL is the pinned engine worker, never a document URL. */
+export function denPdfWorkerUrl(source, base) {
+  const origin = new URL(base)
+  if (typeof source !== 'string' || !source) throw new Error('No PDF worker')
+  const url = new URL(source, origin)
+  const web = ['https:', 'http:'].includes(origin.protocol) && url.protocol === origin.protocol && url.origin === origin.origin
+  const desktop = origin.protocol === 'dsh-app:' && origin.host === 'app'
+    && url.protocol === 'dsh-app:' && url.host === 'app'
+    && url.pathname === '/koishi-desk-assets/pdf-6.5.438/pdf.worker.min.mjs' && !url.search
+  if ((!web && !desktop) || url.username || url.password || url.hash) {
+    throw new Error('PDF worker must be a same-origin application asset')
+  }
+  return url.href
+}
+
+// Keep a completed frame through temporary visibility/measurement changes.
+// Replacement work can be skipped when all actual rendering inputs match.
+export function denPdfSameFrame(previous, next) {
+  return Boolean(previous && next && previous.docGeneration === next.docGeneration
+    && previous.page === next.page && previous.zoom === next.zoom && previous.viewWidth === next.viewWidth)
+}
+
+export function denPdfFitWidth(clientWidth, inset = 16) {
+  if (!Number.isFinite(clientWidth) || clientWidth <= inset) return 0
+  return Math.floor(clientWidth - inset)
+}
+
+// Never replace a completed page with an opening/error placeholder. A later
+// failure is a compact notice outside the scroller, not a document surface.
+export function denPdfFeedback(presented, error, requested, visible) {
+  return {
+    surface: presented ? null : error || (requested && visible ? 'pdfLoading' : null),
+    toolbar: presented && error ? error : null,
+  }
+}
+
+export function denPdfPixelRatio(width, height, dpr) {
+  if (![width, height].every(n => Number.isFinite(n) && n > 0 && n <= 16000)) return 0
+  return Math.min(Number.isFinite(dpr) && dpr > 0 ? dpr : 1, 2, 8192 / width, 8192 / height, Math.sqrt(12_000_000 / width / height))
+}
+
+function denPdfNormalized(value) {
+  return value.normalize('NFKC').replace(/[\u00ad\u200b\ufeff]/gu, '').replace(/\s+/gu, ' ').toLowerCase().trim()
+}
+
+export function denPdfText(items) {
+  let out = ''
+  for (const item of items ?? []) {
+    if (typeof item?.str !== 'string') continue
+    // PDF.js inserts its own whitespace items. Extra separators would split
+    // words when a font change or kern creates adjacent text runs.
+    out += item.str + (item.hasEOL ? '\n' : '')
+    if (out.length > 500_000) return out.slice(0, 500_000)
+  }
+  return out
+}
+
+export function denPdfCountMatches(pageText, query) {
+  const needle = denPdfNormalized(String(query ?? '').slice(0, 256))
+  if (!needle) return 0
+  const hay = denPdfNormalized(pageText)
+  let offset = 0, count = 0
+  while (count < 10_000) {
+    const found = hay.indexOf(needle, offset)
+    if (found < 0) break
+    count++
+    offset = found + needle.length
+  }
+  return count
+}
+
+export async function denPdfSearch(document, query, { signal, onProgress } = {}) {
+  const pages = Math.min(document.numPages, DEN_PDF_SEARCH_PAGE_LIMIT)
+  const matches = []
+  for (let page = 1; page <= pages; page++) {
+    signal?.throwIfAborted()
+    const proxy = await document.getPage(page)
+    signal?.throwIfAborted()
+    const { items } = await proxy.getTextContent()
+    signal?.throwIfAborted()
+    const count = denPdfCountMatches(denPdfText(items), query)
+    if (count) matches.push({ page, count })
+    if (page === pages || page % 20 === 0) onProgress?.(page, pages)
+  }
+  return { matches, partial: pages < document.numPages }
+}
+
+/** Retain internal named/explicit destinations, never URLs or actions. */
+export function denPdfOutline(items) {
+  const outline = []
+  const visit = (list, depth) => {
+    if (!Array.isArray(list) || depth > 12) return
+    for (const item of list.slice(0, 500)) {
+      if (outline.length >= 500) return
+      const title = typeof item?.title === 'string' ? item.title.trim().slice(0, 240) : ''
+      if (title) outline.push({ title, depth, destination: item.dest ?? null })
+      visit(item?.items, depth + 1)
+    }
+  }
+  visit(items, 0)
+  return outline
+}
+
+export async function denPdfOutlinePage(document, destination) {
+  const target = Array.isArray(destination) ? destination : typeof destination === 'string' ? await document.getDestination(destination) : null
+  if (!Array.isArray(target) || !target.length) return null
+  const ref = target[0]
+  const index = Number.isSafeInteger(ref) ? ref : (ref && Number.isSafeInteger(ref.num) && Number.isSafeInteger(ref.gen))
+    ? await document.getPageIndex(ref) : -1
+  return Number.isSafeInteger(index) && index >= 0 && index < document.numPages ? index + 1 : null
+}
+
+/** Reject selections spanning other boards or stale text layers. */
+export function denPdfSelectedText(selection, layer) {
+  if (!selection || !layer || selection.isCollapsed || selection.rangeCount !== 1) return ''
+  const range = selection.getRangeAt(0)
+  if (!layer.contains(range.startContainer) || !layer.contains(range.endContainer)) return ''
+  return selection.toString().trim().slice(0, DEN_PDF_SELECTION_LIMIT)
+}

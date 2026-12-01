@@ -1,6 +1,6 @@
 # Wolfram
 
-环境：Wolfram Engine 14.3；本机 CLI 为 `/opt/homebrew/bin/wolframscript`。工具 `mcp__mathematica__evaluate_mathematica` 只接收 `code`；每次新内核，定义、假设、精度及待算表达式都放在本次代码中。
+如本机安装了 Wolfram Engine，先确认 PATH 中是否存在 `wolframscript`。工具 `mcp__mathematica__evaluate_mathematica` 只接收 `code`；每次新内核，定义、假设、精度及待算表达式都放在本次代码中。
 
 传输成功不表示计算成功：结果可以是 `$Failed`、未求值的原式或带消息的部分结果。用 `Block[{$Messages = {}, $MessageList = {}}, result = ...; <|...|>]` 同时返回值与消息名；这是暂存诊断，不是用 `Quiet` 抹去诊断。`$MessageList` 仅记录该作用域内的消息；需要消息正文时保留正常消息输出或单独复现相关操作。
 
@@ -8,7 +8,7 @@
 
 ## 完整输出落盘
 
-以下代码中的关联是自行生成的计算报告，不是工具参数或返回 schema。替换示例计算；同次调用保存完整报告和可读预览，仅返回路径与简短诊断。macOS 的 `mktemp -d` 在 `$DSH_HOME/research-results/kernel-exports` 下创建唯一、权限 0700 的私有目录；未设置 `DSH_HOME` 时用 `~/.dsh`，不依赖系统临时目录的保留期限。
+以下代码中的关联是自行生成的计算报告，不是工具参数或返回 schema。替换示例计算；同次调用保存完整报告和可读预览，仅返回路径与简短诊断。支持相应 `mktemp -d` 语法的平台上，命令 在 `$DSH_HOME/research-results/kernel-exports` 下创建唯一、权限 0700 的私有目录；未设置 `DSH_HOME` 时用 `~/.dsh`，不依赖系统临时目录的保留期限。
 
 ```wolfram
 Module[{result, report, tmp, dir, exact, preview, text},

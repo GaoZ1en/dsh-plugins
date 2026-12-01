@@ -1,20 +1,8 @@
 # Upstream provenance and attribution
 
-This koishi fork derives from [zebbkira/dsh-skills-mcp-manager](https://github.com/zebbkira/dsh-skills-mcp-manager) at commit [`ab57b1c4265e13008b108de460a71680f3366223`](https://github.com/zebbkira/dsh-skills-mcp-manager/tree/ab57b1c4265e13008b108de460a71680f3366223), upstream version `0.2.0`. The original local clone was made on 2026-10-20. This sharing repository contains a source snapshot, not the upstream Git database; upstream history remains available at the fixed link.
+This fork derives from [zebbkira/dsh-skills-mcp-manager](https://github.com/zebbkira/dsh-skills-mcp-manager) version `0.2.0`, at [commit `ab57b1c4265e13008b108de460a71680f3366223`](https://github.com/zebbkira/dsh-skills-mcp-manager/tree/ab57b1c4265e13008b108de460a71680f3366223).
 
-## Verified license declaration
-
-Checked on 2026-10-21:
-
-- The [upstream manifest at that exact commit](https://raw.githubusercontent.com/zebbkira/dsh-skills-mcp-manager/ab57b1c4265e13008b108de460a71680f3366223/package.json) declares `"license": "MIT"`.
-- The [official npm record for version 0.2.0](https://registry.npmjs.org/@zebbkira%2fdsh-skills-mcp-manager/0.2.0) also declares `MIT`, with `gitHead` equal to the same full commit hash.
-- No standalone license file or filled-in copyright line was found in the inspected upstream baseline. Absence of that file is not being treated as absence of the explicit MIT declaration.
-- This distribution adds the [MIT license terms](<LICENSE>), corresponding to the [SPDX MIT reference](https://spdx.org/licenses/MIT.html), to record the existing declaration. The added file is not represented as an upstream original, a fresh upstream permission grant, or a fabricated upstream copyright notice.
-
-## Factual attribution
-
-The upstream Git history through the pinned commit records author names **leming** and **Lucas**. [The baseline commit](https://github.com/zebbkira/dsh-skills-mcp-manager/commit/ab57b1c4265e13008b108de460a71680f3366223) and [the Lucas-authored commit](https://github.com/zebbkira/dsh-skills-mcp-manager/commit/8092f2df3fb6869f9b274406c67354c24d47d4e4) are associated with the GitHub account **zebbkira**. The npm release records publisher/maintainer **zebbkirale**. These are provenance facts, not assertions that the aliases identify distinct people or establish particular copyright ownership or dates.
-
-Local modifications, adaptation to DSH 0.2.1-rc.2, and the original book/check icon are by **koishi**. Local changes include the separate package/row/API/state namespace, current SDK integration, DSH-only skill policies, native MCP lifecycle toggles, permission boundaries, regression tests, and bilingual UI metadata. This is not an official DeepSeek product or an upstream-endorsed release. It has not been published to npm.
-
-The repository-level license does not replace upstream or external dependency terms. Dependencies are not vendored into this repository; their own license and notice requirements continue to apply. Target runtime: DeepSeek Harness **0.2.1-rc.2**, without a compatibility exemption.
+- The [manifest at the pinned commit](https://raw.githubusercontent.com/zebbkira/dsh-skills-mcp-manager/ab57b1c4265e13008b108de460a71680f3366223/package.json) and [the corresponding upstream npm release metadata](https://registry.npmjs.org/@zebbkira%2fdsh-skills-mcp-manager/0.2.0) both explicitly declare `MIT`. The npm `gitHead` identifies the exact commit. The release archive matches its registry integrity hash; all 12 `src/` files and the bundle patch match the pinned Git tree byte for byte.
+- The upstream history and published archives contain no standalone `LICENSE`, `COPYING`, or `NOTICE`, and the pinned source and documentation do not contain a filled-in upstream copyright notice. This snapshot retains the [downstream notice and full canonical MIT text](LICENSE) from the existing public fork. The full text reflects the upstream SPDX declaration; it is not presented as an upstream-authored file or a separate grant on behalf of upstream authors.
+- Git lists **leming** and **Lucas** as author names. GitHub associates [the baseline commit](https://github.com/zebbkira/dsh-skills-mcp-manager/commit/ab57b1c4265e13008b108de460a71680f3366223) and [the Lucas-authored commit](https://github.com/zebbkira/dsh-skills-mcp-manager/commit/8092f2df3fb6869f9b274406c67354c24d47d4e4) with **zebbkira**. The npm record lists **zebbkirale**. These attributions do not establish whether the aliases identify distinct people or infer copyright dates.
+- The fork's adaptations and book/check icon are attributed to **koishi**. This is neither an official DeepSeek product nor an upstream-endorsed release. Third-party dependencies are not vendored; their own terms apply when obtained.

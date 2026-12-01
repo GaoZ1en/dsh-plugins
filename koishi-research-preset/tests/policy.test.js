@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MANAGEMENT_TOOLS, inheritedManagementTools, apply } from '../index.js';
+import { MANAGEMENT_TOOLS, inheritedUnapprovedTools, apply } from '../index.js';
+import { APPROVED_TOOLS } from '../tool-allowlist.js';
 import { createMathResultListener } from '../math-policy.js';
 
 const exec = () => ({ name: 'mcp__sage__sage_run', callId: 'call1', arguments: { code: '2+2' }, agent: { id: 'session1' }, signal: new AbortController().signal });
@@ -41,7 +42,7 @@ function toolPolicyFixture() {
   const ctx = {
     tools: {
       schemas,
-      presentAs(mode) { modes.push(mode); return owned(() => { modes.pop(); }); },
+      // 0.2.2-rc.1 has no presentAs: native execution belongs to a preset row.
       restrict(filter) {
         assert.deepEqual(Object.keys(filter), ['deny'], 'policy must never create an allowlist');
         assert.ok(filter.deny.length > 0);
@@ -71,15 +72,15 @@ function toolPolicyFixture() {
   };
 }
 
-test('tool policy denies only exact known global management tools, not research/search tools', () => {
+test('tool policy denies the complement of approved capabilities, preserving research tools', () => {
   const f = toolPolicyFixture();
   for (const name of ['skills_mcp_manager', 'session_search', 'mcp__sage__sage_run', 'working_directory', 'read', 'plugin_manager']) f.register(name);
-  assert.deepEqual(inheritedManagementTools(f.ctx.tools), ['plugin_manager', 'skills_mcp_manager']);
+  assert.deepEqual(inheritedUnapprovedTools(f.ctx.tools), ['skills_mcp_manager', 'plugin_manager']);
   apply(f.ctx);
-  assert.deepEqual(f.modes, ['native']);
-  assert.deepEqual(f.filters, [{ deny: ['plugin_manager', 'skills_mcp_manager'] }]);
+  assert.deepEqual(f.modes, []);
+  assert.deepEqual(f.filters, [{ deny: ['skills_mcp_manager', 'plugin_manager'] }]);
   assert.deepEqual(f.schemas(f.research).map(tool => tool.name), ['session_search', 'mcp__sage__sage_run', 'working_directory', 'read']);
-  assert.deepEqual(inheritedManagementTools({ schemas: () => [] }), []);
+  assert.deepEqual(inheritedUnapprovedTools({ schemas: () => [] }), []);
 });
 
 test('every management tool registered after apply is hidden without recursive restriction churn', () => {
@@ -97,6 +98,71 @@ test('every management tool registered after apply is hidden without recursive r
   assert.deepEqual(f.filters, MANAGEMENT_TOOLS.map(name => ({ deny: [name] })));
   for (let n = 0; n < 10; n++) f.notify();
   assert.equal(f.filters.length, MANAGEMENT_TOOLS.length);
+});
+
+const GOAL_TOOLS = ['create_goal', 'get_goal', 'update_goal'];
+const STILL_MANAGEMENT = ['plugin_manager', 'skills_mcp_manager', 'cordis_inspect_list', 'cordis_inspect_query', 'todo_write', 'workflow', 'schedule_create', 'schedule_update', 'schedule_delete', 'schedule_list', 'schedule_edit', 'schedule_view'];
+
+test('initial goal registrations retain native schemas while all other management tools stay denied', () => {
+  const f = toolPolicyFixture();
+  for (const name of [...GOAL_TOOLS, ...STILL_MANAGEMENT]) f.register(name);
+  const globalBefore = f.schemas(), standardBefore = f.schemas(f.standard);
+  const goalSchemas = globalBefore.filter(tool => GOAL_TOOLS.includes(tool.name));
+  assert.deepEqual([...MANAGEMENT_TOOLS].sort(), [...STILL_MANAGEMENT].sort());
+  apply(f.ctx);
+  assert.deepEqual(f.schemas(f.research), goalSchemas);
+  assert.deepEqual(f.schemas(f.child), goalSchemas);
+  assert.deepEqual(f.schemas(), globalBefore);
+  assert.deepEqual(f.schemas(f.standard), standardBefore);
+  for (const name of GOAL_TOOLS) {
+    assert.equal(f.get(name, f.research), f.get(name));
+    assert.equal(f.get(name, f.child), f.get(name));
+  }
+  for (const name of STILL_MANAGEMENT) {
+    assert.equal(f.get(name, f.research), undefined);
+    assert.equal(f.get(name, f.child), undefined);
+    assert.ok(f.get(name, f.standard));
+  }
+});
+
+test('late goal registrations remain visible without weakening late management masks or standard scope', () => {
+  const f = toolPolicyFixture();
+  apply(f.ctx);
+  for (const [index, name] of GOAL_TOOLS.entries()) {
+    f.register(name);
+    assert.equal(f.filters.length, index, 'goal registration must not add a deny mask');
+    f.register(STILL_MANAGEMENT[index]);
+  }
+  for (const name of STILL_MANAGEMENT.slice(GOAL_TOOLS.length)) f.register(name);
+  const goalSchemas = f.schemas().filter(tool => GOAL_TOOLS.includes(tool.name));
+  assert.deepEqual(f.schemas(f.research), goalSchemas);
+  assert.deepEqual(f.schemas(f.child), goalSchemas);
+  assert.deepEqual(f.schemas(f.standard), f.schemas());
+  assert.deepEqual(f.filters, STILL_MANAGEMENT.map(name => ({ deny: [name] })));
+  for (let n = 0; n < 3; n++) f.notify();
+  assert.equal(f.filters.length, STILL_MANAGEMENT.length);
+});
+
+test('opening goals does not lift independent restrictions or broaden child and standard scopes', () => {
+  const f = toolPolicyFixture();
+  for (const name of GOAL_TOOLS) f.register(name);
+  f.register('child_only', f.child); f.register('standard_only', f.standard);
+  f.ctx.tools.restrict({ deny: ['create_goal', 'update_goal'] });
+  const standardBefore = f.schemas(f.standard), childBefore = f.schemas(f.child), researchBefore = f.schemas(f.research);
+  apply(f.ctx);
+  assert.deepEqual(f.schemas(f.research), researchBefore);
+  assert.deepEqual(f.schemas(f.child), childBefore);
+  assert.deepEqual(f.schemas(f.standard), standardBefore);
+  assert.deepEqual(f.filters, [{ deny: ['create_goal', 'update_goal'] }]);
+  f.register('skills_mcp_manager');
+  assert.equal(f.get('skills_mcp_manager', f.child), undefined);
+  assert.ok(f.get('skills_mcp_manager', f.standard));
+  assert.equal(f.get('create_goal', f.child), undefined);
+  assert.equal(f.get('update_goal', f.child), undefined);
+  assert.ok(f.get('get_goal', f.child));
+  assert.equal(f.get('child_only', f.research), undefined);
+  assert.equal(f.get('child_only', f.standard), undefined);
+  assert.equal(f.get('standard_only', f.child), undefined);
 });
 
 test('late skills manager remains denied through unregister/re-register without lifting any mask', () => {
@@ -129,7 +195,7 @@ test('policy keeps ordinary schemas and call inputs unchanged and does not expan
   f.register('skills_mcp_manager');
   assert.deepEqual(f.schemas(f.standard).filter(tool => tool.name !== 'skills_mcp_manager'), standardWithLateTools);
   assert.ok(f.get('skills_mcp_manager', f.standard)); assert.ok(f.get('workflow', f.standard));
-  for (const name of ['read', 'web_search', 'skills_mcp_manager_extra', 'mcp__sage__sage_run', 'mcp__sage__sage_verify_checks']) {
+  for (const name of ['read', 'web_search', 'mcp__sage__sage_run', 'mcp__sage__sage_verify_checks']) {
     assert.ok(f.get(name, f.research)); assert.ok(f.get(name, f.child));
   }
   assert.ok(f.get('structured_output', f.child));
@@ -139,7 +205,9 @@ test('policy keeps ordinary schemas and call inputs unchanged and does not expan
   assert.equal(f.get('read', f.research), definition);
   assert.deepEqual(f.schemas(f.research).find(tool => tool.name === 'read'), definitionBefore);
   assert.equal(definition.execute(args), args); assert.deepEqual(args, { text: 'unchanged λ payload' });
-  assert.deepEqual(f.filters, [{ deny: ['skills_mcp_manager'] }]);
+  assert.equal(f.get('skills_mcp_manager_extra', f.research), undefined);
+  assert.equal(f.get('skills_mcp_manager_extra', f.child), undefined);
+  assert.deepEqual(f.filters, [{ deny: ['skills_mcp_manager_extra'] }, { deny: ['skills_mcp_manager'] }]);
 });
 
 test('existing restrictions stay intersected while child-owned tools remain visible', () => {
@@ -170,6 +238,48 @@ test('a failed restrict does not mark an uninstalled mask as covered', () => {
   assert.deepEqual(f.filters, [{ deny: ['skills_mcp_manager'] }]);
   assert.equal(f.get('skills_mcp_manager', f.research), undefined);
 });
+test('unknown future globals are denied initially and late without touching other scopes', () => {
+  const f = toolPolicyFixture();
+  const unknown = ['automation_create', 'codex_image_generate', 'dsh_im_group_history', 'new_plugin_capability_2030', 'mcp__newserver__run', 'mcp__sage__new_unapproved_tool'];
+  f.register(unknown[0]); apply(f.ctx);
+  for (const name of unknown.slice(1)) f.register(name);
+  for (const name of unknown) {
+    assert.equal(f.get(name, f.research), undefined);
+    assert.equal(f.get(name, f.child), undefined);
+    assert.ok(f.get(name, f.standard)); assert.ok(f.get(name));
+  }
+  const unregister = f.register('future_reloaded'); unregister(); f.register('future_reloaded');
+  assert.equal(f.get('future_reloaded', f.child), undefined);
+  assert.equal(f.filters.flatMap(x => x.deny).filter(x => x === 'future_reloaded').length, 1);
+  const count = f.filters.length; f.notify(); assert.equal(f.filters.length, count);
+});
+
+test('all approved exact names may arrive late without enabling providers or copying schemas', () => {
+  const f = toolPolicyFixture(); apply(f.ctx);
+  assert.equal(new Set(APPROVED_TOOLS).size, APPROVED_TOOLS.length);
+  assert.equal(APPROVED_TOOLS.length, 40);
+  assert.ok(Object.isFrozen(APPROVED_TOOLS));
+  for (const name of APPROVED_TOOLS) {
+    f.register(name);
+    assert.equal(f.get(name, f.research), f.get(name));
+    assert.equal(f.get(name, f.child), f.get(name));
+  }
+  assert.deepEqual(f.filters, []);
+  assert.deepEqual(f.schemas(f.research), f.schemas());
+});
+
+test('explicit preset tools survive inheritance even when absent from global view', () => {
+  const f = toolPolicyFixture();
+  f.register('read', f.research); f.register('subagent', f.research);
+  f.register('exit_plan_mode', f.research); apply(f.ctx);
+  f.register('unexpected_global');
+  for (const name of ['read', 'subagent', 'exit_plan_mode']) {
+    assert.ok(f.get(name, f.child)); assert.ok(f.get(name, f.research));
+    assert.equal(f.get(name, f.standard), undefined);
+  }
+  assert.equal(f.get('unexpected_global', f.child), undefined);
+});
+
 test('math projection saves server-returned evidence without changing canonical value or contexts', async () => {
   const store = storage(), e = exec(), r = result(); const before = structuredClone(r);
   const contexts = [{ role: 'user', content: [{ type: 'text', text: 'context' }] }];

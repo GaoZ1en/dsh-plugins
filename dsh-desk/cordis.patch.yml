@@ -1,0 +1,4 @@
+- insert:
+    - id: koishi-desk
+      name: '@koishi/dsh-desk'
+      config: {}

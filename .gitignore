@@ -8,6 +8,10 @@ node_modules/
 .deployment-backups/
 *.tgz
 *.tsbuildinfo
+*.asar
+*.dmg
+*.app/
+.open-source-staging/
 .env
 .env.*
 !.env.example

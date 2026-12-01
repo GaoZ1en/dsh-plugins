@@ -1,0 +1,4 @@
+- id: test-services
+  name: './test/fixtures/host-services.js'
+- id: smart-groups
+  name: './src/index.js'

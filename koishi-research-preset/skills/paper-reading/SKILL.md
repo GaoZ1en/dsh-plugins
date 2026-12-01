@@ -5,7 +5,7 @@ description: 用于阅读、摘取或核对论文 PDF 的指定页、公式、�
 
 # 论文 PDF
 
-本机 Homebrew PATH 有 `pdfinfo`、`pdftotext`、`pdftoppm`。先确认论文版本与相关页，不把全文一次倒进上下文。PDF 文件页码与正文印刷页码分别记录。
+先在当前环境检查 Poppler 工具 `pdfinfo`、`pdftotext`、`pdftoppm` 是否可用。先确认论文版本与相关页，不把全文一次倒进上下文。PDF 文件页码与正文印刷页码分别记录。
 
 ```bash
 PDF='/absolute/path/paper.pdf'
@@ -19,7 +19,7 @@ pdftotext -f 7 -l 9 -layout "$PDF" -
 
 ```bash
 PDF='/absolute/path/paper.pdf'  # 每次 bash 调用重新设置
-ARTIFACT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/koishi-paper.XXXXXX")" || exit
+ARTIFACT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dsh-paper.XXXXXX")" || exit
 pdftoppm -f 8 -l 8 -singlefile -r 180 -png "$PDF" "$ARTIFACT_DIR/page-8" || exit
 printf '%s\n' "$ARTIFACT_DIR/page-8.png"
 ```
@@ -28,4 +28,4 @@ printf '%s\n' "$ARTIFACT_DIR/page-8.png"
 
 引用给出论文标识、明确版本（如 arXiv v3／出版版）、PDF 页码及可用的正文页码、方程或图表号。跨版本引用先核对编号与内容；不能仅凭相似题名或提取文本拼公式。
 
-Python 的 `pypdf`、`pdfplumber`、`reportlab` 未安装；不默认安装，也不假设它们随 Python 附带。确需 Python 辅助时用 `load_workspace_dependencies` 发现环境，不硬编码运行时路径。
+不默认安装 Python PDF 库，也不假设它们随 Python 附带。确需 Python 辅助时用 `load_workspace_dependencies` 发现环境，不硬编码运行时路径。

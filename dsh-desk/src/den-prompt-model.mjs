@@ -1,0 +1,95 @@
+// {{name}} interpolates a value. {{?name}}…{{/name}} includes the entire span
+// (including any whitespace inside it) only for a nonblank value. Only exact
+// tokens naming an explicitly declared field are interpreted. A backslash before
+// an opener preserves the entire literal, including the backslash. Values are
+// interpolated once; LaTeX, code, and replacement values are never evaluated.
+const DEN_PROMPT_NAME = /^[\p{L}\p{N}_][\p{L}\p{M}\p{N} _.\-]{0,63}$/u
+const DEN_PROMPT_CONTROL = /[\u0000-\u001f\u007f]/u
+const denPromptFail = (reason, field = '') => {
+  const err = new Error(field ? `${reason}: ${field}` : reason)
+  err.code = 'invalid'; err.reason = reason; err.field = field; throw err
+}
+export function isDenPromptFilePath(path) {
+  return typeof path === 'string' && path.length > 0 && path.length <= 4096 &&
+    !DEN_PROMPT_CONTROL.test(path) && !/[\\"]/u.test(path) && !/^[a-z]:/iu.test(path) &&
+    path.split('/').every(part => part.trim() !== '' && part !== '.' && part !== '..')
+}
+
+export function isDenPromptFieldName(name) { return typeof name === 'string' && name === name.trim() && DEN_PROMPT_NAME.test(name) }
+
+export function parseDenPromptBody(body, fields = []) {
+  if (typeof body !== 'string' || body.length > 65536 || body.includes('\0')) denPromptFail('body')
+  const declared = new Set(fields.map(field => field.name)), parts = [], names = new Set(), stack = [{ parts }]
+  let start = 0
+  for (const match of body.matchAll(/\{\{([?/]?)([\p{L}\p{N}_][\p{L}\p{M}\p{N} _.\-]{0,63})\}\}/gu)) {
+    const [token, marker, name] = match
+    if (!declared.has(name) || body[match.index - 1] === '\\') continue
+    const children = stack.at(-1).parts
+    if (match.index > start) children.push(body.slice(start, match.index))
+    if (marker === '/') {
+      if (stack.length === 1 || stack.pop().name !== name) denPromptFail('syntax', name)
+    } else {
+      names.add(name)
+      if (marker === '?') {
+        if (stack.length >= 33) denPromptFail('syntax', name)
+        const group = { name, parts: [] }; children.push(group); stack.push(group)
+      } else children.push({ name })
+    }
+    start = match.index + token.length
+  }
+  if (stack.length !== 1) denPromptFail('syntax', stack.at(-1).name)
+  if (start < body.length) parts.push(body.slice(start))
+  return { parts, names: [...names] }
+}
+
+export function validateDenPromptItem(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) denPromptFail('item')
+  const { id, title, body, workspaceId, pinned, rev, lastUsedAt, fields } = item
+  const scalar = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.length <= max && !DEN_PROMPT_CONTROL.test(value)
+  if (!scalar(id, 160) || id !== id.trim()) denPromptFail('id')
+  if (!scalar(title, 200)) denPromptFail('title')
+  if (workspaceId !== null && (!scalar(workspaceId, 4096) || workspaceId !== workspaceId.trim())) denPromptFail('scope')
+  if (typeof pinned !== 'boolean' || ![rev, lastUsedAt].every(n => Number.isSafeInteger(n) && n >= 0)) denPromptFail('item')
+  if (typeof body !== 'string' || !body.trim()) denPromptFail('body')
+  if (!Array.isArray(fields) || fields.length > 32) denPromptFail('fields')
+  const seen = new Set()
+  const normalized = fields.map(f => {
+    if (!f || !isDenPromptFieldName(f.name) || seen.has(f.name)) denPromptFail('fields')
+    const { name, type, required, defaultValue } = f; seen.add(name)
+    if (!['file', 'text'].includes(type) || typeof required !== 'boolean' || typeof defaultValue !== 'string' || defaultValue.length > 8192 || defaultValue.includes('\0')) denPromptFail('fields', name)
+    if (type === 'file' && defaultValue !== '' && !isDenPromptFilePath(defaultValue)) denPromptFail('path', name)
+    return { name, type, required, defaultValue }
+  })
+  const used = new Set(parseDenPromptBody(body, normalized).names)
+  for (const name of seen) if (!used.has(name)) denPromptFail('unused', name)
+  return { id, title: title.trim(), workspaceId, body, fields: normalized, pinned, rev, lastUsedAt }
+}
+
+export function renderDenPrompt(item, values = {}) {
+  const { fields, body } = validateDenPromptItem(item)
+  const rendered = new Map()
+  for (const field of fields) {
+    const raw = Object.hasOwn(values, field.name) ? values[field.name] : field.defaultValue
+    if (typeof raw !== 'string' || raw.includes('\0') || raw.length > 65536) denPromptFail('value', field.name)
+    if (!raw.trim()) {
+      if (field.required) denPromptFail('required', field.name)
+      rendered.set(field.name, ''); continue
+    }
+    if (field.type === 'file' && !isDenPromptFilePath(raw)) denPromptFail('path', field.name)
+    rendered.set(field.name, field.type === 'file' ? `@"${raw}"` : raw)
+  }
+  const out = []; let length = 0
+  function visit(parts) {
+    for (const part of parts) {
+      if (part.parts) { if (rendered.get(part.name)) visit(part.parts); continue }
+      const text = typeof part === 'string' ? part : rendered.get(part.name)
+      length += text.length
+      if (length > 512 * 1024) denPromptFail('length')
+      out.push(text)
+    }
+  }
+  visit(parseDenPromptBody(body, fields).parts)
+  const result = out.join('')
+  if (!result.trim()) denPromptFail('empty')
+  return result
+}

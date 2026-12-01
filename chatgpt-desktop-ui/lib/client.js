@@ -2,50 +2,7 @@
 window.__ModuleLoader__.load({
   id: "@koishi/dsh-chatgpt-message-style",
   factory(require) {
-/** Pure adapter for the inspected 0.2.1-rc.2 Chat user-node currency.
- * Attachment and unknown-block objects remain opaque and retain their order.
- */
-function prepareUserMessage(data) {
-  if (!data || !Array.isArray(data.content)) throw new TypeError('Expected Chat user content');
-  const texts = [];
-  const attachments = [];
-  const extraBlocks = [];
-  for (const block of data.content) {
-    if (block?.type === 'text' && typeof block.text === 'string') texts.push(block.text);
-    else if (block?.type === 'image' && block.attachment !== undefined) attachments.push({ type: 'image', image: { attachment: block.attachment } });
-    else if (block?.type === 'file' && block.attachment !== undefined) attachments.push({ type: 'file', file: block.attachment });
-    else extraBlocks.push(block);
-  }
-  const facts = {};
-  if (data.referenceLabels !== undefined) facts.sessionLabels = data.referenceLabels;
-  if (data.skillNames !== undefined) facts.skillNames = data.skillNames;
-  return { text: texts.join(''), attachments, extraBlocks, facts, referenceLabels: data.referenceLabels ?? [] };
-}
-
-/** Compact local date/time with the exact instant retained for accessibility. */
-function messageTime(value, locale) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return null;
-  const title = date.toLocaleString(locale);
-  const label = new Intl.DateTimeFormat(locale, {
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
-  }).format(date);
-  return { iso: date.toISOString(), label, title };
-}
-
-/** Clipboard failures remain failures; no success feedback before resolution. */
-async function copyOriginal(text, clipboard) {
-  if (typeof text !== 'string' || text === '') return false;
-  try {
-    if (typeof clipboard?.writeText !== 'function') return false;
-    await clipboard.writeText(text);
-    return true;
-  } catch { return false; }
-}
-
-/** Surface colors verified against DSH 0.2.1-rc.2.
+/** Surface color contracts audited against DSH 0.2.2-rc.1 and 0.2.2-rc.3.
  * Official typography, state foregrounds and diff colors remain unchanged.
  */
 const PALETTE_SOURCE = '@koishi/dsh-chatgpt-message-style';
@@ -59,9 +16,28 @@ const COLOR_OVERRIDES = Object.freeze({
   '--dsw-alias-brand-primary': Object.freeze({ light: '#71648e', dark: '#bab1d7' }),
   '--dsw-alias-label-primary': Object.freeze({ light: '#343240', dark: '#dedce9' }),
   '--dsw-alias-label-secondary': Object.freeze({ light: '#6c667a', dark: '#aaa7bc' }),
+  // Context-injection source/summary/body and its separator share neutral labels.
+  '--dsw-alias-label-tertiary': Object.freeze({ light: '#6d6679', dark: '#a09bb2' }),
+  '--dsw-alias-label-caption': Object.freeze({ light: '#70697a', dark: '#9490a6' }),
   '--dsw-specific-sidebar-fill': Object.freeze({ light: '#eeedf5', dark: '#252635' }),
+  // macOS's frame consumes tint/wash tokens instead of sidebar-fill directly.
+  // The native material is disabled: resolve the existing sidebar surface to
+  // the same opaque palette, without renderer covers or chrome selectors.
+  '--dsw-specific-sidebar-tint': Object.freeze({ light: 'var(--dsw-specific-sidebar-fill)', dark: 'var(--dsw-specific-sidebar-fill)' }),
+  '--dsw-specific-sidebar-wash-top': Object.freeze({ light: 'transparent', dark: 'transparent' }),
+  '--dsw-specific-sidebar-wash-top-clear': Object.freeze({ light: 'transparent', dark: 'transparent' }),
+  '--dsw-specific-sidebar-wash-bottom': Object.freeze({ light: 'transparent', dark: 'transparent' }),
+  '--dsw-specific-sidebar-wash-bottom-clear': Object.freeze({ light: 'transparent', dark: 'transparent' }),
+  '--dsw-specific-sidebar-glass-fill': Object.freeze({ light: 'var(--dsw-specific-selector)', dark: 'var(--dsw-specific-selector)' }),
+  '--dsw-specific-sidebar-glass-hover': Object.freeze({ light: 'var(--dsw-alias-interactive-bg-hover-solid)', dark: 'var(--dsw-alias-interactive-bg-hover-solid)' }),
+  '--dsw-specific-sidebar-glass-collapsed-fill': Object.freeze({ light: 'var(--dsw-specific-sidebar-glass-fill)', dark: 'var(--dsw-specific-sidebar-glass-fill)' }),
+  '--dsw-specific-sidebar-glass-collapsed-hover': Object.freeze({ light: 'var(--dsw-specific-sidebar-glass-hover)', dark: 'var(--dsw-specific-sidebar-glass-hover)' }),
   '--dsw-specific-input-major': Object.freeze({ light: '#f0edf7', dark: '#343449' }),
+  // InputBar's native command-menu (+) button; hover keeps the shared hover token.
+  '--dsw-specific-selector': Object.freeze({ light: '#eeecf8', dark: '#2d2d40' }),
   '--dsw-specific-menu': Object.freeze({ light: '#ffffff', dark: '#2d2d40' }),
+  // Shared native user, admitted/pending steering and local-echo bubble fill.
+  '--dsw-specific-bubble': Object.freeze({ light: '#eeecf8', dark: '#39364f' }),
 
   // File/plan cards consume these shared neutrals directly. Keep static
   // brightness independent of the active scheme, including text consumers.
@@ -76,7 +52,8 @@ const COLOR_OVERRIDES = Object.freeze({
     dark: 'color-mix(in srgb, var(--dsw-alias-bg-layer-2) 96%, var(--dsw-alias-state-warn-primary))'
   }),
   '--dsw-alias-markdown-code-block': Object.freeze({ light: '#f0edf7', dark: '#252536' }),
-  '--dsw-alias-bg-module-platform': Object.freeze({ light: '#f0edf7', dark: '#2b2b3f' }),
+  // Navigation ground: tab row, caption clearance and sidebar top stay seamless.
+  '--dsw-alias-bg-module-platform': Object.freeze({ light: '#eeedf5', dark: '#252635' }),
   '--dsw-alias-button-floating-fill': Object.freeze({ light: '#ffffff', dark: '#303045' }),
   '--dsw-alias-button-floating-hover': Object.freeze({ light: '#eeecf5', dark: '#3a394f' }),
   '--dsw-alias-interactive-bg-hover': Object.freeze({ light: '#efedf6', dark: '#2e2e43' }),
@@ -92,94 +69,24 @@ function installPalette(theme) {
   return theme.overrideTokens(PALETTE_SOURCE, COLOR_OVERRIDES);
 }
 
-function createClient(React, model, appearance) {
+function createClient(React, appearance) {
   const h = React.createElement;
-  const NS = 'koishi-chatgpt-message-style';
-  const dictionaries = {
-    en: { copy: 'Copy message', copied: 'Copied', copyFailed: 'Copy failed. Select the message text and copy manually.', copying: 'Copying…', unavailable: 'This message could not be displayed.' },
-    zh: { copy: '复制消息', copied: '已复制', copyFailed: '复制失败，请选中消息正文手动复制。', copying: '正在复制…', unavailable: '此消息暂时无法显示。' }
-  };
   const css = `
-.koishi-cg-message{box-sizing:border-box;display:flex;flex-direction:column;align-items:flex-end;gap:6px;min-width:0;width:100%;padding-block:6px;color:var(--dsw-alias-label-primary)}
-.koishi-cg-bubble{box-sizing:border-box;max-inline-size:min(100%,max(82%,22rem));min-width:0;padding:12px 18px;border-radius:24px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-size:var(--dsh-content-font-size,14px);line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
-.koishi-cg-support{max-inline-size:100%;min-width:0;align-self:stretch}
-.koishi-cg-meta{max-inline-size:100%;min-width:0;align-self:flex-end;font:inherit;font-size:var(--dsh-content-font-size-secondary,12px);line-height:1.5;color:var(--dsw-alias-label-secondary)}
-.koishi-cg-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;min-width:0}
-.koishi-cg-time{min-width:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
-.koishi-cg-copy{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;inline-size:max(30px,1.8em);block-size:max(30px,1.8em);flex:none;padding:6px;border:0;border-radius:8px;font:inherit;color:inherit;background:transparent;cursor:pointer}
-.koishi-cg-copy svg{display:block;inline-size:1.15em;block-size:1.15em}
-.koishi-cg-copy:hover{background:var(--dsw-alias-bg-layer-1)}
-.koishi-cg-copy:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
-.koishi-cg-copy:disabled{cursor:progress}
-.koishi-cg-error{margin-block-start:4px;max-inline-size:100%;text-align:end;overflow-wrap:anywhere;color:var(--dsw-alias-state-error-primary)}
-.koishi-cg-status{position:absolute;inline-size:1px;block-size:1px;padding:0;border:0;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+/* The existing transparent macOS frame owns the caption clearance. Paint its
+   backing like the tab row; do not extend the interactive bar over the opener. */
+html[data-platform="darwin"] div:has(> [data-shell-bottom]):has(> [data-shell-overlay]){background:var(--dsw-alias-bg-module-platform)}
 .koishi-cg-reasoning{box-sizing:border-box;min-width:0;max-inline-size:100%;padding-inline-start:12px;border-inline-start:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary)}
-@media(pointer:coarse){.koishi-cg-copy{min-inline-size:44px;min-block-size:44px}}
 `;
-
-  function MessageActions({ text, time, t }) {
-    const [state, setState] = React.useState('idle');
-    const epoch = React.useRef(0);
-    const pending = React.useRef(false);
-    React.useEffect(() => {
-      epoch.current += 1;
-      pending.current = false;
-      setState('idle');
-      return () => { epoch.current += 1; pending.current = false; };
-    }, [text]);
-    React.useEffect(() => {
-      if (state !== 'copied') return undefined;
-      const timer = setTimeout(() => setState('idle'), 1500);
-      return () => clearTimeout(timer);
-    }, [state]);
-    const label = state === 'copied' ? t('copied') : state === 'pending' ? t('copying') : t('copy');
-    const copy = async () => {
-      if (pending.current || text === '') return;
-      const current = epoch.current;
-      pending.current = true;
-      setState('pending');
-      const ok = await model.copyOriginal(text, globalThis.navigator?.clipboard);
-      if (current !== epoch.current) return;
-      pending.current = false;
-      setState(ok ? 'copied' : 'failed');
-    };
-    return h('div', { className: 'koishi-cg-meta' },
-      h('div', { className: 'koishi-cg-actions' },
-        time ? h('time', { className: 'koishi-cg-time', dateTime: time.iso, title: time.title, 'aria-label': time.title }, time.label) : null,
-        text !== '' ? h('button', { className: 'koishi-cg-copy', type: 'button', onClick: copy, disabled: state === 'pending', 'aria-busy': state === 'pending', 'aria-label': label, title: label },
-          h('svg', { viewBox: '0 0 24 24', width: 17, height: 17, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': true },
-            state === 'copied' ? h('path', { d: 'm5 12 4 4L19 6' }) : h(React.Fragment, null, h('rect', { x: 8, y: 8, width: 12, height: 12, rx: 2 }), h('path', { d: 'M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3' })))) : null
-      ),
-      h('span', { className: 'koishi-cg-status', role: 'status', 'aria-live': 'polite' }, state === 'copied' ? t('copied') : ''),
-      state === 'failed' ? h('div', { className: 'koishi-cg-error', role: 'alert' }, t('copyFailed')) : null
-    );
-  }
-
-  function UserMessage({ node, loadImage, renderFactorySlot, useMessageLocale, t }) {
-    const prepared = React.useMemo(() => {
-      try { return model.prepareUserMessage(node.data); } catch { return null; }
-    }, [node.data]);
-    const locale = useMessageLocale((snapshot) => snapshot.active);
-    const time = model.messageTime(node.data?.time, locale);
-    if (prepared === null) return h('div', { className: 'koishi-cg-message', role: 'status' }, t('unavailable'));
-    const content = (part) => renderFactorySlot('conversation.chat.user.content', { content: part, loadImage, facts: prepared.facts, interactive: true });
-    return h('div', { className: 'koishi-cg-message' },
-      prepared.attachments.length > 0 ? h('div', { className: 'koishi-cg-support' }, content({ text: '', attachments: prepared.attachments, extraBlocks: [] })) : null,
-      prepared.text !== '' ? h('div', { className: 'koishi-cg-bubble' }, renderFactorySlot('conversation.user.text', { text: prepared.text, facts: prepared.facts, interactive: true, ellipsis: false })) : null,
-      prepared.extraBlocks.length > 0 || prepared.referenceLabels.length > 0 ? h('div', { className: 'koishi-cg-support' }, content({ text: '', attachments: [], extraBlocks: prepared.extraBlocks, referenceLabels: prepared.referenceLabels })) : null,
-      h(MessageActions, { text: prepared.text, time, t })
-    );
-  }
 
   function ReasoningBody({ text, running, renderFactorySlot }) {
     return h('div', { className: 'koishi-cg-reasoning' }, renderFactorySlot('conversation.chat.reasoning.content', { text, running }));
   }
 
   return {
-    inject: ['slots', 'locale', 'theme'],
+    name: 'koishi-message-style@0.2.13',
+    inject: ['slots', 'theme'],
     apply(ctx) {
       ctx.effect(() => appearance.installPalette(ctx.theme));
-      ctx.effect(() => ctx.locale.register(NS, dictionaries));
       ctx.effect(() => {
         const style = document.createElement('style');
         style.dataset.plugin = '@koishi/dsh-chatgpt-message-style';
@@ -187,17 +94,13 @@ function createClient(React, model, appearance) {
         document.head.appendChild(style);
         return () => style.remove();
       });
-      ctx.slots.inject('conversation.chat.node', function* () {
-        for (const key of ['user', 'steering']) yield ctx.slots.register({
-          name: 'conversation.chat.node', key, priority: -31, locale: NS,
-          inject: () => ({ hooks: { messageLocale: ctx.locale } })
-        }, UserMessage);
-      });
+      // The official user renderer exclusively owns its message-source chain.
+      // Keep user/steering intact rather than duplicate or bypass that seat.
       ctx.slots.inject('conversation.chat.reasoning.body', () => ctx.slots.register({ name: 'conversation.chat.reasoning.body', priority: 29 }, ReasoningBody));
     }
   };
 }
 
-    return createClient(require('react'), { prepareUserMessage, messageTime, copyOriginal }, { installPalette });
+    return createClient(require('react'), { installPalette });
   }
 });

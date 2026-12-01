@@ -108,10 +108,15 @@ test('MCP switch capability is independent and cleanup permits only removal retr
   })
 })
 
-test('both locales expose identical complete DSH-policy and source-permission copy', () => {
+test('both locales expose concise status labels and retain execution confirmations', () => {
   assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort())
-  for (const key of ['skillPolicyHint', 'toggleConfirm', 'sourceDisabledHint', 'readOnly', 'native', 'switchSupported'] as const) {
+  for (const key of ['sourceDisabledHint', 'readOnly', 'native', 'switchUnavailable', 'cleanupPending', 'enableConfirm', 'testConfirm', 'discard'] as const) {
     assert.ok(en[key].length > 0)
     assert.ok(zh[key].length > 0)
   }
+  for (const key of ['description', 'workspaceHint', 'skillPolicyHint', 'toggleConfirm', 'commandHint']) {
+    assert.equal(Object.hasOwn(en, key), false, `Removed explanatory copy: ${key}`)
+  }
+  assert.equal(zh.global, '全局')
+  assert.equal(zh.loaded, '工具已加载')
 })

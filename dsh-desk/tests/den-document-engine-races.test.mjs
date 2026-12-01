@@ -1,0 +1,128 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createDenFileRuntime } from '../src/den-file-model.mjs'
+
+const localPath = name => `/notes/${name}`
+const board = (id, name, meta) => ({ id, kind: 'file', file: { name, type: name.endsWith('.md') ? 'note' : 'pdf', ...meta } })
+const tick = () => new Promise(resolve => setImmediate(resolve))
+const gate = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b }); return { resolve, reject, promise } }
+const bytes = text => new TextEncoder().encode(text)
+const file = (text, name = 'page.pdf', v = 'one') => ({ name, size: bytes(text).length, lastModified: v, async arrayBuffer() { return bytes(text).buffer } })
+const snapshot = (runtime, b) => runtime.view(b).getSnapshot()
+
+for (const source of ['workspace', 'registered', 'reservation']) {
+  test(`hiding the first ${source} PDF read truncates old ranges but preserves the grant and reservation`, async () => {
+    const b = board('pdf', 'page.pdf', source === 'workspace' ? { source: { kind: 'workspace', sessionId: 'session', path: 'page.pdf' } }
+      : source === 'registered' ? { path: localPath('page.pdf') } : {}), runtime = createDenFileRuntime({ pollMs: Infinity })
+    const range = gate(); let reads = 0, commits = 0, drops = 0, releases = 0
+    const read = async () => ++reads === 1 ? { ...file('%PDF-test'), arrayBuffer: () => range.promise } : file('%PDF-second')
+    const dropCache = () => { drops++; range.reject(Error('retired range')) }
+    const grant = source === 'workspace' ? { reader: Object.assign(read, { dropCache }) }
+      : { handle: { name: b.file.name, kind: 'file', isNativeDocument: true, path: localPath(b.file.name), getFile: read, dropCache } }
+    const commit = source === 'reservation' ? () => { commits++; return true } : undefined
+    try {
+      const binding = runtime.bind(b, { ...grant, commit, release: () => releases++ }); await tick()
+      await runtime.setActiveSheets([]); await tick()
+      assert.ok(drops > 0); assert.equal(reads, 1); assert.equal(commits, 0); assert.equal(releases, 0)
+      assert.equal(snapshot(runtime, b).bytes, undefined)
+      if (!commit) assert.ok(await binding, 'already authorized reader can be retained suspended')
+      await runtime.setActiveSheets([b.id]); assert.ok(await binding)
+      const ledger = commit ? board('pdf', 'page.pdf', { path: localPath('page.pdf') }) : b
+      assert.equal(reads, 2); assert.equal(commits, commit ? 1 : 0)
+      assert.equal(new TextDecoder().decode(snapshot(runtime, ledger).bytes), '%PDF-second')
+    } finally { await runtime.dispose() }
+    assert.equal(releases, 1)
+  })
+}
+
+test('closing a hidden unvalidated picker reservation never commits or opens the file', async () => {
+  const b = board('pdf', 'page.pdf'), runtime = createDenFileRuntime(), read = gate(); let commits = 0, releases = 0
+  try {
+    const binding = runtime.bind(b, { reader: Object.assign(async () => read.promise, { dropCache: () => read.reject(Error('hidden')) }),
+      commit() { commits++; return true }, release() { releases++ } })
+    await runtime.setActiveSheets([]); await tick(); runtime.syncBoards([])
+    assert.equal(await binding, false); assert.equal(commits, 0); assert.equal(releases, 1)
+  } finally { await runtime.dispose() }
+})
+
+test('one runtime ticker covers all selected sheets, hidden notes stay writable, reselection checks the exact baseline', async () => {
+  const jobs = new Set(), runtime = createDenFileRuntime({ autosaveMs: Infinity,
+    setIntervalFn(fn) { jobs.add(fn); return fn }, clearIntervalFn(fn) { jobs.delete(fn) } })
+  const a = board('a', 'a.md'), b = board('b', 'b.md'), p = board('p', 'page.pdf'); let disk = 'base', reads = 0
+  const grant = { kind: 'file', name: a.file.name, async getFile() { reads++; return file(disk, this.name) }, createWritable() { assert.fail('no write expected') } }
+  try {
+    await runtime.bind(a, { handle: grant, writeGranted: true }); await runtime.bind(b, { reader: async () => file('note', 'b.md') }); await runtime.bind(p, { reader: async () => file('%PDF-') })
+    assert.equal(jobs.size, 1); await runtime.setActiveSheets([p.id]); assert.equal(jobs.size, 1)
+    assert.ok(runtime.edit(a.id, 'draft')); disk = 'different'; [...jobs][0](); await tick()
+    assert.equal(reads, 1); assert.equal(snapshot(runtime, a).text, 'draft')
+    await runtime.setActiveSheets([a.id, p.id]); assert.equal(reads, 2); assert.equal(snapshot(runtime, a).conflict, true)
+    assert.equal(jobs.size, 1); await runtime.setActiveSheets([]); assert.equal(jobs.size, 0)
+  } finally { await runtime.dispose() }
+})
+
+test('stale first resume cannot resurrect bytes or fork an unbounded set of readers under rapid selection', async () => {
+  const b = board('pdf', 'page.pdf'), runtime = createDenFileRuntime({ pollMs: Infinity }), slow = gate(); let reads = 0
+  const reader = async () => ++reads === 2 ? slow.promise : file(`%PDF-${reads}`)
+  try {
+    await runtime.bind(b, { reader }); const jobs = []
+    for (let i = 0; i < 8; i++) { await runtime.setActiveSheets([]); jobs.push(runtime.setActiveSheets([b.id])) }
+    await tick(); assert.equal(reads, 2)
+    slow.resolve(file('%PDF-stale')); await Promise.all(jobs)
+    assert.equal(reads, 3); assert.equal(new TextDecoder().decode(snapshot(runtime, b).bytes), '%PDF-3')
+  } finally { await runtime.dispose() }
+})
+
+test('failed in-flight save preserves later ABA input even when it equals the old baseline at teardown', async () => {
+  const recovery = new Map(), runtime = createDenFileRuntime({ recovery, pollMs: Infinity, autosaveMs: Infinity })
+  const b = board('note', 'aba.md', { path: localPath('aba.md') }), saving = gate()
+  assert.ok(await runtime.bind(b, { writeGranted: true, handle: { name: 'aba.md', kind: 'file', isNativeDocument: true, path: localPath(b.file.name),
+    getFile: () => file('A', 'aba.md'), saveVersion: () => saving.promise } }))
+  runtime.edit(b.id, 'B'); const save = runtime.save(b.id, true); runtime.edit(b.id, 'A')
+  const done = runtime.dispose(); saving.reject(Object.assign(Error('conflict'), { code: 'fileConflict' }))
+  assert.equal(await save, false); await done
+  assert.equal(recovery.get(b.id).text, 'A'); assert.equal(recovery.get(b.id).baseline, 'A'); assert.equal(recovery.get(b.id).conflict, true)
+  const resumed = createDenFileRuntime({ recovery }); try { assert.equal(resumed.canClose(b.id), false); assert.ok(snapshot(resumed, b).recoveryPending) } finally { await resumed.dispose() }
+})
+
+test('a newer edit during native conflict verification is never replaced or resubmitted as the stale draft', async () => {
+  const b = board('note', 'edit.md', { path: localPath('edit.md') }), runtime = createDenFileRuntime({ pollMs: Infinity, autosaveMs: Infinity })
+  const read = gate(), started = gate(), writes = []; let reads = 0
+  const handle = { name: 'edit.md', kind: 'file', isNativeDocument: true, path: localPath(b.file.name),
+    getFile() { if (++reads === 1) return file('base', this.name, 'a'); started.resolve(); return read.promise },
+    saveVersion(v, text) { writes.push([v, text]); if (v === 'a') throw Object.assign(Error(), { code: 'fileConflict' }); return 'c' } }
+  try {
+    await runtime.bind(b, { handle, writeGranted: true }); runtime.edit(b.id, 'one')
+    const saving = runtime.save(b.id); await started.promise
+    runtime.edit(b.id, 'one more'); read.resolve(file('base', handle.name, 'b'))
+    assert.equal(await saving, false); assert.deepEqual(writes, [['a', 'one']]); assert.equal(snapshot(runtime, b).text, 'one more')
+    assert.ok(await runtime.save(b.id)); assert.deepEqual(writes[1], ['b', 'one more'])
+  } finally { await runtime.dispose() }
+})
+
+test('a native poll raced by metadata neither reports an edit nor loses a dirty draft; next stable poll adopts the checked version', async () => {
+  let poll, version = 'a', busy = false, writes = []
+  const b = board('note', 'poll.md', { path: localPath('poll.md') }), runtime = createDenFileRuntime({ autosaveMs: Infinity,
+    setIntervalFn(fn) { return poll = fn }, clearIntervalFn() {} })
+  const handle = { kind: 'file', name: 'poll.md', isNativeDocument: true, path: localPath(b.file.name),
+    getFile() { const f = file('base', this.name, version); if (busy) f.arrayBuffer = () => { throw Object.assign(Error(), { code: 'fileConflict' }) }; return f },
+    saveVersion(v, text) { writes.push([v, text]); return 'c' } }
+  try {
+    await runtime.bind(b, { handle, writeGranted: true }); runtime.edit(b.id, 'draft')
+    version = 'b'; busy = true; poll(); await tick()
+    assert.equal(snapshot(runtime, b).error, undefined); assert.equal(snapshot(runtime, b).text, 'draft')
+    busy = false; poll(); await tick(); assert.equal(snapshot(runtime, b).conflict, false)
+    assert.ok(await runtime.save(b.id)); assert.deepEqual(writes, [['b', 'draft']])
+  } finally { await runtime.dispose() }
+})
+
+test('expired native grant is not a live boundLocalPath; close clears even the last view reference', async () => {
+  const b = board('note', 'one.md', { path: localPath('one.md') }), runtime = createDenFileRuntime({ pollMs: Infinity })
+  const view = runtime.view(b), grant = { isNativeDocument: true, kind: 'file', name: 'one.md', path: localPath(b.file.name),
+    getFile: () => file('baseline', 'one.md'), saveVersion: () => { throw Object.assign(Error('denied'), { code: 'fileWriteDenied', expired: true }) } }
+  try {
+    await runtime.bind(b, { handle: grant, writeGranted: true }); assert.equal(view.getSnapshot().boundLocalPath, localPath('one.md'))
+    runtime.edit(b.id, 'draft'); assert.equal(await runtime.save(b.id), false); assert.equal(view.getSnapshot().boundLocalPath, undefined)
+    assert.equal(view.getSnapshot().text, 'draft'); assert.equal(view.getSnapshot().readOnly, true)
+    runtime.syncBoards([]); assert.equal(view.getSnapshot().opened, false); assert.equal(view.getSnapshot().boundLocalPath, undefined)
+  } finally { await runtime.dispose() }
+})

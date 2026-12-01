@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { validateSummaryProfile } from './compaction-core.js';
 
 const CHUNK_SIZE = 200;
 const EXPORTED_ROLES = new Set(['user', 'assistant', 'tool']);
@@ -156,9 +157,9 @@ function renderView(entries, sessionId, signal) {
   return { content: lines.join('\n') + '\n', index };
 }
 
-function renderIndex(index, sessionId, viewRef) {
+function renderIndex(index, sessionId, viewRef, label) {
   const lines = [
-    'Research compaction evidence v1',
+    `${label} v1`,
     `sessionId: ${sessionId}`,
     '历史分段原文路径（若折行，直接拼接路径各行，不加分隔符）:',
     ...splitText(viewRef.locator),
@@ -203,15 +204,18 @@ async function save(store, request, signal) {
  * null for message-level fields. Concatenate each string field by part, not
  * JSONL lines wholesale. Old checkpoint references remain ordinary body text.
  */
-export async function archiveCompactionInput({ input, session, store, signal }) {
+export async function archiveCompactionInput({ input, session, store, signal, summaryProfile = 'research' }) {
   abortIfNeeded(signal);
+  validateSummaryProfile(summaryProfile);
   if (typeof store?.saveText !== 'function') fail('missing saveText store.');
   const entries = mapInput(input, session, signal);
   const view = renderView(entries, session.id, signal);
+  // Only fixed labels and artifact stems change. JSONL/schema/locators do not.
+  const label = summaryProfile === 'research' ? 'Research compaction evidence' : 'Manuscript compaction evidence';
   const owner = { sessionId: session.id };
-  const source = { kind: 'session-reference', sessionId: session.id, label: 'Research compaction evidence' };
-  const viewRef = await save(store, { owner, source, suggestedName: 'research-context-readable.jsonl', content: view.content }, signal);
-  const indexRef = await save(store, { owner, source, suggestedName: 'research-context-index.txt', content: renderIndex(view.index, session.id, viewRef) }, signal);
+  const source = { kind: 'session-reference', sessionId: session.id, label };
+  const viewRef = await save(store, { owner, source, suggestedName: `${summaryProfile}-context-readable.jsonl`, content: view.content }, signal);
+  const indexRef = await save(store, { owner, source, suggestedName: `${summaryProfile}-context-index.txt`, content: renderIndex(view.index, session.id, viewRef, label) }, signal);
   if (indexRef.locator === viewRef.locator) fail('storage returned the same locator for both artifacts.');
   const footer = [
     `历史事件索引: ${indexRef.locator}`,

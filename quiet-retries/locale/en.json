@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Hide retry notices",
+    "description": "Hide model retry notices and keep consecutive tool activity together. Expand the native group for individual actions. Replies and final errors stay visible; disable to restore the original display."
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "name": "@koishi/dsh-smart-session-groups",
+  "version": "0.3.0-rc.6.public.1",
+  "private": true,
+  "type": "module",
+  "description": "Three-level workspace session groups with optional AI classification and durable manual overrides.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.19.0",
+    "dsh": "0.2.2-rc.1 || 0.2.2-rc.3 || 0.2.2-rc.5"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "lib/client.js",
+    "cordis.patch.yml",
+    "README.md",
+    "UPSTREAM.md",
+    "CONTRACT.md",
+    "LICENSE",
+    "THIRD_PARTY_LICENSES"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-remote-access",
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-api-workspace-controller",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-shortcuts",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build-client.mjs",
+    "test": "node --test test/*.test.js",
+    "check": "node --check src/index.js && node scripts/build-client.mjs && node --test test/*.test.js",
+    "preview": "node scripts/preview.mjs",
+    "test:browser": "node scripts/check-preview.mjs",
+    "pack:check": "npm pack --dry-run --ignore-scripts"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.1.0",
+    "@deepseek-ai/dsh-storage-domain": "0.2.2-rc.1 || 0.2.2-rc.3 || 0.2.2-rc.5"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/cordis-plugin-loader": "1.1.0",
+    "@deepseek-ai/dsh-client-connection": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-client-ui-workspace": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-storage": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-storage-domain": "0.2.2-rc.1",
+    "acorn": "8.17.0",
+    "playwright": "1.61.1",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "yaml": "2.8.4"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GaoZ1en/dsh-plugins.git",
+    "directory": "smart-session-groups"
+  }
+}

@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
+import { readFile } from 'node:fs/promises'
+import test from 'node:test'
+import { Script } from 'node:vm'
+import { denTerminalPaint as paint } from '../src/den-terminal-body.mjs'
+
+// Same local UMD as the bundle. Its parser, write queue and buffers all work without open()/DOM.
+const code = await readFile(new URL('../src/vendor/terminal/xterm.js', import.meta.url), 'utf8')
+const { Terminal } = new Script(`(function () { const module = { exports: {} }; const exports = module.exports;\n${code}\nreturn module.exports; })()`, { filename: 'xterm.js' }).runInThisContext()
+const snapshot = (screen, cols = 40) => ({ type: 'snapshot', screen, info: { cols, rows: 3 } })
+const output = data => ({ type: 'output', data })
+const listeners = signal => getEventListeners(signal, 'abort').length
+function emulator(t) {
+  const term = new Terminal({ cols: 40, rows: 3 })
+  t.after(() => term.dispose())
+  return term
+}
+function rows(term) {
+  const { active } = term.buffer
+  const lines = Array.from({ length: active.length }, (_, i) => active.getLine(i).translateToString(true))
+  while (lines.at(-1) === '') lines.pop()
+  return lines
+}
+
+test('immediate detach and reattach restores each host row exactly once, including scrollback', async t => {
+  const term = emulator(t)
+  let attachment = new AbortController()
+  const expected = ['start']
+  await paint(term, snapshot('start\r\n'), attachment.signal)
+  for (let i = 1; i <= 8; i++) {
+    const line = `row ${i}`
+    const old = paint(term, output(line + '\r\n'), attachment.signal)
+    assert.deepEqual(rows(term), expected, 'the old physical write is pending at detach')
+    const previous = attachment.signal
+    attachment.abort()
+    attachment = new AbortController()
+    expected.push(line) // already included in the next host snapshot
+    const fresh = paint(term, snapshot(expected.join('\r\n') + '\r\n', 40 + i), attachment.signal)
+    await Promise.all([old, fresh])
+    assert.deepEqual(rows(term), expected)
+    assert.equal(term.cols, 40 + i)
+    assert.equal(listeners(previous), 0)
+    assert.equal(listeners(attachment.signal), 0)
+  }
+  await paint(term, output('live'), attachment.signal)
+  assert.deepEqual(rows(term), [...expected, 'live'])
+})
+
+test('rapidly superseded snapshots neither reset the winner nor poison its VT parser', async t => {
+  const term = emulator(t)
+  const replies = []
+  const input = term.onData(data => replies.push(data))
+  t.after(() => input.dispose())
+  for (const fragment of ['\x1b[', '\x1b]0;partial', '\x1bPqpartial', '\uD83D']) {
+    const old = new AbortController()
+    const pending = paint(term, output('stale' + fragment), old.signal)
+    old.abort()
+    const intermediate = new AbortController()
+    const skipped = paint(term, snapshot('skipped', 22), intermediate.signal)
+    intermediate.abort()
+    const current = new AbortController()
+    await Promise.all([pending, skipped, paint(term, snapshot('HELLO'), current.signal)])
+    assert.deepEqual(rows(term), ['HELLO'])
+    assert.equal(term.cols, 40)
+    for (const { signal } of [old, intermediate, current]) assert.equal(listeners(signal), 0)
+  }
+  assert.deepEqual(replies, [], 'local reset must not send terminal input')
+})
+
+test('a queued, aborted snapshot with a lost callback cannot block a new snapshot on the same emulator', async t => {
+  const term = emulator(t)
+  const old = new AbortController()
+  const fresh = new AbortController()
+  const write = term.write.bind(term)
+  let submitted, late
+  const queued = new Promise(resolve => { submitted = resolve })
+  term.write = (data, callback) => {
+    if (data !== 'obsolete screen') return write(data, callback)
+    late = callback
+    write(data) // parser still owns the bytes, but do not deliver their callback
+    submitted()
+  }
+  const abandoned = paint(term, snapshot('obsolete screen'), old.signal)
+  await queued
+  old.abort()
+  const latest = paint(term, snapshot('only screen'), fresh.signal)
+  await Promise.all([abandoned, latest])
+  late()
+  assert.deepEqual(rows(term), ['only screen'])
+  assert.equal(listeners(old.signal), 0)
+  assert.equal(listeners(fresh.signal), 0)
+})
+
+test('disposing an emulator that never calls back releases its render; other screens are independent', async t => {
+  const old = new AbortController()
+  let lateCallback
+  const disposed = { write(_data, callback) { lateCallback = callback } }
+  const pending = paint(disposed, output('abandoned'), old.signal)
+  assert.equal(listeners(old.signal), 1)
+  old.abort()
+  await pending // must not depend on any xterm callback
+  assert.equal(listeners(old.signal), 0)
+  const fresh = emulator(t)
+  await paint(fresh, snapshot('new screen'), new AbortController().signal)
+  lateCallback() // harmless even if the retired xterm does call back after all
+  await paint(fresh, output('ignored'), old.signal)
+  assert.deepEqual(rows(fresh), ['new screen'])
+})
+
+test('snapshot failures reject the live render, remove its abort listener and allow retry', async t => {
+  const term = emulator(t)
+  const attachment = new AbortController()
+  const resize = term.resize
+  term.resize = () => { throw Error('synthetic resize failure') }
+  await assert.rejects(paint(term, snapshot('unpaintable'), attachment.signal), /synthetic resize failure/)
+  assert.equal(listeners(attachment.signal), 0)
+  term.resize = resize
+  await paint(term, snapshot('recovered'), new AbortController().signal)
+  assert.deepEqual(rows(term), ['recovered'])
+})

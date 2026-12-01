@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import { installExecutor, executeOne } from './sdk.ts'
 import * as mcpClient from '@deepseek-ai/dsh-mcp-client'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { listToggleableNativeIds, setNativeMcpEnabled, type NativeMcpContext } from '../src/native-mcp.ts'
@@ -92,6 +93,7 @@ test('native disable unloads actual SDK tools/instructions; re-enable restores b
   const ctx = new Context()
   new SystemPrompt(ctx, { includeHarnessIdentity: false })
   new ToolRuntime(ctx)
+  await installExecutor(ctx)
   const instructions = async () => (await ctx.systemPrompt.assemble()).sections.filter(section => section.name === 'mcp:native_fixture')
   const trace = join(dir, 'trace.jsonl')
   const config: mcpClient.Config = {
@@ -136,7 +138,7 @@ test('native disable unloads actual SDK tools/instructions; re-enable restores b
     assert.equal((await instructions()).length, 1, 'official server instructions are registered')
     assert.match((await instructions())[0].text, /Disposable test server; no user resources/)
     assert.equal((await instructions())[0].interpolate, false)
-    const first = await ctx.tools.execute({ callId: 'native-first' as never, name: 'mcp__native_fixture__ping', arguments: { message: 'first' }, signal: new AbortController().signal })
+    const first = await executeOne(ctx, { callId: 'native-first' as never, name: 'mcp__native_fixture__ping', arguments: { message: 'first' }, signal: new AbortController().signal })
     assert.equal(first.isError, false)
     assert.match(JSON.stringify(first.content), /pong:first/)
     await manager.setEnabled(publicId, false, 1)
@@ -148,7 +150,7 @@ test('native disable unloads actual SDK tools/instructions; re-enable restores b
     assert.ok(ctx.tools.get('mcp__native_fixture__ping'))
     assert.equal((await instructions()).length, 1)
     assert.match((await instructions())[0].text, /Disposable test server; no user resources/)
-    const second = await ctx.tools.execute({ callId: 'native-second' as never, name: 'mcp__native_fixture__ping', arguments: { message: 'second' }, signal: new AbortController().signal })
+    const second = await executeOne(ctx, { callId: 'native-second' as never, name: 'mcp__native_fixture__ping', arguments: { message: 'second' }, signal: new AbortController().signal })
     assert.equal(second.isError, false)
     assert.match(JSON.stringify(second.content), /pong:second/)
     assert.equal(JSON.stringify(config), original, 'native command/args/env/cwd remain untouched')

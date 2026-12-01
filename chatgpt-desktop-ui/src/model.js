@@ -1,4 +1,5 @@
-/** Pure adapter for the inspected 0.2.1-rc.2 Chat user-node currency.
+/** Historical pure adapter retained for regression only; not in the 0.2.6 client build.
+ * Previously audited 0.2.2-rc.1 Chat user-node currency.
  * Attachment and unknown-block objects remain opaque and retain their order.
  */
 export function prepareUserMessage(data) {

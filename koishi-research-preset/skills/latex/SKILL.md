@@ -5,16 +5,15 @@ description: 用于编译或排查现有 LaTeX 工程，遵循真实根文件、
 
 # LaTeX 编译与排错
 
-本机 TeX Live 2026 位于 `/Library/TeX/texbin`，有 `latexmk`、`xelatex`、`lualatex`、`biber`、`kpsewhich`；没有 Tectonic，也不需要先安装它。不复制其他插件的缓存路径或默认安装宏包。
+先检查当前环境中工程所需的引擎与辅助工具（如 `latexmk`、`xelatex`、`lualatex`、`biber`、`kpsewhich`）。不假定工具版本或安装目录，也不自动安装宏包。
 
 先读取实际入口与项目配置：沿 `% !TeX root` 定位根文件，尊重 `% !TeX program`、`latexmkrc`／`.latexmkrc`、构建脚本及既定参考文献流程。不把当前片段或被 `\input` 的文件当根文件，不为编译成功擅换引擎。
 
 以真实项目目录作为 `bash` 的 `workdir`，将构建产物放到独立输出目录；先检查自定义规则是否也会写回源目录。保留项目所需参数。仅当项目指定 XeLaTeX 时，使用如下形式：
 
 ```bash
-export PATH="/Library/TeX/texbin:$PATH"
 ROOT='main.tex'  # 替换为已确认的真实根文件
-OUT="$(mktemp -d "${TMPDIR:-/tmp}/koishi-latex.XXXXXX")" || exit
+OUT="$(mktemp -d "${TMPDIR:-/tmp}/dsh-latex.XXXXXX")" || exit
 printf 'Output directory: %s\n' "$OUT"
 latexmk -xelatex -interaction=nonstopmode -halt-on-error \
   -file-line-error -outdir="$OUT" "$ROOT"

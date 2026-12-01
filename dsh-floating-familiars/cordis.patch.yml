@@ -1,0 +1,4 @@
+- insert:
+    - id: floating-familiars
+      name: '@koishi/dsh-floating-familiars'
+      config: {}

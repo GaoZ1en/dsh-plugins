@@ -1,0 +1,425 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createDenActions, createDenSignal, denActive, denFileRuntimeBoards, denPaneWidth, denScrollLeft } from '../src/den-controller.mjs'
+import { createDenState } from '../src/den-state.mjs'
+import { createWebWorkspace, normalizeWebUrl, WEB_STORAGE_KEY } from '../src/core.mjs'
+import { installDenDropGuard } from '../src/den-safety.mjs'
+
+const fixedPages = () => new Map([[WEB_STORAGE_KEY, JSON.stringify({
+  version: 1, initialized: true, pinnedPages: [{ id: 'web:fixed', title: 'Fixed', startUrl: 'https://fixed.example.test/' }],
+})]])
+
+async function setup({ values = new Map(), activePanelId = null, terminalRuntime, fileRuntime } = {}) {
+  const storage = { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v) }
+  const store = createDenState({ storage, mint: (() => { let next = 0; return () => 'id' + ++next })(), validateUrl: normalizeWebUrl })
+  const workspace = createWebWorkspace({ storage })
+  const ids = ['s1', 's2', 's3']
+  const catalog = id => ({ phase: 'ready', ids, byId: Object.fromEntries(ids.map(name => [name, { retainedBy: name === id ? { mainView: 1 } : {} }])) })
+  const sessions = createDenSignal(catalog('s1'))
+  const workspaces = createDenSignal({ phase: 'ready', archivedSessionIds: [] })
+  const panel = createDenSignal({ activePanelId })
+  const host = []
+  const actions = createDenActions({ store, workspace, terminalRuntime, fileRuntime, storage, sessionList: sessions, workspaceList: workspaces,
+    uiWorkspace: { openSession(id) { host.push(id); sessions.set(catalog(id)); panel.set({ activePanelId: null }) } },
+    layout: { panelInfo: panel, selectPanel(id) { panel.set({ activePanelId: id }) } } })
+  await Promise.resolve()
+  return { store, actions, workspace, workspaces, sessions, panel, catalog, host, done() { actions.dispose(); return workspace.dispose() } }
+}
+
+test('sidebar navigation focuses a unique Session Board across desks and never reacts to intermediate panel state', async () => {
+  const { store, actions, sessions, panel, catalog, done } = await setup()
+  const first = denActive(store.getSnapshot()).board
+  assert.equal(first.sessionId, 's1')
+  const other = actions.addDesk('Other')
+  assert.ok(other)
+  const board = actions.openWeb('https://example.test/')
+  assert.equal(denActive(store.getSnapshot()).board.id, board)
+  panel.set({ activePanelId: 'plugins' })
+  sessions.set(catalog('s2'))
+  panel.set({ activePanelId: null })
+  await Promise.resolve()
+  assert.equal(denActive(store.getSnapshot()).board.sessionId, 's2')
+  sessions.set(catalog('s1'))
+  await Promise.resolve()
+  assert.equal(denActive(store.getSnapshot()).board.id, first.id)
+  assert.equal(store.getSnapshot().desks.flatMap(desk => desk.boards).filter(board => board.sessionId === 's1').length, 1)
+  await done()
+})
+
+test('deleting an inactive Desk keeps the active board, scroll reveal, and Host selection', async () => {
+  const { store, actions, host, done } = await setup()
+  const active = denActive(store.getSnapshot())
+  const inactive = store.createDesk('Inactive')
+  store.selectDesk(active.desk.id)
+  const reveal = actions.reveal.getSnapshot()
+  assert.equal(actions.deleteDesk(inactive, active.desk.id), true)
+  assert.equal(denActive(store.getSnapshot()).board.id, active.board.id)
+  assert.equal(actions.reveal.getSnapshot(), reveal)
+  assert.deepEqual(host, [])
+  await done()
+})
+
+test('file Boards synchronize by exact membership, update position offstage, and protect a dirty or saving note', async () => {
+  const sync = []
+  const states = new Map()
+  const fileRuntime = {
+    syncBoards: boards => sync.push(boards.map(board => board.id)),
+    canClose: id => !states.get(id)?.dirty && !states.get(id)?.saving,
+    view: board => ({ getSnapshot: () => states.get(board.id) }),
+  }
+  const { store, actions, done } = await setup({ fileRuntime })
+  const sourceDesk = store.getSnapshot().activeDeskId
+  assert.equal(actions.openFile({ name: 'bad.txt', type: 'note' }), null)
+  const pdf = actions.openFile({ name: 'Article.pdf', type: 'pdf', page: 2 })
+  const note = actions.openFile({ name: 'Notes.md', type: 'note' })
+  assert.ok(pdf && note)
+  assert.deepEqual(sync, [[pdf], [pdf, note]])
+  assert.equal(actions.updateFilePosition(pdf, { page: 8, zoom: 1.2 }), true)
+  assert.equal(denActive(store.getSnapshot()).board.id, note)
+  assert.equal(sync.length, 2, 'a position change must not touch volatile file records')
+  states.set(note, { dirty: true, saving: true })
+  assert.equal(actions.closeFileBoard(note, true), false)
+  assert.equal(actions.closeActive(), false)
+  assert.equal(actions.modal.getSnapshot(), null)
+  states.set(note, { dirty: true })
+  assert.equal(actions.closeActive(), false)
+  assert.deepEqual(actions.modal.getSnapshot(), { kind: 'closeFile', id: note })
+  actions.dismiss()
+  const destination = actions.addDesk('Reading')
+  assert.equal(actions.openDesk(sourceDesk), true)
+  const i = store.getSnapshot().desks.findIndex(d => d.id === destination)
+  assert.equal(actions.transferFocusedToDeskAt(i + 1), true)
+  assert.equal(sync.length, 2, 'moving a dirty note preserves its runtime and identity')
+  assert.equal(store.getSnapshot().activeDeskId, sourceDesk)
+  assert.equal(actions.closeFileBoard(note, true), true)
+  assert.deepEqual(sync.at(-1), [pdf])
+  await done()
+})
+
+test('mixed file Sheets keep independent runtime records; closing one cannot discard a sibling draft', async () => {
+  const synced = [], records = new Map(), reloads = []
+  const fileRuntime = { syncBoards: rows => synced.push(rows.map(row => row.id)),
+    canClose: id => !records.get(id)?.dirty && !records.get(id)?.saving,
+    view: row => ({ getSnapshot: () => records.get(row.id) }), reload: (id, discard) => reloads.push([id, discard]) > 0 }
+  const { store, actions, done } = await setup({ fileRuntime })
+  const board = actions.openFile({ name: 'Paper.pdf', type: 'pdf', page: 12 })
+  const note = actions.openFile({ name: 'Notes.md', type: 'note' }, board)
+  assert.notEqual(note, board)
+  assert.equal(denActive(store.getSnapshot()).board.fileId, note)
+  assert.deepEqual(denFileRuntimeBoards(store.getSnapshot()).map(row => row.id), [board, note])
+  assert.deepEqual(denFileRuntimeBoards(store.getSnapshot(), true).map(row => row.id), [note])
+  records.set(note, { dirty: true })
+  assert.equal(actions.selectFileSheet(board, board), true)
+  assert.equal(denActive(store.getSnapshot()).board.file.page, 12)
+  assert.deepEqual(denFileRuntimeBoards(store.getSnapshot(), true).map(row => row.id), [board])
+  assert.equal(actions.closeFileBoard(board), false, 'a hidden draft protects the whole board')
+  assert.deepEqual(actions.modal.getSnapshot(), { kind: 'closeFile', id: board })
+  actions.dismiss()
+  assert.equal(actions.closeFileSheet(board, note), false)
+  assert.deepEqual(actions.modal.getSnapshot(), { kind: 'closeFile', id: board, sheetId: note })
+  assert.equal(actions.reloadFileSheet(board, note, true), true)
+  assert.deepEqual(reloads, [[note, true]])
+  assert.equal(actions.closeFileSheet(board, note, true), true)
+  assert.deepEqual(synced.at(-1), [board])
+  assert.equal(denActive(store.getSnapshot()).board.file.name, 'Paper.pdf')
+  await done()
+})
+
+test('closing a final Sheet requests its newly active fixed neighbor but not while hidden', async () => {
+  const { store, actions, workspace, host, done } = await setup({ values: fixedPages() })
+  const first = denActive(store.getSnapshot()).board
+  assert.equal(workspace.getSnapshot().tabs.find(tab => tab.pinned).requested, false)
+  const id = actions.openWeb('https://example.test/')
+  const sheet = denActive(store.getSnapshot()).board.sheetId
+  assert.equal(actions.closeSheet(id, sheet), true)
+  // The next board is now the active selection, so no second click is needed.
+  const chosen = denActive(store.getSnapshot()).board
+  assert.equal(chosen.kind, 'web')
+  assert.equal(workspace.getSnapshot().tabs.find(tab => tab.pinned).requested, true)
+  assert.equal(actions.reveal.getSnapshot().id, chosen.id)
+  assert.equal(first.sessionId, 's1')
+  assert.deepEqual(host, [])
+  await done()
+})
+
+test('numeric Desk switching and transfer follow current Desk order and no-op for a missing slot', async () => {
+  const { store, actions, workspace, panel, host, done } = await setup({ values: fixedPages() })
+  const start = denActive(store.getSnapshot())
+  const second = actions.addDesk('Second')
+  const third = actions.addDesk('Third')
+  assert.equal(store.reorderDesk(third, 1), true)
+  assert.equal(actions.switchDeskAt(1), true)
+  const before = store.getSnapshot()
+  for (const invalid of [0, -1, '2', 2.5, 4, NaN, Infinity]) {
+    assert.equal(actions.switchDeskAt(invalid), false)
+    assert.equal(actions.transferFocusedToDeskAt(invalid), false)
+  }
+  assert.equal(actions.transferFocusedToDeskAt(1), false)
+  assert.equal(actions.switchDeskAt(1), false)
+  assert.equal(store.getSnapshot(), before)
+  assert.equal(actions.transferFocusedToDeskAt(2), true)
+  assert.equal(store.getSnapshot().activeDeskId, start.desk.id)
+  const { board } = denActive(store.getSnapshot())
+  assert.equal(board.kind, 'web')
+  assert.equal(workspace.getSnapshot().tabs[0].requested, true)
+  assert.equal(actions.reveal.getSnapshot().id, board.id)
+  const desks = store.getSnapshot().desks
+  assert.deepEqual(desks.map(desk => desk.id), [start.desk.id, third, second])
+  assert.equal(desks[1].boards[0], start.board)
+  assert.equal(desks[1].activeBoardId, start.board.id)
+  assert.equal(desks[1].anchorId, start.board.id)
+  assert.deepEqual(desks[2].boards, [])
+  assert.deepEqual(host, [])
+  panel.set({ activePanelId: 'settings' })
+  assert.equal(actions.transferFocusedToDeskAt(2), false)
+  assert.equal(actions.switchDeskAt(2), true)
+  assert.equal(panel.getSnapshot().activePanelId, null)
+  assert.equal(denActive(store.getSnapshot()).board, start.board)
+  await done()
+})
+
+test('transferring one Sheet preserves carrier identity and loads only the source replacement', async () => {
+  const { store, actions, workspace, done } = await setup({ values: fixedPages() })
+  const source = store.getSnapshot().activeDeskId
+  const fixedBoard = store.getSnapshot().desks[0].boards.find(board => board.kind === 'web')
+  const fixed = fixedBoard.sheets[0]
+  const live = actions.openSheet(fixedBoard.id, 'https://example.test/')
+  const web = workspace.getSnapshot()
+  const core = web.tabs.find(tab => tab.id === `web:sheet:${live}`)
+  assert.equal(core.requested, true)
+  assert.equal(web.tabs.find(tab => tab.id === fixed.pinId).requested, false)
+  const dest = actions.addDesk('Destination')
+  assert.equal(actions.switchDeskAt(1), true)
+  assert.equal(actions.transferFocusedToDeskAt(2), true)
+  const selectedReplacement = workspace.getSnapshot()
+  assert.equal(selectedReplacement.tabs.find(tab => tab.id === fixed.pinId).requested, true)
+  assert.deepEqual(selectedReplacement.tabs.find(tab => tab.id === core.id), core)
+  const after = store.getSnapshot().desks
+  assert.equal(after[0].id, source)
+  assert.equal(after[0].activeBoardId, fixedBoard.id)
+  assert.equal(after[0].boards.find(board => board.id === fixedBoard.id).sheetId, fixed.id)
+  assert.equal(after[1].id, dest)
+  const moved = after[1].boards[0]
+  assert.equal(moved.sheetId, live)
+  assert.deepEqual(moved.sheets, [{ id: live, url: 'https://example.test/' }])
+  assert.equal(actions.transferFocusedToDeskAt(2), true)
+  assert.equal(workspace.getSnapshot(), selectedReplacement)
+  assert.equal(store.getSnapshot().desks[1].activeBoardId, moved.id)
+  assert.equal(store.getSnapshot().desks[1].boards[1].sheets[0], fixed)
+  await done()
+})
+
+test('toggleFocusedPin delegates to the selected Sheet or focused board; a blank web URL does not escape', async () => {
+  const { store, actions, workspace, done } = await setup()
+  const { desk, board } = denActive(store.getSnapshot())
+  assert.equal(actions.toggleFocusedPin(), true)
+  assert.equal(denActive(store.getSnapshot()).board.pinned, true)
+  assert.equal(actions.closeBoard(board.id), false)
+  assert.equal(actions.toggleFocusedPin(), true)
+  assert.equal(denActive(store.getSnapshot()).board.pinned, undefined)
+  const id = actions.openWeb('https://example.test/')
+  const first = denActive(store.getSnapshot()).board.sheets[0]
+  const second = actions.openSheet(id, 'https://another.test/')
+  assert.equal(actions.toggleFocusedPin(), true)
+  const pinned = denActive(store.getSnapshot()).board
+  assert.equal(pinned.sheets[0], first)
+  assert.deepEqual(pinned.sheets[1], { id: second, pinId: `web:sheet:${second}` })
+  assert.equal(workspace.getSnapshot().tabs.find(tab => tab.id === `web:sheet:${second}`).pinned, true)
+  assert.equal(actions.toggleFocusedPin(), true)
+  assert.equal(workspace.getSnapshot().tabs.find(tab => tab.id === `web:sheet:${second}`).pinned, false)
+  actions.openSheet(id)
+  const before = store.getSnapshot()
+  assert.equal(actions.toggleFocusedPin(), false)
+  assert.equal(store.getSnapshot(), before)
+  const term = store.insertBoard(desk.id, { kind: 'terminal', sessionId: 's1', terminalId: 'pty' })
+  assert.equal(actions.toggleFocusedPin(), true)
+  assert.equal(denActive(store.getSnapshot()).board.pinned, true)
+  assert.equal(actions.closeBoard(term), false)
+  assert.equal(actions.toggleFocusedPin(), true)
+  assert.equal(denActive(store.getSnapshot()).board.pinned, undefined)
+  await done()
+})
+
+test('restoration and Desk selection load only a selected fixed sheet on the visible main panel', async () => {
+  const values = new Map([
+    ['koishi.web.desks.v1', JSON.stringify({ version: 1, activeDeskId: 'one', desks: [
+      { id: 'one', name: 'One', activeBoardId: 'fixed1', boards: [{ id: 'fixed1', kind: 'web', sheetId: 'shared1', sheets: [{ id: 'shared1', pinId: 'web:example' }] }] },
+      { id: 'two', name: 'Two', activeBoardId: 'fixed2', boards: [{ id: 'fixed2', kind: 'web', sheetId: 'shared2', sheets: [{ id: 'shared2', pinId: 'web:second' }] }] },
+    ] })],
+    ['koishi.web.pins.v1', JSON.stringify({ version: 1, initialized: true, pinnedPages: [
+      { id: 'web:example', title: 'One', startUrl: 'https://example.test/' },
+      { id: 'web:second', title: 'Two', startUrl: 'https://example.org/' },
+    ] })],
+  ])
+  const { store, actions, workspace, panel, done } = await setup({ values, activePanelId: 'plugins' })
+  const requested = () => workspace.getSnapshot().tabs.filter(tab => tab.requested).map(tab => tab.id)
+  assert.deepEqual(requested(), [])
+  assert.equal(actions.requestSheet('fixed2', 'shared2'), false)
+  panel.set({ activePanelId: null })
+  await Promise.resolve()
+  assert.equal(denActive(store.getSnapshot()).board.id, 'fixed1')
+  assert.deepEqual(requested(), ['web:example'])
+  assert.equal(actions.switchDeskAt(2), true)
+  assert.deepEqual(requested(), ['web:example', 'web:second'])
+  await done()
+})
+
+test('opening a terminal creates it once; closing it is direct without changing the Session', async () => {
+  const calls = []
+  const terminalRuntime = {
+    syncBoards() {},
+    create(board) { calls.push(['create', board.sessionId, board.id]); return { terminalId: 'live-pty' } },
+    close(board) { calls.push(['close', board.sessionId, board.terminalId]) },
+  }
+  const { store, actions, host, done } = await setup({ terminalRuntime })
+  const other = store.insertBoard(store.getSnapshot().activeDeskId, { kind: 'terminal', sessionId: 's2', terminalId: 'saved-pty' })
+  const id = actions.openTerminal('s1')
+  assert.ok(id)
+  const started = actions.retryTerminal(id)
+  assert.equal(started, actions.retryTerminal(id))
+  assert.equal(await started, true)
+  assert.equal(denActive(store.getSnapshot()).board.terminalId, 'live-pty')
+  assert.equal(actions.toggleFocusedPin(), true)
+  assert.equal(actions.closeBoard(id), false)
+  assert.equal(actions.toggleFocusedPin(), true)
+  const closing = actions.closeActive()
+  assert.equal(closing, actions.closeBoard(id))
+  assert.equal(actions.modal.getSnapshot(), null)
+  assert.equal(await closing, true)
+  assert.deepEqual(calls, [['create', 's1', id], ['close', 's1', 'live-pty']])
+  assert.equal(store.getSnapshot().desks[0].boards.some(item => item.id === id), false)
+  assert.equal(store.getSnapshot().desks[0].boards.some(item => item.id === other), true)
+  assert.deepEqual(host, [])
+  await done()
+})
+
+test('confirmed shell exit closes its exact board, even pinned, without closing the Session or another terminal', async () => {
+  const calls = []
+  let state = 'running'
+  const terminalRuntime = {
+    syncBoards() {},
+    hasExited: board => board.terminalId === 'exited-pty' && state === 'exited',
+    close(board) { calls.push([board.sessionId, board.terminalId]); return Promise.reject(new Error('cleanup refused')) },
+  }
+  const { store, actions, host, done } = await setup({ terminalRuntime })
+  const desk = denActive(store.getSnapshot()).desk
+  const other = store.insertBoard(desk.id, { kind: 'terminal', sessionId: 's1', terminalId: 'other-pty' })
+  const exited = store.insertBoard(desk.id, { kind: 'terminal', sessionId: 's1', terminalId: 'exited-pty', pinned: true })
+  actions.focus(exited)
+  assert.equal(actions.closeExitedTerminal(exited, 's1', 'exited-pty'), false)
+  state = 'failed'
+  assert.equal(actions.closeExitedTerminal(exited, 's1', 'exited-pty'), false)
+  state = 'exited'
+  assert.equal(actions.closeExitedTerminal(exited, 's1', 'other-pty'), false)
+  assert.equal(actions.closeExitedTerminal(exited, 's2', 'exited-pty'), false)
+  assert.equal(actions.closeExitedTerminal(exited, 's1', 'exited-pty'), true)
+  assert.equal(actions.closeExitedTerminal(exited, 's1', 'exited-pty'), false)
+  assert.deepEqual(calls, [['s1', 'exited-pty']])
+  assert.ok(denActive(store.getSnapshot()).desk.boards.some(board => board.id === other))
+  assert.equal(actions.closeExitedTerminal(exited, 's1', 'exited-pty'), false)
+  assert.deepEqual(host, [])
+  await done()
+})
+
+test('same-turn close cancels unsent creation, while delayed creation cannot resurrect a closed board', async () => {
+  let settle
+  const calls = []
+  const terminalRuntime = {
+    syncBoards() {},
+    create(board) { calls.push(['create', board.id]); return new Promise(resolve => { settle = resolve }) },
+    close(board) { calls.push(['close', board.id]); return undefined },
+  }
+  const { store, actions, done } = await setup({ terminalRuntime })
+  const unopened = actions.openTerminal('s1')
+  assert.equal(await actions.closeBoard(unopened), true)
+  assert.deepEqual(calls, [['close', unopened]])
+  const id = actions.openTerminal('s1')
+  const created = actions.retryTerminal(id)
+  await Promise.resolve()
+  const closing = actions.closeBoard(id)
+  assert.equal(actions.toggleFocusedPin(), false)
+  assert.equal(actions.retryTerminal(id), false)
+  assert.equal(await closing, true)
+  settle({ terminalId: 'late-pty' })
+  assert.equal(await created, false)
+  assert.equal(store.getSnapshot().desks[0].boards.some(board => board.id === id), false)
+  assert.deepEqual(calls, [['close', unopened], ['create', id], ['close', id]])
+  await done()
+})
+
+test('opening or focusing a restored missing PTY never creates one; failed manual close can retry', async () => {
+  const calls = []
+  const terminalRuntime = {
+    syncBoards() {},
+    create() { assert.fail('restored boards must not open a new PTY') },
+    close(board) { calls.push([board.sessionId, board.terminalId]); if (calls.length === 1) throw Error('remote failed') },
+  }
+  const { store, actions, done } = await setup({ terminalRuntime })
+  const id = store.insertBoard(store.getSnapshot().activeDeskId, { kind: 'terminal', sessionId: 's1', terminalId: 'missing-pty' })
+  assert.equal(actions.focus(id), true)
+  assert.equal(actions.retryTerminal(id), false)
+  assert.equal(await actions.closeBoard(id), false)
+  assert.equal(denActive(store.getSnapshot()).board.terminalId, 'missing-pty')
+  assert.equal(actions.notice.getSnapshot(), 'failed')
+  assert.equal(await actions.closeBoard(id), true)
+  assert.deepEqual(calls, [['s1', 'missing-pty'], ['s1', 'missing-pty']])
+  await done()
+})
+
+test('focused width steps by 10% of app pixels and no-ops at bounds and on narrow rails', async () => {
+  const { store, actions, done } = await setup()
+  const active = denActive(store.getSnapshot()).board
+  const actual = () => denPaneWidth(1000, denActive(store.getSnapshot()).board.width, 2)
+  assert.equal(actual(), 482)
+  assert.equal(actions.adjustFocusedWidth(1, 1000, 1200), true)
+  assert.equal(actual(), 602)
+  assert.equal(actions.reveal.getSnapshot().id, active.id)
+  assert.equal(actions.adjustFocusedWidth(-1, 1000), true)
+  assert.equal(actual(), 502)
+  assert.equal(actions.adjustFocusedWidth(-1, 1000, 5000), true)
+  assert.equal(actual(), 342)
+  const min = store.getSnapshot()
+  assert.equal(actions.adjustFocusedWidth(-1, 1000), false)
+  assert.equal(actions.adjustFocusedWidth(1, 619), false)
+  assert.equal(actions.adjustFocusedWidth(2, 1000), false)
+  assert.equal(actions.adjustFocusedWidth(1, 1000, 0), false)
+  assert.equal(actions.adjustFocusedWidth(1, NaN), false)
+  assert.equal(store.getSnapshot(), min)
+  await done()
+})
+
+test('scroll geometry reveals boards without artificial trailing space', () => {
+  assert.equal(denPaneWidth(500, 0.35), 476)
+  assert.equal(denPaneWidth(1000, undefined, 1), 482)
+  assert.equal(denPaneWidth(1000, undefined, 2), 482)
+  assert.equal(denPaneWidth(620, undefined, 2), 292)
+  assert.equal(denPaneWidth(1000, undefined, 3), 482)
+  assert.equal(denPaneWidth(1000, 0.35, 1), 342)
+  const geometry = { current: 0, viewportLeft: 0, viewportWidth: 1000, limit: 72 }
+  assert.equal(denScrollLeft({ ...geometry, paneLeft: 566, paneRight: 1060 }), 72, 'reveal only the clipped right edge')
+  assert.equal(denScrollLeft({ ...geometry, paneLeft: 12, paneRight: 554 }), 0, 'fully visible left board needs no movement')
+  assert.equal(denScrollLeft({ ...geometry, current: 72, paneLeft: -60, paneRight: 482 }), 0, 'moving back reveals the missing left edge')
+  assert.equal(denScrollLeft({ ...geometry, paneLeft: 510, paneRight: 988, limit: 0 }), 0, 'two fitting boards do not pan')
+  assert.equal(denScrollLeft({ ...geometry, paneLeft: 566, paneRight: 1060, restore: true }), 72, 'restoring the last board still stops at the content edge')
+  assert.equal(denScrollLeft({ ...geometry, paneLeft: 530, paneRight: 1008 }), 20, 'non-final boards move only enough to fit')
+})
+
+test('Desk drop guard isolates all mounted native composer listeners and does not block text dragging', () => {
+  const handlers = new Map()
+  let count = 0
+  const dispose = installDenDropGuard({
+    addEventListener(type, f, opts) { assert.equal(opts.capture, true); handlers.set(type, f) },
+    removeEventListener(type, f, capture) { assert.equal(capture, true); assert.equal(f, handlers.get(type)); handlers.delete(type) },
+  }, () => count++)
+  function event(type, types) {
+    const e = { type, dataTransfer: { types }, preventDefault() { this.prevented = true }, stopImmediatePropagation() { this.stopped = true } }
+    handlers.get(type)(e)
+    return e
+  }
+  assert.equal(event('drop', ['text/plain']).stopped, undefined)
+  assert.equal(event('dragover', ['Files']).dataTransfer.dropEffect, 'none')
+  assert.equal(event('drop', ['application/x-dsh-file']).stopped, true)
+  assert.equal(count, 1)
+  dispose()
+  assert.equal(handlers.size, 0)
+})

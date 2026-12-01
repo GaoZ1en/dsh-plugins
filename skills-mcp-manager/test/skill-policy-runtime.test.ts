@@ -9,6 +9,7 @@ import type { Agent, PreStepDecision, SessionStartSource } from '@deepseek-ai/ds
 import SkillRegistry, { isModelInvocable, isUserInvocable } from '@deepseek-ai/dsh-skill'
 import type { SkillDefinition } from '@deepseek-ai/dsh-skill'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import { installExecutor, executeOne } from './sdk.ts'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as toolSkill from '@deepseek-ai/dsh-tool-skill'
 import { createScope } from '@deepseek-ai/dsh-scope'
@@ -23,6 +24,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   const skillFiber = rootCtx.plugin(SkillRegistry); await skillFiber
   new AgentRegistry(rootCtx)
   new ToolRuntime(rootCtx)
+  await installExecutor(rootCtx)
   const directories = new Map<Agent, string>()
   rootCtx.provide('workingDirectory', { ensure: async (agent: Agent) => directories.get(agent) ?? root } as never)
   // The registry is provided by a sibling plugin, not root itself, so un-injected Agent contexts cannot borrow access.
@@ -61,7 +63,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
     live.push(item)
     return item
   }
-  const execute = (agent: Agent, name = 'sample') => ctx.tools.execute({ callId: `call-${counter}` as never, name: 'skill', arguments: { name }, agent, signal: new AbortController().signal })
+  const execute = (agent: Agent, name = 'sample') => executeOne(ctx, { callId: `call-${counter}` as never, name: 'skill', arguments: { name }, agent, signal: new AbortController().signal })
   const mount = (options: { resolveCwd?: (cwd?: string) => string | undefined; mappingRevision?: () => string } = {}) => rootCtx.plugin({ name: 'policy-fixture', inject: ['agents'], async apply(owner: Context) { await mountSkillPolicy(owner, policy, options) } })
   t.after(async () => {
     for (const item of live) await item.dispose()

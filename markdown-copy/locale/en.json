@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Markdown copy",
+    "description": "Copy selected completed assistant prose as Markdown with LaTeX and code line breaks, preserving native whole-reply copying."
+  }
+}

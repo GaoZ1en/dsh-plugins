@@ -1,11 +1,11 @@
 {
   "name": "@koishi/dsh-chatgpt-message-style",
-  "version": "0.2.3",
+  "version": "0.2.13",
   "private": true,
   "type": "module",
-  "description": "Blue-purple palette, right-aligned user bubbles with copy and timestamps, and a subtle reasoning border; follows official typography settings.",
+  "description": "Blue-purple palette and a subtle reasoning border; preserves official user/steering message nodes, actions, source decorations, and typography.",
   "license": "MIT",
-  "engines": { "node": ">=22", "dsh": "0.2.1-rc.2" },
+  "engines": { "node": ">=22", "dsh": "0.2.2-rc.1 || 0.2.2-rc.3 || 0.2.2-rc.5" },
   "exports": {
     ".": "./index.js",
     "./client": "./lib/client.js",
@@ -19,7 +19,7 @@
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-chat", "@deepseek-ai/dsh-client-locale", "@deepseek-ai/dsh-client-ui-theme"]
+      "inject": ["@deepseek-ai/dsh-client-ui-chat", "@deepseek-ai/dsh-client-ui-theme"]
     }
   },
   "scripts": {

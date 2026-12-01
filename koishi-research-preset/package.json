@@ -1,11 +1,14 @@
 {
   "name": "@koishi/dsh-research-preset",
-  "version": "0.2.0",
+  "version": "0.4.9-public.1",
   "private": true,
   "type": "module",
-  "description": "A focused mathematical and theoretical-physics research preset for koishi, with curated technical skills and recoverable computation evidence.",
+  "description": "Research and manuscript presets with mathematical verification, scoped tools and recoverable context.",
   "license": "MIT",
-  "engines": { "node": ">=22", "dsh": "0.2.1-rc.2" },
+  "engines": {
+    "node": ">=22",
+    "dsh": "0.2.2-rc.1 || 0.2.2-rc.3 || 0.2.2-rc.5"
+  },
   "exports": {
     ".": "./index.js",
     "./math-results": "./math-results.js",
@@ -18,7 +21,35 @@
     "./compaction/locale/*.json": "./locale/compaction/*.json",
     "./compaction/icon": "./icon.png"
   },
-  "files": ["*.js", "persona.md", "skills/**", "cordis.patch.yml", "locale/**/*.json", "icon.png", "scripts/make-icon.py", "README.md", "VERIFICATION.md", "LICENSE"],
-  "scripts": { "test": "node --test tests/*.test.js", "check": "node --check index.js && node --check math-results.js && node --check compaction.js && node --check compaction-core.js && node --check compaction-evidence.js && node --test tests/*.test.js" },
-  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+  "files": [
+    "compaction.js",
+    "compaction-core.js",
+    "compaction-evidence.js",
+    "compaction-recovery.js",
+    "cordis.patch.yml",
+    "host-api.js",
+    "icon.png",
+    "index.js",
+    "locale/**/*.json",
+    "manuscript/summary-policy.js",
+    "math-format.js",
+    "math-policy.js",
+    "math-results.js",
+    "scripts/make-icon.py",
+    "skills/*/SKILL.md",
+    "skills/math-computation/references/*.md",
+    "tool-allowlist.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node --check index.js && node --check tool-allowlist.js && node --check host-api.js && node --check math-format.js && node --check math-results.js && node --check math-policy.js && node --check compaction.js && node --check compaction-core.js && node --check compaction-recovery.js && node --check compaction-evidence.js && node --check manuscript/summary-policy.js",
+    "test": "node --test tests/*.test.js",
+    "check": "npm run build && npm test"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
 }

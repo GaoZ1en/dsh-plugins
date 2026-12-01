@@ -5,7 +5,7 @@ import { prepareUserMessage, messageTime, copyOriginal } from '../src/model.js';
 
 const root = new URL('../', import.meta.url);
 test('preserves Unicode, whitespace, newlines and long text without truncation', () => {
-  const text = '  koishi 喵\n\\Omega_{\\Sigma}\t😀' + '长'.repeat(30000);
+  const text = '  Sample 文本\n\\alpha_{i}\t😀' + '长'.repeat(30000);
   const data = Object.freeze({ content: Object.freeze([Object.freeze({ type: 'text', text })]) });
   assert.equal(prepareUserMessage(data).text, text);
 });
@@ -13,7 +13,7 @@ test('text fragments join exactly as the stock adapter', () => {
   assert.equal(prepareUserMessage({ content: [{ type: 'text', text: 'a ' }, { type: 'text', text: '\nb' }] }).text, 'a \nb');
 });
 test('keeps image and file attachments in input order without reconstructing their opaque references', () => {
-  const a = Object.freeze({ id: 'image-1' }), b = Object.freeze({ id: 'file-1', name: 'note.tex', bytes: 120 });
+  const a = Object.freeze({ id: 'image-1' }), b = Object.freeze({ id: 'file-1', name: 'example.txt', bytes: 120 });
   const result = prepareUserMessage({ content: [{ type: 'image', attachment: a }, { type: 'text', text: 'between' }, { type: 'file', attachment: b }, { type: 'image', attachment: a }] });
   assert.deepEqual(result.attachments.map(x => x.type), ['image', 'file', 'image']);
   assert.equal(result.attachments[0].image.attachment, a);
@@ -27,7 +27,7 @@ test('retains unknown and malformed blocks for the stock extra-content renderer'
   for (let i = 0; i < blocks.length; i++) assert.equal(result.extraBlocks[i], blocks[i]);
 });
 test('preserves reference and skill facts without mutating source objects', () => {
-  const labels = Object.freeze(['research']), skills = Object.freeze(['note-math-verify']);
+  const labels = Object.freeze(['example-session']), skills = Object.freeze(['example-skill']);
   const result = prepareUserMessage(Object.freeze({ content: Object.freeze([]), referenceLabels: labels, skillNames: skills }));
   assert.equal(result.facts.sessionLabels, labels);
   assert.equal(result.facts.skillNames, skills);
@@ -81,7 +81,7 @@ test('clipboard rejection and unavailable API never report success', async () =>
 });
 test('manifest exports existing runtime and localized original artwork resources', async () => {
   const manifest = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
-  assert.equal(manifest.engines.dsh, '0.2.1-rc.2');
+  assert.equal(manifest.engines.dsh, '0.2.2-rc.1 || 0.2.2-rc.3 || 0.2.2-rc.5');
   assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml');
   assert.equal(manifest.dependencies, undefined);
   for (const key of ['.', './client', './icon']) assert.equal((await stat(new URL(manifest.exports[key], root))).isFile(), true);
@@ -96,24 +96,16 @@ test('client imports only React and does not replace the shell, editor, approval
   assert.deepEqual([...source.matchAll(/require\('([^']+)'\)/g)].map(m => m[1]), ['react']);
   for (const forbidden of ['document.body', 'querySelector', 'localStorage', 'innerHTML', 'setTheme', 'setFontSize', 'Comic Sans', 'PingFang', 'textFontFamily', 'window.__DSH_BOOT__']) assert.equal(source.includes(forbidden), false, forbidden);
   const client = await readFile(new URL('src/client.js', root), 'utf8');
-  assert.deepEqual([...client.matchAll(/name: '([^']+)'/g)].map(m => m[1]), ['conversation.chat.node', 'conversation.chat.reasoning.body']);
-  assert.ok(client.includes('conversation.chat.user.content'));
-  assert.ok(client.includes('conversation.user.text'));
+  assert.deepEqual([...client.matchAll(/name: '([^']+)'/g)].map(m => m[1]), ['koishi-message-style@0.2.13', 'conversation.chat.reasoning.body']);
   assert.ok(client.includes("{ text, running }"));
-  assert.ok(client.includes('useMessageLocale((snapshot) => snapshot.active)'));
-  assert.ok(client.includes('messageTime(node.data?.time, locale)'));
+  for (const unused of ['UserMessage', 'MessageActions', 'prepareUserMessage', 'messageTime', 'copyOriginal', 'conversation.chat.user.before', 'conversation.chat.node']) assert.equal(source.includes(unused), false, unused);
   assert.equal(client.includes('display:none'), false);
   assert.equal(client.includes('JSON.stringify'), false);
   assert.equal(client.includes('original:'), false);
 });
-test('message actions avoid empty-copy controls and keep feedback outside the action row', async () => {
-  const source = await readFile(new URL('src/client.js', root), 'utf8');
-  const row = source.match(/\.koishi-cg-actions\{([^}]+)\}/)[1];
-  assert.equal(row.includes('flex-wrap'), false);
-  assert.ok(source.includes("text !== '' ? h('button'"));
-  assert.ok(source.includes("state === 'failed' ? h('div', { className: 'koishi-cg-error', role: 'alert' }"));
-  assert.ok(source.includes('title: time.title'));
-  assert.ok(source.includes("'aria-label': time.title"));
-  assert.ok(source.includes('max-inline-size:min(100%,max(82%,22rem))'));
-  assert.equal(source.includes('max-width:600px'), false);
+test('production no longer ships historical user-message helpers, actions, CSS or locale dependencies', async () => {
+  const source = await readFile(new URL('lib/client.js', root), 'utf8');
+  for (const unused of ['clipboard', 'navigator', 'useState', 'useEffect', 'useMessageLocale', 'koishi-cg-bubble', 'koishi-cg-actions', 'ctx.locale']) assert.equal(source.includes(unused), false, unused);
+  const manifest = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
+  assert.equal(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-locale'), false);
 });

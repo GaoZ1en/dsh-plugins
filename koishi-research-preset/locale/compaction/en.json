@@ -1,1 +1,1 @@
-{"meta":{"title":"Research checkpoints","description":"Keep a bounded research checkpoint and short recent tail, with indexed retrieval of prior operations and evidence."}}
+{"meta":{"title":"Research and manuscript checkpoints","description":"Keep bounded research or writing state with a short recent tail and indexed retrieval; the built-in summary profile is scoped to the preset."}}

@@ -1,0 +1,4 @@
+- insert:
+    - id: koishi-quiet-retries
+      name: '@koishi/dsh-quiet-retries'
+      config: {}

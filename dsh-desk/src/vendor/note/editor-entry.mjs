@@ -1,0 +1,11 @@
+// Build-time only. See PROVENANCE.md; copied to the isolated workspace before bundling.
+export { Compartment, EditorState, Prec, StateEffect, StateField } from '@codemirror/state'
+export { Decoration, EditorView, ViewPlugin, WidgetType, keymap, showTooltip } from '@codemirror/view'
+export { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands'
+export { HighlightStyle, syntaxHighlighting, syntaxTree, syntaxTreeAvailable, ensureSyntaxTree } from '@codemirror/language'
+export { tags } from '@lezer/highlight'
+export { markdown } from '@codemirror/lang-markdown'
+export { snippet } from '@codemirror/autocomplete'
+export { GFM } from '@lezer/markdown'
+export { default as katex } from 'katex'
+export { default as katexCss } from 'katex-offline'

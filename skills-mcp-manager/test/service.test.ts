@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import { installExecutor, executeOne } from './sdk.ts'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as plugin from '../src/index.ts'
@@ -27,6 +28,7 @@ test('UI and agent share one service; mutation approval fails closed and lifecyc
   let asks = 0
   new SystemPrompt(ctx, { includeHarnessIdentity: false })
   new ToolRuntime(ctx)
+  await installExecutor(ctx)
   new SkillRegistry(ctx)
   ctx.provide('agents', { list: () => [] } as never)
   ctx.provide('workingDirectory', { ensure: async () => dir } as never)
@@ -42,7 +44,7 @@ test('UI and agent share one service; mutation approval fails closed and lifecyc
     await fiber
     assert.equal(routes.size, 1)
     await assert.rejects(access(stateDir), 'startup reads must not create state')
-    const call = (args: unknown) => ctx.tools.execute({ callId: 'fixture-manager-call' as never, name: MANAGER_TOOL, arguments: args, agent: { id: 'fixture-agent' } as never, signal: new AbortController().signal })
+    const call = (args: unknown) => executeOne(ctx, { callId: 'fixture-manager-call' as never, name: MANAGER_TOOL, arguments: args, agent: { id: 'fixture-agent' } as never, signal: new AbortController().signal })
     const initial = await call({ action: 'mcp.list' })
     assert.equal(initial.isError, false)
     assert.deepEqual(initial.value, await ctx.koishiSkillsMcpManager.execute({ action: 'mcp.list' }))

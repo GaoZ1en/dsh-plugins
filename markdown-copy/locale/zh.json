@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Markdown 复制增强",
+    "description": "将已完成助手正文的选区复制为 Markdown，保留 LaTeX 和代码换行；不替换原生整条回复复制。"
+  }
+}
