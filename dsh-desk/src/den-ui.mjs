@@ -38,7 +38,7 @@ const DEN_STYLE = `
 .kden-top{box-sizing:border-box;display:flex;flex:0 0 47px;min-width:0;align-items:center;gap:10px;padding:0 14px;padding-inline-start:max(14px,var(--dsh-frame-leading-clearance,0px));border-bottom:1px solid var(--dsw-alias-border-l1);user-select:none;-webkit-app-region:drag}
 .kden-top-group{display:flex;align-items:center;gap:3px;min-width:0;-webkit-app-region:no-drag}
 .kden-top-fill{flex:1;min-width:4px;-webkit-app-region:drag}
-.kden-top-actions,.kden-desk-add{flex:none}
+.kden-desk-add{flex:none}
 [data-platform=darwin] [data-sidebar-collapsed] .kden-sidebar-control{display:none}
 .kden-btn,.kden-select,.kden-dialog input{box-sizing:border-box;min-height:30px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px}
 .kden-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:30px;padding:2px 6px;cursor:pointer;white-space:nowrap}
@@ -950,9 +950,7 @@ export function createDenUI(React, deps) {
         glyph('plus', t('addDesk'), () => actions.openBoardDialog('addDesk'), { className: 'kden-btn kden-desk-add', disabled: !state.ready, 'aria-haspopup': 'dialog' })),
       h('span', { className: 'kden-top-fill' }),
       state.storageError || notice || shortcutError ? h('span', { role: 'status', className: 'kden-status' }, t(state.storageError || notice || 'shortcutsFailed'),
-        state.storageError === 'storageFailed' ? button(t('retry'), t('retry'), store.retryStorage) : null) : null,
-      !toolsOwnerId && mountedSession ? h('div', { className: 'kden-top-group kden-top-actions' },
-        glyph('rightbar', t('rightbar'), () => { try { if (rightbarSession.getSnapshot() === mountedSession) rightbar.toggleExpanded() } catch { actions.reportError() } })) : null)
+        state.storageError === 'storageFailed' ? button(t('retry'), t('retry'), store.retryStorage) : null) : null)
     const boards = orderedRows.map(({ item, pane, index }) => {
       const toolsOwner = pane.id === toolsOwnerId
       return h(Pane, {

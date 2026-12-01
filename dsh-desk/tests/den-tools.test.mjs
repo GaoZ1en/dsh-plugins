@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { denSessionBadges, denSetSessionTools, denNativeSessionMenu, denSessionPhase, denCanEditBlankSession, denShouldFocusPane } from '../src/den-tools.mjs'
 
@@ -66,6 +67,14 @@ test('native export activation by pointer or focus leaves the selected board unc
   assert.equal(captures(svg), false)
   assert.equal(captures(portal), false)
   assert.equal(captures(title), true)
+})
+
+test('Desk header keeps the left sidebar control and leaves right tools in the Session pane', async () => {
+  const ui = await readFile(new URL('../src/den-ui.mjs', import.meta.url), 'utf8')
+  const header = ui.slice(ui.indexOf("const top = h('header'"), ui.indexOf('const boards = orderedRows.map'))
+  assert.match(header, /glyph\('sidebar', t\('sidebar'\), toggleSidebar/u)
+  assert.doesNotMatch(header, /rightbar|toggleExpanded|kden-top-actions/iu)
+  assert.match(ui, /toolsOwner \? \[\{ id: 'koishi\.den\.tools'/u)
 })
 
 test('native tools never open for the wrong Session or toggle an already-correct state', () => {

@@ -2,7 +2,7 @@
 
 `@koishi/dsh-desk` is a [Den Browser](https://den.nekonata.dev/)-inspired spatial workbench for DeepSeek Harness. [The tabs module](<modules/tabs/>) is an internal library of offline Session search, workspace ordering and shortcut helpers, not another plugin. The app shell, sidebar, settings and plugin pages remain DSH-owned.
 
-`0.28.0-public.1` updates the public Desk source release. A fresh install has no preset webpages or model route. It includes the editor’s bundled snippet rules, not an imported snippet profile. No Desktop patch or local-file relay is distributed. Project code is MIT; see [Third-party notices](<THIRD-PARTY.md>) for separately licensed components.
+`0.28.2-public.1` removes the right-sidebar button from the top bar on every Desk. The left-sidebar button and the Session board’s Tools tab are unchanged. A fresh install has no preset webpages or model route. It includes the editor’s bundled snippet rules, not an imported snippet profile. No Desktop patch or local-file relay is distributed. Project code is MIT; see [Third-party notices](<THIRD-PARTY.md>) for separately licensed components.
 
 ## Desks, boards and sheets
 
