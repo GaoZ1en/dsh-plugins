@@ -510,7 +510,9 @@ function installShortcutGroup(s, storage, actions, JOURNAL_KEY, TARGETS) {
     return { ready: Promise.resolve(false), dispose: async () => {} };
   }
   let cancelled = false;
-  let armed = false;
+  const armed = new Set();
+  const ownIds = new Set(TARGETS.map(target => target.id));
+  const registered = new Set();
   let wake;
   let journal = { version: 1, profile: PROFILE, entries: [] };
   let journalLoaded = false;
@@ -580,12 +582,13 @@ function installShortcutGroup(s, storage, actions, JOURNAL_KEY, TARGETS) {
     }
     return 'stale';
   };
-  const recover = async () => {
+  const recover = async (ids = IDS) => {
     if (!journalLoaded) return false;
     let ok = true;
     // Free our combinations before restoring built-ins. Retain failed entries
     // durably, but relinquish values a user changed after our write.
-    const ordered = [...journal.entries].sort((a, b) => Number(!a.id.startsWith('koishi.tab.')) - Number(!b.id.startsWith('koishi.tab.')));
+    const ordered = journal.entries.filter(entry => ids.has(entry.id))
+      .sort((a, b) => Number(!ownIds.has(a.id)) - Number(!ownIds.has(b.id)));
     for (const entry of ordered) {
       let outcome;
       try { outcome = await change(entry, true); } catch { outcome = 'write-failed'; }
@@ -609,57 +612,63 @@ function installShortcutGroup(s, storage, actions, JOURNAL_KEY, TARGETS) {
   };
   const ready = (async () => {
     try {
+      let ok = true;
       for (const target of TARGETS) {
-        offs.push(s.register({
-          id: target.id,
-          label: () => actions.labelForTarget?.(target) ?? actions.labels?.[target.action] ?? actions.labels?.[target.id] ?? target.label,
-          aliases: [], defaults: {}, regions: ['page', 'editable', 'terminal'], modals: [],
-          resolve: ({ modal }) => !armed || modal !== null || actions.isObscured?.()
-            ? { status: 'blocked', reason: !armed ? 'not-ready' : 'modal' }
-            : { status: 'handled', run: () => {
-              try { Promise.resolve(actions[target.action](...(target.args ?? []))).catch(() => report('shortcuts.action')); }
-              catch { report('shortcuts.action'); }
-            } },
-        }));
+        try {
+          offs.push(s.register({
+            id: target.id,
+            label: () => actions.labelForTarget?.(target) ?? actions.labels?.[target.action] ?? actions.labels?.[target.id] ?? target.label,
+            aliases: [], defaults: {}, regions: ['page', 'editable', 'terminal'], modals: [],
+            resolve: ({ modal }) => !armed.has(target.id) || modal !== null || actions.isObscured?.()
+              ? { status: 'blocked', reason: !armed.has(target.id) ? 'not-ready' : 'modal' }
+              : { status: 'handled', run: () => {
+                try { Promise.resolve(actions[target.action](...(target.args ?? []))).catch(() => report('shortcuts.action')); }
+                catch { report('shortcuts.action'); }
+              } },
+          }));
+          registered.add(target.id);
+        } catch { report('shortcuts.register'); ok = false; }
       }
       if (!await waitReady()) {
         if (!cancelled) report('shortcuts.unavailable');
         return false;
       }
       readJournal();
-      if (!await recover()) return false;
+      if (!await recover()) ok = false;
       if (cancelled) return false;
-      // Capture ownership expectations before ANY await in the transfer, not
-      // immediately before a later step: a human can edit that later ID while
-      // an earlier native edit is in flight.
+      // Take an exact baseline before writing any command. CAS after every
+      // await prevents activation from overwriting a later human edit.
       const baseline = s.config.getSnapshot();
-      // Check the whole group before the first preference mutation. Other command or
-      // fixed-action bindings are never stolen, even if presently conflicted.
       for (const target of TARGETS) {
-        const binding = { code: target.code, modifiers: target.modifiers ?? ['meta'] };
-        const rows = s.catalog.getSnapshot();
-        const row = rows.find((item) => item.id === target.id);
-        const builtin = rows.find((item) => item.id === target.builtin);
-        if (!row || row.binding !== null && !sameBinding(row.binding, binding)
-          || builtin?.modified && sameBinding(builtin.binding, binding)
-          || conflicts(binding, new Set([target.id, target.builtin]))) throw fail('shortcuts.conflict');
-      }
-      for (const target of TARGETS) {
-        const binding = { code: target.code, modifiers: target.modifiers ?? ['meta'] };
-        const rows = s.catalog.getSnapshot();
-        const builtin = rows.find((row) => row.id === target.builtin);
-        const own = rows.find((row) => row.id === target.id);
-        // An already-persisted explicit custom binding already displaces the
-        // builtin default; leave that preexisting arrangement untouched.
-        if (builtin && sameBinding(builtin.binding, binding)
-          && !(own?.modified && sameBinding(own.binding, binding))) await rememberAndSet(target.builtin, null, stateOf(baseline, target.builtin));
-        if (!sameBinding(s.catalog.getSnapshot().find((row) => row.id === target.id)?.binding ?? null, binding)) {
-          await rememberAndSet(target.id, binding, stateOf(baseline, target.id));
+        if (cancelled) break;
+        const pair = new Set([target.id, target.builtin]);
+        if (!registered.has(target.id) || journal.entries.some(entry => pair.has(entry.id))) continue;
+        try {
+          const current = s.config.getSnapshot();
+          const own = stateOf(baseline, target.id);
+          const builtin = target.builtin ? stateOf(baseline, target.builtin) : { present: false };
+          if (!equal(own, stateOf(current, target.id)) || target.builtin && !equal(builtin, stateOf(current, target.builtin))) throw fail('shortcuts.changed');
+          // Presence matters: an explicit null is a deliberate unbind, not an
+          // empty slot for a plugin default. A customized stock command also
+          // leaves its own default key alone rather than reintroducing it here.
+          if (own.present || builtin.present) { armed.add(target.id); continue; }
+          const binding = { code: target.code, modifiers: target.modifiers ?? ['meta'] };
+          const rows = s.catalog.getSnapshot();
+          const ownRow = rows.find(row => row.id === target.id);
+          const builtinRow = rows.find(row => row.id === target.builtin);
+          if (!ownRow || conflicts(binding, pair)) throw fail('shortcuts.conflict');
+          if (builtinRow && sameBinding(builtinRow.binding, binding)) await rememberAndSet(target.builtin, null, builtin);
+          await rememberAndSet(target.id, binding, own);
+          armed.add(target.id);
+        } catch (error) {
+          ok = false;
+          if (error.code !== 'shortcuts.cancelled') report(error.code ?? 'shortcuts.register');
+          await recover(pair);
+          // A simultaneous human edit can still be used on this command.
+          if (!cancelled && !journal.entries.some(entry => pair.has(entry.id))) armed.add(target.id);
         }
       }
-      if (cancelled) { await recover(); return false; }
-      armed = true;
-      return true;
+      return !cancelled && ok;
     } catch (error) {
       if (error.code !== 'shortcuts.cancelled') report(error.code ?? 'shortcuts.register');
       if (journalLoaded) await recover();
@@ -671,7 +680,7 @@ function installShortcutGroup(s, storage, actions, JOURNAL_KEY, TARGETS) {
     dispose() {
       if (disposal) return disposal;
       cancelled = true;
-      armed = false;
+      armed.clear();
       wake?.();
       disposal = (async () => {
         await ready;
@@ -1115,27 +1124,46 @@ function loadPinnedConfig(storage, forbiddenOrigins = []) {
   } catch { return { pins: [], error: 'configInvalid' } }
 }
 
-// Persist a return address, not a browsing history. Query/fragment values can
-// contain form contents or credentials, so they never enter this ledger.
-const WEB_AUTH_ROUTE = /(?:^|[/.!#_;=-])(?:auth(?:enticate|entication)?|oauth\d?|oidc|saml|sso|cas|login|log-in|logout|log-out|signin|sign-in|signon|signup|sign-up|signout|sign-out|callback|mfa|2fa|verify|password|token|reset|recover(?:y)?|activate|activation|invite|invitation|magic-link)(?=$|[/.!#_;=-])/iu
-const WEB_AUTH_PARAM = /(?:token|session|sso|credential|auth|signature|passwd|password|secret|jwt|saml|ticket|^code$|^state$|^sig$|^key$|^x-amz-|^x-goog-)/iu
+// Persist one return address, not history. Inspect explicitly named auth
+// endpoints and credential fields, but never reserialize the query/hash or
+// infer secrets from the length/shape of an ordinary URL value.
+const WEB_AUTH_PATH = /(?:^|\/)(?:auth(?:entication)?|oauth[12]?|oidc|saml2?|sso|cas)(?:\/[^/;]+)*\/(?:callback|redirect|return|authorize|acs|token|logout)(?:[/.;]|$)|(?:^|\/)(?:callback|oauth[-_]callback|auth[-_]callback|signin[-_]oidc|saml[-_]acs)(?:[/.;]|$)|^\/(?:login|log-in|logout|log-out|sign-in|signin|signout|sign-out|password-reset|reset-password|magic-link)(?:[/.;]|$)/iu
+const WEB_CREDENTIAL_FIELDS = new Set([
+  'access_token', 'refresh_token', 'id_token', 'token', 'oauth_token', 'oauth_token_secret', 'oauth_verifier',
+  'authorization_code', 'code_verifier', 'samlrequest', 'samlresponse',
+  'session_token', 'session_id', 'password', 'passwd', 'client_secret', 'api_key', 'apikey', 'credential',
+  'authorization', 'signature', 'sig', 'ticket', 'jwt', 'x-amz-signature', 'x-amz-credential', 'x-amz-security-token',
+  'x-goog-signature', 'x-goog-credential', 'x-goog-security-token',
+])
+
+// Decode only for classification. Preserve a literal percent or a malformed
+// escape in an otherwise valid browser address, and inspect nested encodings.
+function webInspectUrlPart(value) {
+  for (let depth = 0; depth < 4; depth++) {
+    const next = value.replace(/%[\da-f]{2}/giu, escape => String.fromCharCode(Number.parseInt(escape.slice(1), 16)))
+    if (next === value) break
+    value = next
+  }
+  return value
+}
 
 function resumableWebUrl(value, forbiddenOrigins = []) {
-  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return null
+  if (typeof value !== 'string' || !/^https?:\/\//i.test(value) || /[\u0000-\u0020\u007f]/u.test(value)) return null
   try {
     const url = new URL(normalizeWebUrl(value, forbiddenOrigins))
-    const path = decodeURIComponent(url.pathname)
-    // Repeated encoding is not a useful return address, and makes an auth
-    // route or embedded credentials impossible to classify reliably.
-    if (/%[0-9a-f]{2}/iu.test(path) || /[@\s\x00-\x1F]/u.test(path)) return null
-    let fragment = url.hash
-    try { fragment = decodeURIComponent(fragment) } catch { return null }
-    if (WEB_AUTH_ROUTE.test(url.hostname) || WEB_AUTH_ROUTE.test(path) || WEB_AUTH_ROUTE.test(fragment)
-      || /[A-Za-z0-9_-]{48,}|(?:^|[/.])eyJ[A-Za-z0-9_-]{8,}\./u.test(path)
-      || [...url.searchParams.keys()].some(key => WEB_AUTH_PARAM.test(key))
-      || /(?:^|[?&#])[^/?&#=]*(?:token|credential|auth|signature|password|secret|jwt|saml|ticket|state)[^/?&#=]*=/iu.test(fragment)) return null
-    url.search = ''
-    url.hash = ''
+    const path = webInspectUrlPart(url.pathname)
+    const fragment = webInspectUrlPart(url.hash.slice(1))
+    const fragmentPath = fragment.split('?')[0]
+    // Fragment routers may carry either `#field=value`, `#/route?field=value`,
+    // or their percent-encoded equivalents. An ordinary anchor is left intact.
+    const fragmentFields = fragment.includes('?') ? fragment.slice(fragment.indexOf('?') + 1) : fragment
+    const fields = new Set([...url.searchParams.keys(), ...fragmentFields.split('&')
+      .filter(part => part.includes('=')).map(part => part.split('=')[0])]
+      .map(key => webInspectUrlPart(key).toLowerCase()))
+    const exchangeContext = ['redirect_uri', 'response_type', 'grant_type', 'code_challenge', 'client_id'].some(key => fields.has(key))
+    if (WEB_AUTH_PATH.test(path) || WEB_AUTH_PATH.test(fragmentPath.replace(/^!/u, ''))
+      || [...fields].some(key => WEB_CREDENTIAL_FIELDS.has(key))
+      || (exchangeContext && ['code', 'state', 'relaystate'].some(key => fields.has(key)))) return null
     return url.href
   } catch { return null }
 }
@@ -1143,33 +1171,45 @@ function resumableWebUrl(value, forbiddenOrigins = []) {
 function createWebResumeLedger(storage, forbiddenOrigins) {
   function read() {
     const raw = storage?.getItem(WEB_RESUME_KEY)
-    if (raw == null) return new Map()
+    if (raw == null) return { pages: new Map(), dirty: false }
     if (typeof raw !== 'string' || raw.length > 5_000_000) return null
     const parsed = JSON.parse(raw)
     // Unknown formats are left alone instead of being overwritten on upgrade.
     if (parsed?.version !== 1 || !Array.isArray(parsed.pages)) return null
-    return new Map(parsed.pages.slice(-WEB_RESUME_MAX).flatMap(pair => {
-      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || !WEB_CARRIER_ID.test(pair[0])) return []
-      const url = resumableWebUrl(pair[1], forbiddenOrigins)
-      return url ? [[pair[0], url]] : []
-    }))
+    const pages = new Map()
+    let dirty = parsed.pages.length > WEB_RESUME_MAX
+    for (const pair of parsed.pages.slice(-WEB_RESUME_MAX)) {
+      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || !WEB_CARRIER_ID.test(pair[0])) { dirty = true; continue }
+      const [id, value] = pair
+      if (pages.delete(id)) dirty = true // The last record is authoritative, even if unsafe.
+      const url = resumableWebUrl(value, forbiddenOrigins)
+      if (url === null || url !== value) dirty = true
+      if (url) pages.set(id, url)
+    }
+    return { pages, dirty }
+  }
+  function save(pages) {
+    storage?.setItem(WEB_RESUME_KEY, JSON.stringify({ version: 1, pages: [...pages].slice(-WEB_RESUME_MAX) }))
   }
   function mutate(id, url) {
     if (typeof id !== 'string' || !WEB_CARRIER_ID.test(id)) return
     try {
-      const pages = read()
-      if (!pages || (url ? pages.get(id) === url : !pages.has(id))) return
+      const current = read()
+      if (!current) return
+      const { pages, dirty } = current
+      if (!dirty && (url ? pages.get(id) === url : !pages.has(id))) return
       pages.delete(id)
       if (url) pages.set(id, url)
-      storage?.setItem(WEB_RESUME_KEY, JSON.stringify({ version: 1, pages: [...pages].slice(-WEB_RESUME_MAX) }))
+      save(pages)
     } catch { /* An unavailable ledger must not block browser navigation. */ }
   }
+  try {
+    const current = read()
+    if (current?.dirty) save(current.pages)
+  } catch { /* An unreadable/unknown ledger must not be replaced on upgrade. */ }
   return {
-    get(id) { try { return read()?.get(id) } catch { return undefined } },
-    record(id, value) {
-      const url = resumableWebUrl(value, forbiddenOrigins)
-      if (url) mutate(id, url)
-    },
+    get(id) { try { return read()?.pages.get(id) } catch { return undefined } },
+    record(id, value) { mutate(id, resumableWebUrl(value, forbiddenOrigins)) },
     remove: id => mutate(id, null),
   }
 }
@@ -1273,47 +1313,48 @@ function createWebWorkspace(options) {
     if (typeof change.title === 'string' && !r.pinned && change.title.trim()) r.title = change.title.trim().slice(0, 240)
     for (const key of ['loading', 'canGoBack', 'canGoForward']) if (typeof change[key] === 'boolean') r[key] = change[key]
     if (change.error === 'rendererStopped') r.replaceCarrier = true
-    if (change.error === null) r.nativeDiagnostic = null
-    if (typeof change.nativeDiagnostic === 'string' && /^(PDF:|NATIVE:)/.test(change.nativeDiagnostic)) r.nativeDiagnostic = change.nativeDiagnostic.slice(0, 800)
-    if ('error' in change) r.error = change.error ? (change.error === 'loadFailed' && r.nativeDiagnostic ? r.nativeDiagnostic : msg(change.error)) : null
+    if ('error' in change) r.error = change.error ? msg(change.error) : null
     publish()
   }
   function ensure(r) {
     if (disposed || records.get(r.id) !== r || !r.requested || !r.host) return Promise.resolve(null)
     if (r.opening) return r.opening
-    if (r.carrier) return r.carrier.ready.then(() => r.carrier)
+    if (r.carrier) return Promise.resolve(r.carrier)
+    const host = r.host
+    const ownership = r.carrierOwnership = {}
+    const owns = () => !disposed && records.get(r.id) === r && r.host === host && r.carrierOwnership === ownership
+    let carrier
+    const opening = Promise.resolve().then(async () => {
+      if (!owns()) return null
+      carrier = options.createCarrier(host, {
+        initialUrl: r.url,
+        onState: change => { if (owns()) patch(r, change) },
+        onCommitted: url => { if (owns()) resume.record(r.id, url) },
+        onOpen: url => {
+          void Promise.resolve().then(() => {
+            if (owns()) return options.onOpenRequested ? options.onOpenRequested(r.id, url) : api.open(url)
+          }).catch(() => { if (owns()) patch(r, { error: 'openFailed' }) })
+        },
+      })
+      if (!owns()) { void retireCarrier(carrier); return null }
+      r.carrier = carrier
+      await carrier.ready
+      if (!owns()) { void retireCarrier(carrier); return null }
+      return carrier
+    }).catch(error => {
+      if (owns()) {
+        r.carrier = null
+        r.carrierOwnership = null
+        patch(r, { loading: false, error: error?.code ?? 'loadFailed' })
+      }
+      if (carrier) void retireCarrier(carrier)
+      return null
+    }).finally(() => { if (r.opening === opening) r.opening = null })
+    r.opening = opening
     r.loading = true
     r.error = null
     publish()
-    r.opening = Promise.resolve().then(() => {
-      if (disposed || records.get(r.id) !== r || !r.requested || !r.host) return null
-      const ownership = r.carrierOwnership = {}
-      const carrier = options.createCarrier(r.host, {
-        initialUrl: r.url,
-        onState: change => patch(r, change),
-        onCommitted: url => {
-          if (!disposed && records.get(r.id) === r && r.carrierOwnership === ownership) resume.record(r.id, url)
-        },
-        onOpen: url => {
-          if (disposed || records.get(r.id) !== r) return
-          void Promise.resolve().then(() => options.onOpenRequested ? options.onOpenRequested(r.id, url) : api.open(url))
-            .catch(() => patch(r, { error: 'openFailed' }))
-        },
-      })
-      r.carrier = carrier
-      return carrier.ready.then(() => {
-        if (disposed || records.get(r.id) !== r) { void retireCarrier(carrier); return null }
-        return carrier
-      })
-    }).catch(async error => {
-      const failed = r.carrier
-      r.carrier = null
-      r.carrierOwnership = null
-      if (failed) await retireCarrier(failed)
-      patch(r, { loading: false, error: error?.code ?? 'loadFailed' })
-      return null
-    }).finally(() => { r.opening = null })
-    return r.opening
+    return opening
   }
   function activate(id) {
     const r = recordOf(id)
@@ -1334,11 +1375,12 @@ function createWebWorkspace(options) {
     void ensure(r)
   }
   async function disposeRecord(r) {
-    const carrier = r.carrier
+    const { carrier, opening } = r
     r.carrier = null
     r.carrierOwnership = null
+    r.opening = null
     if (carrier) await retireCarrier(carrier)
-    if (r.opening) await r.opening.catch(() => {})
+    if (opening) await opening.catch(() => {})
   }
   async function navigate(id, url) {
     const r = recordOf(id)
@@ -1471,10 +1513,13 @@ function createWebWorkspace(options) {
     openExternal(id) { const r = recordOf(id); options.openExternal?.(validUrl(r.url)) },
     attach(id, host) {
       const r = recordOf(id)
+      if (r.host && r.host !== host) void disposeRecord(r)
+      const attachment = r.hostAttachment = {}
       r.host = host
       void ensure(r)
       return () => {
-        if (r.host !== host) return
+        if (r.hostAttachment !== attachment) return
+        r.hostAttachment = null
         r.host = null
         void disposeRecord(r)
       }
@@ -1502,36 +1547,6 @@ function createWebWorkspace(options) {
 
 // Native guest setup is adapted from dsh-dots (MIT); the Desktop bridge owns
 // the lease, sandbox, partition, navigation policy and approved popup events.
-// Temporary PDF diagnosis: only static built-in resource identifiers and error
-// categories leave this function. Never forward console text or URL query data.
-function pdfInternalDiagnostic(event, failedLoad = false) {
-  try {
-    const e = event?.details ?? event
-    if (!e || (!failedLoad && ![2, 3, 'warning', 'error'].includes(e.level))) return null
-    const u = new URL(failedLoad ? e.validatedURL : e.sourceId)
-    if (u.username || u.password || u.port) return null
-    if (!(u.protocol === 'chrome:' && u.host === 'resources') &&
-        !(u.protocol === 'chrome-extension:' && u.host === 'mhjfbmdgcfjbbpaeojofohoefgiehjai')) return null
-    if (!/^\/[a-zA-Z0-9_./-]{1,160}$/.test(u.pathname)) return null
-    const kinds = ['ERR_BLOCKED_BY_CLIENT', 'ERR_ACCESS_DENIED', 'ERR_FILE_NOT_FOUND',
-      'ERR_UNKNOWN_URL_SCHEME', 'ERR_FAILED', 'ReferenceError', 'TypeError', 'SyntaxError']
-    const kind = failedLoad ? (e.errorCode === -20 ? 'ERR_BLOCKED_BY_CLIENT' : 'LOAD_ERROR')
-      : kinds.find(value => typeof e.message === 'string' && e.message.includes(value)) ?? 'COMPONENT_ERROR'
-    const line = e.lineNumber ?? e.line
-    const suffix = Number.isInteger(line) && line > 0 && line < 2000000 ? ':' + line : ''
-    return 'PDF: ' + kind + ' ' + u.protocol + '//' + u.host + u.pathname + suffix
-  } catch { return null }
-}
-
-function nativeLoadFailureName(error) {
-  const names = ['ERR_BLOCKED_BY_CLIENT', 'ERR_ABORTED', 'ERR_ACCESS_DENIED', 'ERR_NAME_NOT_RESOLVED',
-    'ERR_CONNECTION_REFUSED', 'ERR_CONNECTION_CLOSED', 'ERR_CONNECTION_RESET', 'ERR_CONNECTION_TIMED_OUT',
-    'ERR_TIMED_OUT', 'ERR_NETWORK_CHANGED', 'ERR_INTERNET_DISCONNECTED', 'ERR_CERT_AUTHORITY_INVALID',
-    'ERR_CERT_DATE_INVALID', 'ERR_SSL_PROTOCOL_ERROR', 'ERR_HTTP_RESPONSE_CODE_FAILURE',
-    'ERR_INVALID_RESPONSE', 'ERR_TOO_MANY_REDIRECTS', 'ERR_EMPTY_RESPONSE', 'ERR_FAILED']
-  return names.find(value => error?.code === value ||
-    (typeof error?.message === 'string' && error.message.startsWith(value))) ?? null
-}
 
 function nativeGuestAttributes(reservation) {
   // Match the installed official carrier's keyboard routing marker. It is not
@@ -1609,15 +1624,7 @@ function createWebCarrier(host, handlers, environment = globalThis) {
     rejectReady(error)
   }
   const state = change => { if (!disposed) handlers.onState(change) }
-  const pdfErrors = new Set()
-  const diagnose = (event, failedLoad = false) => {
-    const result = pdfInternalDiagnostic(event, failedLoad)
-    if (result && pdfErrors.size < 4) {
-      pdfErrors.add(result)
-      const diagnostic = [...pdfErrors].join(' · ')
-      state({ error: diagnostic, nativeDiagnostic: diagnostic })
-    }
-  }
+  let navigation = 0
   const observe = () => {
     if (!guest || disposed) return
     try {
@@ -1629,11 +1636,13 @@ function createWebCarrier(host, handlers, environment = globalThis) {
     if (disposed || !guest || !url) return
     const parsed = new URL(url)
     if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('invalidUrl')
+    const own = ++navigation
     state({ loading: true, error: null })
     try { await guest.loadURL(parsed.href) }
     catch (error) {
-      const name = nativeLoadFailureName(error)
-      if (name) state({ loading: false, error: 'loadFailed', nativeDiagnostic: 'NATIVE: ' + name })
+      // Replacing a pending load is normal navigation, not a failed page. In
+      // particular an old promise must not put an error over its successor.
+      if (disposed || own !== navigation || error?.code === 'ERR_ABORTED' || error?.errno === -3 || /^ERR_ABORTED\b/u.test(error?.message ?? '')) return
       throw error
     }
   }
@@ -1659,22 +1668,13 @@ function createWebCarrier(host, handlers, environment = globalThis) {
         else state({ loading: false, error: null })
       })
       guest.addEventListener('did-start-loading', () => state({ loading: true, error: null }))
-      guest.addEventListener('did-stop-loading', () => {
-        observe(); state({ loading: false, ...(pdfErrors.size ? { error: [...pdfErrors].join(' · ') } : {}) })
-      })
-      guest.addEventListener('did-start-navigation', event => {
-        if (event.isMainFrame && !event.isInPlace) pdfErrors.clear()
-      })
-      guest.addEventListener('console-message', event => diagnose(event))
+      guest.addEventListener('did-stop-loading', () => { observe(); state({ loading: false }) })
       guest.addEventListener('did-navigate', observe)
       guest.addEventListener('did-navigate-in-page', event => { if (event.isMainFrame !== false) observe() })
       guest.addEventListener('page-title-updated', observe)
       guest.addEventListener('page-favicon-updated', event => state({ favicons: event.favicons }))
       guest.addEventListener('did-fail-load', event => {
-        diagnose(event, true)
-        if (event.isMainFrame && event.errorCode !== -3) state({ loading: false, error: 'loadFailed',
-          ...(pdfInternalDiagnostic(event, true) ? { nativeDiagnostic: pdfInternalDiagnostic(event, true) }
-            : Number.isInteger(event.errorCode) ? { nativeDiagnostic: 'NATIVE: ' + event.errorCode } : {}) })
+        if (event.isMainFrame && event.errorCode !== -3) state({ loading: false, error: 'loadFailed' })
       })
       guest.addEventListener('render-process-gone', () => state({ loading: false, error: 'rendererStopped' }))
       if (typeof bridge.onOpenRequested === 'function') unsubscribe = bridge.onOpenRequested(lease, url => {
@@ -1738,7 +1738,6 @@ function createIframeCarrier(host, handlers, environment) {
 // workspace, and terminal references still use their separate Host controls.
 const DEN_STORAGE_KEY = 'koishi.web.desks.v1'
 const DEN_DEFAULT_BOARD_WIDTH = 0.5
-const DEN_FILE_SHEET_LIMIT = 32
 const DEN_DEFAULT_DESK_ID = 'den:desk'
 const DEN_LEGACY_SESSIONS = 'dsh.tab.view.v2'
 const DEN_LEGACY_OLDER_SESSIONS = 'dsh.tab.openSessions.v1'
@@ -1757,7 +1756,7 @@ function denStateCarrierKey(sheet) {
   return sheet.pinId ?? sheet.carrierId ?? `web:sheet:${sheet.id}`
 }
 function denName(value) {
-  return typeof value === 'string' ? value.trim().replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120) : ''
+  return typeof value === 'string' ? value.trim().replace(/[\u0000-\u001f\u007f]/g, ' ').trim() : ''
 }
 function denShellPath(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(value) ? value : undefined
@@ -1851,15 +1850,15 @@ function denDropBoard(desk, index) {
  * `mint` returns a fresh ID, `validateUrl` returns a normalized explicit source
  * URL or throws. URL patches are supplied only after explicit user navigation.
  */
-function createDenState({ storage, mint, validateUrl, defaultDeskName = 'Desk', preserveLegacyPaths = false } = {}) {
+function createDenState({ storage, mint, validateUrl, defaultDeskName = 'Desk' } = {}) {
   const fallbackName = denName(defaultDeskName) || 'Desk'
   const blank = () => ({ version: 1, activeDeskId: DEN_DEFAULT_DESK_ID, desks: [denBlankDesk(DEN_DEFAULT_DESK_ID, fallbackName)] })
   let layout = blank()
   let ready = false
   let storageError = null
-  let readBlocked = false
+  let readBlocked = false, provisional = null
   let futureSchema = false
-  let legacyPathsProtected = false
+  let migrationSourceKnown = false
   let lastStored = null
   let allowedSessions = new Set()
   let snapshot = denFreeze({ ...layout, ready, storageError })
@@ -1905,7 +1904,6 @@ function createDenState({ storage, mint, validateUrl, defaultDeskName = 'Desk', 
   }
   function persist(next) {
     if (futureSchema) return 'invalidStorage'
-    if (legacyPathsProtected) return 'storageFailed'
     try {
       if (readBlocked) {
         // A read failure is not evidence the key was absent. Only write after we
@@ -2011,7 +2009,6 @@ function createDenState({ storage, mint, validateUrl, defaultDeskName = 'Desk', 
       if (file.documentId) documentIds.add(file.documentId)
       files.push({ id: rawSheet.id, file })
       ids.add(rawSheet.id)
-      if (files.length === DEN_FILE_SHEET_LIMIT) break
     }
     return files
   }
@@ -2190,18 +2187,54 @@ function createDenState({ storage, mint, validateUrl, defaultDeskName = 'Desk', 
           const parsed = JSON.parse(raw)
           if (denRecord(parsed) && Number.isInteger(parsed.version) && parsed.version > 1) futureSchema = true
           if (!denRecord(parsed) || parsed.version !== 1 || !Array.isArray(parsed.desks)) throw Error('invalidStorage')
-          if (preserveLegacyPaths) legacyPathsProtected = parsed.desks.some(desk => denArray(desk?.boards).some(board =>
-            board?.file?.documentId || denArray(board?.files).some(sheet => sheet?.file?.documentId)))
+          // Unresolved legacy IDs survive ordinary saves as inert file sheets.
+          // A missing Desktop bridge must not make the whole Desk read-only.
           next = restore(parsed, input.confirmedPinIds)
         } catch { error = 'invalidStorage' }
       }
+      // Do not retire the bridge's only registry based on an unreadable or
+      // unrecognized layout, even after a later deliberate layout repair.
+      migrationSourceKnown = error === null
       next ??= migrate(input)
+      if (readBlocked) {
+        // A temporary Desk is not the possibly existing default Desk. Distinct
+        // identity lets us keep work done here when the stored layout returns.
+        const id = nextId(idsIn(next))
+        if (id) next = { ...next, activeDeskId: id, desks: [{ ...next.desks[0], id }] }
+        provisional = next
+      }
       ready = true
       // Avoid overwriting malformed/unknown data during initialization. A later
       // deliberate action can repair corrupt v1, but never a newer schema.
       if (error === null && JSON.stringify(next) !== raw) error = persist(next)
       publish(next, error)
       return true
+    },
+    retryStorage() {
+      if (!ready || futureSchema) return false
+      let next = layout
+      if (readBlocked) {
+        try {
+          const raw = readKey(DEN_STORAGE_KEY)
+          if (raw != null) {
+            const saved = JSON.parse(raw)
+            if (saved?.version !== 1 || !Array.isArray(saved.desks)) return false
+            const disk = restore(saved)
+            const workspace = layout.desks.filter(desk => !provisional?.desks.includes(desk))
+            if (!workspace.length) next = disk
+            else {
+              // Never resolve a real ID collision by dropping a live file/draft.
+              const occupied = idsIn(disk)
+              if ([...idsIn({ desks: workspace })].some(id => occupied.has(id))) return false
+              next = restore({ ...disk, desks: [...disk.desks, ...workspace], activeDeskId: workspace.some(d => d.id === layout.activeDeskId) ? layout.activeDeskId : disk.activeDeskId })
+            }
+          }
+          readBlocked = false; migrationSourceKnown = true; provisional = null
+        } catch { return false }
+      }
+      const error = persist(next)
+      publish(next, error)
+      return !error
     },
     reconcile(input) {
       if (!ready) return api.init(input)
@@ -2315,7 +2348,7 @@ function createDenState({ storage, mint, validateUrl, defaultDeskName = 'Desk', 
         board.sheetId = board.sheets[Math.max(0, selected)].id
       } else return null
       const next = replaceDesk({ ...desk, boards: denInsert(desk.boards, board, index), activeBoardId: id, anchorId: id })
-      return transact(next, id) || null
+      return (board.kind === 'file' && board.file.path ? transactDurable : transact)(next, id) || null
     },
     replaceSessionBoard(boardId, expectedSessionId, nextSessionId) {
       if (!ready || expectedSessionId === nextSessionId
@@ -2468,10 +2501,9 @@ function createDenState({ storage, mint, validateUrl, defaultDeskName = 'Desk', 
       const files = denFileSheets(board)
       const existing = file.path && files.find(sheet => sheet.file.path === file.path)
       if (existing) return api.selectFileSheet(boardId, existing.id) ? existing.id : null
-      if (files.length >= DEN_FILE_SHEET_LIMIT) return null
       const id = nextId(idsIn(layout))
       if (!id) return null
-      return transact(replaceBoard(location, denWithFileSheets(board, [...files, { id, file }], id, true)), id) || null
+      return (file.path ? transactDurable : transact)(replaceBoard(location, denWithFileSheets(board, [...files, { id, file }], id, true)), id) || null
     },
     selectFileSheet(boardId, sheetId) {
       const location = locate(boardId)
@@ -2510,7 +2542,7 @@ function createDenState({ storage, mint, validateUrl, defaultDeskName = 'Desk', 
       return transact(replaceBoard(location, denWithFileSheets(board, next, board.fileId)))
     },
     migrateLocalPaths(paths, recovery) {
-      if (!ready || readBlocked || futureSchema || storageError !== null || !(paths instanceof Map)) return { complete: false, saved: false }
+      if (!ready || !migrationSourceKnown || readBlocked || futureSchema || !(paths instanceof Map)) return { complete: false, saved: false }
       let changed = false, unresolved = false
       const desks = layout.desks.map(desk => ({ ...desk, boards: desk.boards.map(board => {
         const files = denFileSheets(board)
@@ -2549,14 +2581,14 @@ function createDenState({ storage, mint, validateUrl, defaultDeskName = 'Desk', 
       const index = files.findIndex(sheet => sheet.id === (sheetId === undefined ? board.fileId : sheetId))
       const previous = files[index]?.file
       if (!previous || previous.name !== expectedName || previous.type !== expectedType
-        || previous.source || previous.documentId || typeof path !== 'string') return false
+        || previous.documentId || typeof path !== 'string') return false
       const file = denFileMeta({ ...previous, path })
       if (file?.path !== path) return false
-      if (path === previous.path) return transact(layout)
+      if (path === previous.path) return true
       if (previous.path || files.some(sheet => sheet.file.path === path)) return false
       const next = files.slice()
       next[index] = { id: files[index].id, file }
-      return transact(replaceBoard(location, denWithFileSheets(board, next, board.fileId)))
+      return transactDurable(replaceBoard(location, denWithFileSheets(board, next, board.fileId)))
     },
     reserveTerminalAttempt(boardId, sessionId, attemptId) {
       const location = locate(boardId)
@@ -2668,7 +2700,7 @@ function denSameIds(a, b) {
 
 function createDenFileCoordinator({ runtime, nativeDocument, positions }) {
   let live = true, hydrated = false, scheduled = false
-  let members = new Set(), memberTargets = new Map(), notes = new Set(), active = new Set(), pending = []
+  let members = new Set(), memberTargets = new Map(), notes = new Set(), active = new Set(), pending = [], prunePending = false
   const attempted = new Map(), inFlight = new Set()
   function schedule() {
     if (!live || scheduled || !pending.length) return
@@ -2708,11 +2740,14 @@ function createDenFileCoordinator({ runtime, nativeDocument, positions }) {
         members = ids
         memberTargets = targets
         notes = new Set(files.filter(row => row.file.type === 'note').map(row => row.id))
-        positions?.prune(notes)
+        prunePending = true
         for (const id of attempted.keys()) if (!members.has(id)) attempted.delete(id)
       }
+      // A failed layout read cannot establish that any previous note was closed.
+      if (prunePending && !state.storageError) { positions?.prune(notes); prunePending = false }
       const next = new Set(selected.map(row => row.id))
       if (!hydrated || !denSameIds(next, active)) {
+        for (const id of active) if (!next.has(id)) attempted.delete(id)
         active = next
         runtime.setActiveSheets?.(active)
       }
@@ -3189,6 +3224,55 @@ function createDenWebUI(React, { workspace, actions }, env = globalThis.window) 
 const DEN_TERMINAL_ID = /^[\w-]{1,128}$/u
 const DEN_TERMINAL_EMPTY_STATE = Object.freeze({ phase: 'idle', writable: false })
 const denTerminalBytes = new TextEncoder()
+// Unsent data is a local queue, not the Host's acknowledged input window.
+// Reject an entire enqueue before sending any of it when the local cap is hit.
+const DEN_TERMINAL_QUEUE_BYTES = 16 * 1024 * 1024
+const DEN_TERMINAL_QUEUE_FRAMES = 32768
+
+function denTerminalCommand(input, sequence, overhead) {
+  const command = { ...input, sequence }
+  const raw = input.type === 'write' ? denTerminalBytes.encode(input.data).byteLength : 0
+  const encoded = denTerminalBytes.encode(JSON.stringify(command)).byteLength
+  return { command, raw, encoded, framed: encoded + overhead }
+}
+
+function denTerminalInputFrames(input, sequence, environment, window) {
+  const overhead = window?.frameOverheadBytes ?? 0
+  const maxRaw = environment.maxInputBytes
+  const maxEncoded = Math.min(environment.maxBufferedBytes, window ? window.maxBytes - overhead : Infinity)
+  const fits = frame => frame.raw <= maxRaw && frame.encoded <= maxEncoded
+  if (++sequence > Number.MAX_SAFE_INTEGER) return null
+  if (input.type !== 'write') {
+    const frame = denTerminalCommand(input, sequence, overhead)
+    return fits(frame) ? [frame] : null
+  }
+  const frames = []
+  const data = input.data
+  let start = 0, end = 0, raw = 0, json = 0
+  const limit = () => maxEncoded - denTerminalCommand({ ...input, data: '' }, sequence, overhead).encoded
+  let jsonLimit = limit()
+  const emit = () => {
+    const frame = denTerminalCommand({ ...input, data: data.slice(start, end) }, sequence, overhead)
+    if (!fits(frame) || frames.length >= DEN_TERMINAL_QUEUE_FRAMES) return false
+    frames.push(frame)
+    start = end; raw = 0; json = 0
+    sequence++
+    jsonLimit = limit()
+    return true
+  }
+  while (end < data.length) {
+    const point = data.codePointAt(end)
+    const wide = point > 0xffff
+    const bytes = wide ? 4 : point <= 0x7f ? 1 : point <= 0x7ff ? 2 : 3
+    const quoted = point === 0x22 || point === 0x5c || [8, 9, 10, 12, 13].includes(point) ? 2
+      : point < 0x20 || (point >= 0xd800 && point <= 0xdfff) ? 6 : bytes
+    if (raw + bytes > maxRaw || json + quoted > jsonLimit) {
+      if (end === start || !emit() || sequence > Number.MAX_SAFE_INTEGER || bytes > maxRaw || quoted > jsonLimit) return null
+    }
+    raw += bytes; json += quoted; end += wide ? 2 : 1
+  }
+  return emit() ? frames : null
+}
 
 class DenTerminalIssue extends Error {
   constructor(issue) { super(issue); this.issue = issue }
@@ -3233,7 +3317,7 @@ function createDenTerminalRuntime({ remote, randomId = () => globalThis.crypto.r
   const detaching = new Set()
   let disposed = false
   function terminalRemote() {
-    if (!remote?.terminal || typeof remote.$stream !== 'function') throw new DenTerminalIssue('unavailable')
+    if (!remote?.terminal) throw new DenTerminalIssue('unavailable')
     return remote.terminal
   }
   function dropStream(stream) {
@@ -3403,32 +3487,51 @@ function createDenTerminalRuntime({ remote, randomId = () => globalThis.crypto.r
     stopOutput(record)
     patch(record, { phase: 'failed', writable: false, issue })
   }
+  function discardTerminalQueue(attachment) {
+    attachment.queue.length = 0
+    attachment.head = 0
+    attachment.queuedRaw = 0
+    attachment.desiredSize = null
+    attachment.controlLost = true
+  }
   function denTerminalFlush(record, attachment) {
-    while (record.attachment === attachment && record.state.writable && !attachment.signal.aborted && attachment.queue.length) {
-      const next = attachment.queue[0]
-      if (attachment.window && attachment.inFlight + next.encoded > attachment.window.maxBytes) return
-      attachment.queue.shift()
-      try { attachment.handle.send(next.command) } catch { failAttachment(record, 'failed'); return }
+    const { environment } = record.state
+    while (record.attachment === attachment && record.state.writable && !attachment.controlLost && !attachment.signal.aborted && attachment.head < attachment.queue.length) {
+      const next = attachment.queue[attachment.head]
+      if (attachment.raw + next.raw > environment.maxInputBytes || attachment.encoded + next.encoded > environment.maxBufferedBytes
+        || (attachment.window && attachment.inFlight + next.framed > attachment.window.maxBytes)) break
+      attachment.queue[attachment.head++] = undefined
+      attachment.queuedRaw -= next.raw
       attachment.pending.set(next.command.sequence, next)
-      attachment.inFlight += next.encoded
+      attachment.raw += next.raw
+      attachment.encoded += next.encoded
+      attachment.inFlight += next.framed
+      try { attachment.handle.send(next.command) } catch { failAttachment(record, 'failed'); return }
+    }
+    if (attachment.head === attachment.queue.length) {
+      attachment.queue.length = 0
+      attachment.head = 0
+    } else if (attachment.head >= 64 && attachment.head * 2 >= attachment.queue.length) {
+      attachment.queue = attachment.queue.slice(attachment.head)
+      attachment.head = 0
     }
   }
   function send(record, input) {
     const attachment = record.attachment
     const { environment, writable, info } = record.state
-    if (!writable || !attachment?.ready || attachment.signal.aborted || !record.renderer || !environment || !info) return false
-    const command = { ...input, sequence: attachment.next + 1 }
-    const raw = input.type === 'write' ? denTerminalBytes.encode(input.data).byteLength : 0
-    const encoded = denTerminalBytes.encode(JSON.stringify(command)).byteLength + (attachment.window?.frameOverheadBytes ?? 0)
-    if (raw + attachment.raw > environment.maxInputBytes || encoded + attachment.encoded > environment.maxBufferedBytes
-      || (attachment.window && encoded > attachment.window.maxBytes)) {
-      failAttachment(record, 'inputFull')
+    if (!writable || !attachment?.ready || attachment.controlLost || attachment.signal.aborted || !record.renderer || !environment || !info) return false
+    const available = DEN_TERMINAL_QUEUE_BYTES - attachment.queuedRaw - attachment.raw
+    const raw = input.type === 'write' && input.data.length <= available ? denTerminalBytes.encode(input.data).byteLength : 0
+    const frames = input.type !== 'write' || (input.data.length <= available && raw <= available)
+      ? denTerminalInputFrames(input, attachment.next, environment, attachment.window) : null
+    if (!frames || frames.length + attachment.pending.size + attachment.queue.length - attachment.head > DEN_TERMINAL_QUEUE_FRAMES) {
+      patch(record, { issue: 'inputFull' })
       return false
     }
-    attachment.next = command.sequence
-    attachment.raw += raw
-    attachment.encoded += encoded
-    attachment.queue.push({ command, raw, encoded })
+    attachment.next += frames.length
+    attachment.queuedRaw += raw
+    for (const frame of frames) attachment.queue.push(frame)
+    if (record.state.issue === 'inputFull') patch(record, { issue: undefined })
     denTerminalFlush(record, attachment)
     return record.attachment === attachment
   }
@@ -3455,8 +3558,8 @@ function createDenTerminalRuntime({ remote, randomId = () => globalThis.crypto.r
           patch(record, { environment })
           const handle = terminal.attach(record.sessionId, id, signal)
           const attachment = { handle, signal, abort: new AbortController(), queue: [], pending: new Map(),
-            next: 0, acknowledged: 0, raw: 0, encoded: 0, inFlight: 0, window: undefined, ready: false,
-            desiredSize: null, outputSequence: null }
+            head: 0, queuedRaw: 0, next: 0, acknowledged: 0, raw: 0, encoded: 0, inFlight: 0,
+            window: undefined, ready: false, controlLost: false, desiredSize: null, outputSequence: null }
           record.attachment = attachment
           try { yield* handle }
           finally {
@@ -3485,7 +3588,13 @@ function createDenTerminalRuntime({ remote, randomId = () => globalThis.crypto.r
             if (frame.type !== 'snapshot' || !denTerminalInfoMatches(record, frame.info)
               || !Number.isSafeInteger(frame.sequence) || frame.sequence < 0) throw new DenTerminalIssue('failed')
             attachment.outputSequence = frame.sequence
-            attachment.window = frame.inputWindow
+            const window = frame.inputWindow
+            const environment = record.state.environment
+            if (!Number.isSafeInteger(environment?.maxInputBytes) || environment.maxInputBytes < 1
+              || !Number.isSafeInteger(environment.maxBufferedBytes) || environment.maxBufferedBytes < 1
+              || (window && (!Number.isSafeInteger(window.maxBytes) || !Number.isSafeInteger(window.frameOverheadBytes)
+                || window.frameOverheadBytes < 0 || window.maxBytes <= window.frameOverheadBytes))) throw new DenTerminalIssue('failed')
+            attachment.window = window
             // Do not report writable until xterm has applied the fresh screen.
             await render(frame, AbortSignal.any([item.signal, attachment.abort.signal]))
             if (record.output !== stream) return
@@ -3495,14 +3604,18 @@ function createDenTerminalRuntime({ remote, randomId = () => globalThis.crypto.r
           } else if (frame.type === 'snapshot') throw new DenTerminalIssue('failed')
           if (frame.type === 'snapshot' || frame.type === 'state') {
             if (!denTerminalInfoMatches(record, frame.info)) throw new DenTerminalIssue('failed')
+            const prior = record.state.info
+            if (frame.type === 'state' && (prior?.cols !== frame.info.cols || prior?.rows !== frame.info.rows)) {
+              await render(frame, AbortSignal.any([item.signal, attachment.abort.signal]))
+              if (record.output !== stream) return
+            }
             if (item.signal.aborted) continue
             observeExit(record, id, frame.info)
             if (!frame.writable || frame.info.state !== 'running') {
               // It will never regain control on this physical attachment. Never queue stale input for later.
-              attachment.queue.length = 0
-              attachment.desiredSize = null
+              discardTerminalQueue(attachment)
             }
-            patch(record, { phase: 'connected', info: frame.info, writable: frame.writable && frame.info.state === 'running', issue: undefined })
+            patch(record, { phase: 'connected', info: frame.info, writable: !attachment.controlLost, issue: undefined })
           } else if (frame.type === 'output') {
             if (frame.sequence !== ++attachment.outputSequence) throw new DenTerminalIssue('failed')
             await render(frame, AbortSignal.any([item.signal, attachment.abort.signal]))
@@ -3512,10 +3625,9 @@ function createDenTerminalRuntime({ remote, randomId = () => globalThis.crypto.r
             attachment.pending.delete(frame.sequence)
             attachment.raw -= sent.raw
             attachment.encoded -= sent.encoded
-            attachment.inFlight -= sent.encoded
+            attachment.inFlight -= sent.framed
             if (frame.refusal) {
-              attachment.queue.length = 0
-              attachment.desiredSize = null
+              discardTerminalQueue(attachment)
               patch(record, { writable: false })
             }
             denTerminalFlush(record, attachment)
@@ -3618,23 +3730,23 @@ function createDenTerminalRuntime({ remote, randomId = () => globalThis.crypto.r
     const op = Promise.resolve().then(async () => {
       const environment = denTerminalValue(await terminal.environment(record.sessionId, signal))
       signal.throwIfAborted()
-      if (record.closing) throw new DenTerminalIssue('unavailable')
+      if (record.closing || record.closed) throw new DenTerminalIssue('unavailable')
       if (shellPath !== undefined) {
         const shells = denTerminalValue(await terminal.shells(record.sessionId, signal))
         if (!shells.some(shell => shell.path === shellPath)) throw new DenTerminalIssue('unavailable')
       }
       signal.throwIfAborted()
-      if (record.closing) throw new DenTerminalIssue('unavailable')
+      if (record.closing || record.closed) throw new DenTerminalIssue('unavailable')
       const info = denTerminalValue(await terminal.create(record.sessionId, { id, cols: Math.min(80, environment.maxCols),
         rows: Math.min(24, environment.maxRows), ...(shellPath ? { shellPath } : {}) }, signal))
       signal.throwIfAborted()
-      if (record.closing || info?.id !== id) throw new DenTerminalIssue('unavailable')
+      if (record.closing || record.closed || info?.id !== id) throw new DenTerminalIssue('unavailable')
       adoptId(record, id)
       observeExit(record, id, info)
       patch(record, { info, environment })
       return { terminalId: id, shellPath: info.shell?.path ?? shellPath }
     }).catch(error => {
-      if (!record.closing) patch(record, { phase: 'failed', writable: false, issue: denTerminalIssue(error) })
+      if (!record.closing && !record.closed) patch(record, { phase: 'failed', writable: false, issue: denTerminalIssue(error) })
       throw error
     }).finally(() => { if (record.creation === op) record.creation = null })
     record.creation = op
@@ -3648,8 +3760,9 @@ function createDenTerminalRuntime({ remote, randomId = () => globalThis.crypto.r
     stopOutput(record)
     patch(record, { phase: 'closing', writable: false, issue: undefined })
     const op = Promise.resolve().then(async () => {
-      await record.creation?.catch(() => {})
       if (terminalId) {
+        // The Host close seals this ID before waiting for the published
+        // allocation. Do not wait on a delayed or lost create reply first.
         try { denTerminalValue(await terminalRemote().close(record.sessionId, terminalId)) }
         catch (error) { if (error?.code !== 'session/not-found' && error?.code !== 'terminal/unavailable') throw error }
       }
@@ -3691,10 +3804,10 @@ function createDenTerminalRuntime({ remote, randomId = () => globalThis.crypto.r
 const DEN_TERMINAL_COPY = Object.freeze({
   zh: { idle: '未启动', retryStart: '重试启动', reconnect: '重新连接', takeControl: '接管输入', connecting: '连接中', creating: '启动中', closing: '正在结束终端',
     disconnected: '已断开', unavailable: '终端不可用', missing: '终端已失效', exited: '已退出（{code}）', failed: '终端操作失败',
-    inputFull: '终端输入超限', readOnly: '只读', label: '终端' },
+    inputFull: '终端输入队列已满，本次输入未发送', readOnly: '只读', label: '终端', removeBoard: '仅移除栏（不结束终端）' },
   en: { idle: 'Not started', retryStart: 'Retry Start', reconnect: 'Reconnect', takeControl: 'Take Control', connecting: 'Connecting', creating: 'Starting', closing: 'Closing terminal',
     disconnected: 'Disconnected', unavailable: 'Terminal unavailable', missing: 'Terminal no longer available', exited: 'Exited ({code})',
-    failed: 'Terminal operation failed', inputFull: 'Terminal input limit reached', readOnly: 'Read only', label: 'Terminal' },
+    failed: 'Terminal operation failed', inputFull: 'Input queue full; new input was not sent', readOnly: 'Read only', label: 'Terminal', removeBoard: 'Remove board only (leave terminal running)' },
 })
 
 const DEN_TERMINAL_BODY_CSS = `
@@ -3713,6 +3826,21 @@ const DEN_TERMINAL_BODY_CSS = `
 `
 const DEN_TERMINAL_GESTURES = ['keydown', 'beforeinput', 'paste', 'compositionend', 'drop', 'mousedown', 'touchstart']
 const DEN_TERMINAL_FOCUS_REPORTS = new Set(['\x1b[I', '\x1b[O'])
+
+function denTerminalLinkUrl(value) {
+  if (typeof value !== 'string' || value.length > 8192 || !/^https?:\/\/[^/?#@]+(?:[/?#]|$)/iu.test(value)
+    || /[\s\\\u0000-\u001f\u007f-\u009f]/u.test(value)) return null
+  try {
+    const url = new URL(value)
+    return url.hostname && !url.username && !url.password ? url.href : null
+  } catch { return null }
+}
+
+function denActivateTerminalLink(event, value, open) {
+  if (event?.isTrusted !== true || event.button !== 0 || event.defaultPrevented) return false
+  const url = denTerminalLinkUrl(value)
+  return url !== null && typeof open === 'function' && open(url) === true
+}
 
 function denTerminalLabel(language, translate, key, parameters = {}) {
   const full = `terminal.${key}`
@@ -3735,6 +3863,10 @@ function denTerminalWrite(xterm, data, signal) {
 }
 
 async function denTerminalPaint(xterm, frame, signal) {
+  if (frame.type === 'state') {
+    if (!signal.aborted && (xterm.cols !== frame.info.cols || xterm.rows !== frame.info.rows)) xterm.resize(frame.info.cols, frame.info.rows)
+    return
+  }
   if (frame.type !== 'snapshot') return denTerminalWrite(xterm, frame.data, signal)
   // Abort releases the renderer, not the bytes already in this xterm's FIFO.
   // Drain them before reset; VT CAN also terminates any half-parsed escape.
@@ -3762,17 +3894,17 @@ function createDenTerminalBody(React, runtime, assets) {
     return constructors = loaded
   }
 
-  return function DenTerminalBody({ board, visible = true, t, language = 'zh', theme, onRetryTerminal }) {
-    const { id, sessionId, terminalId } = board
+  return function DenTerminalBody({ board, visible = true, t, language = 'zh', theme, onRetryTerminal, onOpenLink, onRemoveTerminal }) {
+    const { id, sessionId, terminalId, terminalAttemptId } = board
     const model = useMemo(() => {
       try { return runtime.view(board) } catch { return null }
-    }, [id, sessionId, terminalId])
+    }, [id, sessionId, terminalId, terminalAttemptId])
     const state = useSyncExternalStore(model?.subscribe ?? noop, model?.getSnapshot ?? (() => idle), model?.getSnapshot ?? (() => idle))
     const [setupFailed, setSetupFailed] = useState(false)
     const nodeRef = useRef(null)
     const screen = useRef(null)
     const current = useRef(null)
-    current.current = { state, visible, theme }
+    current.current = { state, visible, theme, onOpenLink }
     const hasTerminal = Boolean(terminalId || state.info)
     const label = (key, params) => denTerminalLabel(language, t, key, params)
     const screenLabel = label('label')
@@ -3798,10 +3930,10 @@ function createDenTerminalBody(React, runtime, assets) {
         const fontSize = denTerminalFontSize(palette?.fontSizes?.terminal)
         if (xterm.options.fontSize !== fontSize) xterm.options.fontSize = fontSize
         if (!live.info || !live.environment) return
-        if (!live.writable) {
-          if (xterm.cols !== live.info.cols || xterm.rows !== live.info.rows) xterm.resize(live.info.cols, live.info.rows)
-          return
-        }
+        // Resize the displayed emulator only when the Host publishes applying
+        // that size. A resize queued behind a paste cannot jump ahead on screen.
+        if (xterm.cols !== live.info.cols || xterm.rows !== live.info.rows) xterm.resize(live.info.cols, live.info.rows)
+        if (!live.writable) return
         const size = fit.proposeDimensions()
         if (!size) return
         const cols = Math.min(size.cols, live.environment.maxCols)
@@ -3826,8 +3958,11 @@ function createDenTerminalBody(React, runtime, assets) {
       try {
         const { Terminal, FitAddon } = load()
         xterm = new Terminal({ disableStdin: true, cursorBlink: true, minimumContrastRatio: 4.5,
-          // Do not open windows from shell-emitted OSC hyperlinks.
-          linkHandler: { activate() {}, allowNonHttpProtocols: false },
+          // OSC text never navigates; an intentional click uses the Desk's web route.
+          linkHandler: { activate(event, value) {
+            const live = current.current
+            if (live.visible) denActivateTerminalLink(event, value, url => live.onOpenLink?.(id, url))
+          }, allowNonHttpProtocols: false },
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
           fontSize: denTerminalFontSize(current.current.theme?.fontSizes?.terminal), scrollback: 1000 })
         fit = new FitAddon()
@@ -3885,19 +4020,21 @@ function createDenTerminalBody(React, runtime, assets) {
     } else if (state.phase === 'connected' && state.info?.state === 'running' && !state.writable) {
       action = { title: label('takeControl'), run: model?.reconnect }
     }
+    const canRemove = typeof onRemoveTerminal === 'function' && (setupFailed || ['failed', 'disconnected'].includes(state.phase))
     return h('section', { className: 'den-terminal-body', 'aria-label': screenLabel, hidden: !visible, inert: !visible, 'data-empty': !hasTerminal ? '' : undefined },
       h('style', null, DEN_TERMINAL_BODY_CSS),
-      (status || action) && h('div', { className: 'den-terminal-status', 'data-error': issue ? '' : undefined },
+      (status || action || canRemove) && h('div', { className: 'den-terminal-status', 'data-error': issue ? '' : undefined },
         !hasTerminal && h('svg', { width: 24, height: 24, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M4 5h16v14H4zM8 9l3 3-3 3m5 0h3' })),
-        status && h('span', { role: issue ? 'alert' : 'status' }, status), action?.run && h('button', { type: 'button', onClick: action.run }, action.title)),
+        status && h('span', { role: issue ? 'alert' : 'status' }, status), action?.run && h('button', { type: 'button', onClick: action.run }, action.title),
+        canRemove && h('button', { type: 'button', onClick: () => onRemoveTerminal(id) }, label('removeBoard'))),
       hasTerminal && h('div', { className: 'den-terminal-screen', ref: nodeRef }))
   }
 }
 
 
 
-// Only uncommitted native picks live here. Committed identities come from the
-// exact Sheet ledger (or the currently bound handle for a workspace preview).
+// Picked paths are ledger identities, not proof of readable bytes. Reserve
+// only the exact board/path while insertion or a rebind is being handed off.
 function createDenFilePicks({ runtime, sheets, openSheet, selectSheet, register, canOpenInBoard = id => sheets(id, true).length > 0 }) {
   const pending = new Map()
   let disposed = false
@@ -3905,8 +4042,7 @@ function createDenFilePicks({ runtime, sheets, openSheet, selectSheet, register,
   const row = sheet => ({ id: sheet.id, kind: 'file', file: sheet.file })
   const stateOf = sheet => runtime.view(row(sheet))?.getSnapshot()
   const sheetFor = (id, sheetId) => sheets(id).find(sheet => sheet.id === sheetId)
-  const ownerOf = (id, path) => sheets(id).find(sheet =>
-    sheet.file.path === path || (sheet.file.source && stateOf(sheet)?.boundLocalPath === path))
+  const ownerOf = (id, path) => sheets(id).find(sheet => sheet.file.path === path)
 
   function start(grant, id, sheetId, matchCurrent = false) {
     const opening = sheetId === undefined
@@ -3942,32 +4078,22 @@ function createDenFilePicks({ runtime, sheets, openSheet, selectSheet, register,
         }
       }
       if (!ticket.sheetId) {
-        ticket.sheetId = openSheet({ name: file.name, type: file.type }, id)
+        ticket.sheetId = openSheet(file, id)
         if (!ticket.sheetId) return null
-        if (id === undefined) {
-          id = ticket.sheetId // The first Sheet uses the new board's id.
-          if (file.path) {
-            key = keyFor(id, file.path)
-            if (pending.has(key) || ownerOf(id, file.path)) return null
-            pending.set(key, ticket)
-          }
-        }
+        if (id === undefined) id = ticket.sheetId // The first Sheet uses the new board's id.
       }
       const sheet = sheetFor(id, ticket.sheetId)
       if (!sheet || !denMatchesPickedDocument(sheet.file, grant)) return null
       if (sheet.file.source && (!matchCurrent || !stateOf(sheet)?.opened)) return null
-      const commit = () => {
+      const persist = file.path && !sheet.file.path ? () => {
         const live = sheetFor(id, ticket.sheetId)
         if (disposed || !live || !denMatchesPickedDocument(live.file, grant)) return false
-        if (!file.path) return true // A one-off browser preview has no identity.
         if (pending.get(key) !== ticket) return false
         const owner = ownerOf(id, file.path)
         if (owner && owner.id !== ticket.sheetId) return false
-        // Workspace grants stay window-local. Never replace the scoped source
-        // with a persisted local path; runtime publishes boundLocalPath on swap.
-        return !!live.file.source || register(id, ticket.sheetId, file)
-      }
-      const bound = runtime.bind(row(sheet), { ...grant, matchCurrent, commit })
+        return register(id, ticket.sheetId, file)
+      } : undefined
+      const bound = runtime.bind(row(sheet), { ...grant, persist })
       handedOff = true // bind owns release on rejection, replacement and close.
       return { sheetId: ticket.sheetId, bound: Promise.resolve(bound).catch(() => false).finally(rollback) }
     } finally {
@@ -4327,23 +4453,29 @@ function createDenActions({ store, workspace, terminalRuntime, fileRuntime, file
       await terminalRuntime.close(board)
       const live = target(id)
       if (disposed || live?.kind !== 'terminal' || live.sessionId !== board.sessionId
-        || (board.terminalId && live.terminalId !== board.terminalId)) return false
+        || (live.terminalId ?? live.terminalAttemptId ?? null) !== (board.terminalId ?? board.terminalAttemptId ?? null)) return false
       return removeBoard(id)
     }).catch(() => { if (!disposed) commandError(); return false })
       .finally(() => { if (terminalCloses.get(id) === op) terminalCloses.delete(id) })
     terminalCloses.set(id, op)
     return op
   }
+  function canStartTerminal(sessionId) {
+    const list = sessionList.getSnapshot()
+    const row = list.byId?.[sessionId]
+    return !disposed && terminalRuntime && list.phase === 'ready' && typeof sessionId === 'string' && !sessionId.startsWith('web:')
+      && row && row.origin !== 'subagent' && row.removed !== true && !workspaceList.getSnapshot().archivedSessionIds?.includes(sessionId)
+  }
   function startTerminal(id) {
     const board = target(id)
-    if (disposed || !terminalRuntime || board?.kind !== 'terminal' || board.terminalId || terminalCloses.has(id)) return false
+    if (board?.kind !== 'terminal' || !canStartTerminal(board.sessionId) || board.terminalId || terminalCloses.has(id)) return false
     if (terminalStarts.has(id)) return terminalStarts.get(id)
-    const list = sessionList.getSnapshot()
-    if (list.phase !== 'ready' || !list.byId?.[board.sessionId] || workspaceList.getSnapshot().archivedSessionIds?.includes(board.sessionId)) return false
     const op = Promise.resolve().then(async () => {
       // Do not even submit a create when the board was closed in the same turn.
-      if (disposed || !target(id) || terminalCloses.has(id)) return false
-      const update = await terminalRuntime.create(board, attemptId => store.reserveTerminalAttempt(id, board.sessionId, attemptId))
+      const current = target(id)
+      if (!canStartTerminal(board.sessionId) || current?.kind !== 'terminal' || current.sessionId !== board.sessionId
+        || current.terminalId || terminalCloses.has(id)) return false
+      const update = await terminalRuntime.create(current, attemptId => store.reserveTerminalAttempt(id, board.sessionId, attemptId))
       const live = target(id)
       if (disposed || terminalCloses.has(id) || live?.kind !== 'terminal' || live.sessionId !== board.sessionId || live.terminalId) return false
       return store.updateTerminal(id, update)
@@ -4490,6 +4622,21 @@ function createDenActions({ store, workspace, terminalRuntime, fileRuntime, file
       return removeBoard(id, { sessionId, terminalId })
     },
     retryTerminal: startTerminal,
+    removeUnavailableTerminal(id) {
+      const board = target(id)
+      // An explicit presentation-only remove must never claim process cleanup,
+      // and must not race a start/close operation that still owns this identity.
+      if (disposed || board?.kind !== 'terminal' || board.pinned || terminalStarts.has(id) || terminalCloses.has(id)) return false
+      return removeBoard(id)
+    },
+    openTerminalLink(id, value) {
+      const location = denLocate(read(), id)
+      if (disposed || !inMain() || location?.board.kind !== 'terminal' || location.desk.id !== read().activeDeskId
+        || terminalCloses.has(id) || !(location.board.terminalId || location.board.terminalAttemptId)) return false
+      const url = denTerminalLinkUrl(value)
+      if (!url) return false
+      try { return Boolean(actions.openWeb(url, null)) } catch { commandError(); return false }
+    },
     openWeb(value = '', boardId) {
       if (disposed) return null
       const { board } = denActive(read())
@@ -4527,8 +4674,7 @@ function createDenActions({ store, workspace, terminalRuntime, fileRuntime, file
       return sheet ? fileRuntime?.reload(sheet.id, discard) : false
     },
     openTerminal(sessionId) {
-      const list = sessionList.getSnapshot()
-      if (!terminalRuntime || list.phase !== 'ready' || !list.byId?.[sessionId] || workspaceList.getSnapshot().archivedSessionIds?.includes(sessionId)) return null
+      if (!canStartTerminal(sessionId)) return null
       const id = appendBoard({ kind: 'terminal', sessionId, terminalId: null })
       if (id) void startTerminal(id)
       return id
@@ -4575,7 +4721,7 @@ function createDenActions({ store, workspace, terminalRuntime, fileRuntime, file
           commandError(); return false
         }
         store.reconcile(status())
-        if (!operation.valid()) return false
+        if (!valid()) return false
         if (!store.replaceSessionBoard(boardId, sessionId, next)) { commandError(); return false }
         rememberHost(next, boardId)
         return true
@@ -4591,7 +4737,7 @@ function createDenActions({ store, workspace, terminalRuntime, fileRuntime, file
       try {
         if (sessionList.getSnapshot().byId[sessionId]?.projectionValues?.agentPreset === presetId) return true
         const result = await selectSessionPreset(sessionId, presetId)
-        if (result?.ok === true) return true
+        if (result?.ok === true) return operation.valid()
         if (operation.valid()) commandError()
         return false
       } catch {
@@ -4600,16 +4746,29 @@ function createDenActions({ store, workspace, terminalRuntime, fileRuntime, file
       } finally { operation.done() }
     },
     async createSession(workspaceId, expectedLauncher) {
-      if (expectedLauncher && modal.getSnapshot() !== expectedLauncher) return false
+      const priorModal = modal.getSnapshot()
+      const { desk, board } = denActive(read())
+      const sessionId = hostSelected()
+      if (disposed || !inMain() || !desk || (expectedLauncher && priorModal !== expectedLauncher)) return false
       const epoch = ++launchEpoch
-      const deskId = deskOf()?.id
+      let stale = false
+      const ownsView = () => {
+        const now = denActive(read())
+        return !disposed && launchEpoch === epoch && inMain() && modal.getSnapshot() === priorModal
+          && now.desk?.id === desk.id && now.board?.id === board?.id && hostSelected() === sessionId
+      }
+      const observe = () => { if (!ownsView()) stale = true }
+      const off = [store.subscribe(observe), modal.subscribe(observe), sessionList.subscribe(observe), layout.panelInfo.subscribe(observe)]
+      const current = () => !stale && ownsView()
       try {
+        // Native connectWorkspace creates/reuses a Session, but does not open
+        // it. Dismissal revokes only this navigation, never the Host result.
         const id = await uiWorkspace.connectWorkspace(workspaceId)
-        if (disposed || epoch !== launchEpoch || (expectedLauncher && (modal.getSnapshot() !== expectedLauncher || deskOf()?.id !== deskId))) return false
-        // Do not reopen a deleted destination desk while the Host was creating.
-        if (!read().desks.some(desk => desk.id === deskId)) return false
-        return routeSession(id, deskId)
-      } catch { commandError(); return false }
+        if (!current()) return false
+        if (!store.reconcile(status()) || !current()) return false
+        return routeSession(id, desk.id)
+      } catch { if (current()) commandError(); return false }
+      finally { for (const stop of off) stop() }
     },
     openSheet, selectSheet, requestSheet,
     closeSheet(boardId, sheetId) {
@@ -4684,6 +4843,7 @@ function createDenActions({ store, workspace, terminalRuntime, fileRuntime, file
 
 const DEN_FILE_DRAG = 'application/x-dsh-file'
 const DEN_COMPOSER_CARD = '[data-composer-card]'
+const DEN_DESK_SURFACE = '.kden'
 const DEN_DROP_HIDDEN = '[hidden], [inert], [aria-hidden="true"]'
 const DEN_MODAL = 'dialog:modal, [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]'
 const DEN_DROP_EVENTS = ['dragenter', 'dragover', 'dragleave', 'drop']
@@ -4716,11 +4876,8 @@ function createDenDropRouter({ readFileDrag } = {}) {
     }
   }
 
-  function lookup(root, event) {
-    if (event.isTrusted !== true || !root.Element || !root.document) return
-    const origin = event.composedPath?.().find(node => node instanceof root.Element)
-    const card = origin?.closest(DEN_COMPOSER_CARD)
-    if (!card?.isConnected || card.ownerDocument !== root.document || origin.closest(DEN_DROP_HIDDEN)) return
+  function lookup(root, event, origin, card) {
+    if (event.isTrusted !== true || !card.isConnected || card.ownerDocument !== root.document || origin.closest(DEN_DROP_HIDDEN)) return
     if (card.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) === false) return
     // A non-modal ARIA declaration that is currently hidden must not turn off
     // drag-and-drop. Any *visible* foreign modal blocks the underlying card.
@@ -4741,14 +4898,18 @@ function createDenDropRouter({ readFileDrag } = {}) {
       const types = Array.from(transfer.types ?? [])
       const internal = types.includes(DEN_FILE_DRAG)
       if (!internal && !types.includes('Files') && !transfer.files?.length) return
-      // ComposerAttachments installs one document listener per occurrence.
-      // Isolate file drags *before* doing any routing, even if intake fails.
+      // Do not consume drops intended for other controls, panels or guests.
+      // Desk's native renderer receives a disabled drop capability separately;
+      // a drop outside its card must never be sent to whichever Desk is active.
+      const origin = event.composedPath?.().find(node => root.Element && node instanceof root.Element)
+      const card = origin?.closest(DEN_COMPOSER_CARD)
+      if (!card || (!cards.has(card) && !card.closest(DEN_DESK_SURFACE))) return
       const alreadyHandled = event.defaultPrevented
       event.preventDefault()
       event.stopImmediatePropagation()
       let target
       try {
-        if (!alreadyHandled && (event.type === 'dragover' || event.type === 'drop') && (!internal || typeof readFileDrag === 'function')) target = lookup(root, event)
+        if (!alreadyHandled && (event.type === 'dragover' || event.type === 'drop') && (!internal || typeof readFileDrag === 'function')) target = lookup(root, event, origin, card)
       } catch {} // Unsupported browser surface or stale authorization: fail closed.
       if (event.type === 'dragover') {
         transfer.dropEffect = target ? 'copy' : 'none'
@@ -4757,7 +4918,7 @@ function createDenDropRouter({ readFileDrag } = {}) {
           try {
             // A failed application token never falls back to another payload.
             const batch = internal ? { files: [readFileDrag(transfer)].filter(Boolean) } : denTransferFiles(transfer)
-            if (batch.files.length && lookup(root, event) === target) {
+            if (batch.files.length && origin.closest(DEN_COMPOSER_CARD) === card && lookup(root, event, origin, card) === target) {
               target.add(batch.files, batch.directories)
               return
             }
@@ -4773,42 +4934,40 @@ function createDenDropRouter({ readFileDrag } = {}) {
 }
 
 const DEN_ATTACHMENTS_SLOT = 'conversation.input.attachments'
-// Both shipped Desktop builds use the same attachment, conversation and file-drag Client code.
-const DEN_ATTACHMENTS_COMPAT_VERSIONS = new Set(['0.2.2-rc.3', '0.2.2-rc.5'])
+const denIgnoreNativeDrop = () => {}
 
-function denRenderMatches(entry, name, signature) {
-  const component = entry?.component
-  return typeof component === 'function' && component.name === name && entry.children === undefined
-    && entry.store === undefined && typeof entry.inject === 'function'
-    && Function.prototype.toString.call(component).replace(/\s+/g, '').includes(signature)
-}
-
-/** The installed single Slot has no render-next. Delegate the recognized
- * shipped renderer with its untouched injection and locale. The installed
- * Codex image enhancer (-10) looks below its own entry for the first native
- * conversation-locale renderer; -5 lets it compose Den without losing its UI.
- * Any other composition is left unmodified and Den drops stay blocked. */
-function installDenNativeDropSlot(React, slots, { router, scope, version } = {}) {
-  if (!DEN_ATTACHMENTS_COMPAT_VERSIONS.has(version) || !router || !scope
-    || typeof slots?.entries !== 'function' || typeof slots?.entriesOfSlot !== 'function' || typeof slots?.subscribe !== 'function') return () => {}
+/** A single slot has no render-next. Delegate its current top contribution
+ * with the same locale and injection. Contributions with their own Slot
+ * children or store are not transparently wrappable. Neither the owner's
+ * identity nor the Desktop release determines drop eligibility. */
+function installDenNativeDropSlot(React, slots, { router, scope } = {}) {
+  if (!router || !scope || typeof slots?.entries !== 'function'
+    || typeof slots?.entriesOfSlot !== 'function' || typeof slots?.subscribe !== 'function') return () => {}
   const { createElement: h, Fragment, useContext, useLayoutEffect, useRef } = React
   return slots.inject(DEN_ATTACHMENTS_SLOT, () => {
     let active
     let unsubscribe
     let disposed = false
-    const nativeEntry = entry => entry?.locale === 'conversation' && (entry.options?.priority ?? 0) === 0
-      && denRenderMatches(entry, 'ComposerAttachments', 'installDocumentDropEvents(canAcceptDrop,onAddFiles,dragDepth,setDragActive,readFileDrag)')
-    const codexEntry = entry => entry?.locale === undefined && entry?.options?.priority === -10
-      && denRenderMatches(entry, 'ComposerImagePreviews', 'nativeComposerProps(entry,props,nativeTranslate)')
+    let syncing = false
     function sync() {
-      if (disposed) return
-      const entries = slots.entries(DEN_ATTACHMENTS_SLOT).filter(entry => entry.component !== active?.wrapped)
-      const compatible = entries.length === 1 && nativeEntry(entries[0])
-        || entries.length === 2 && codexEntry(entries[0]) && nativeEntry(entries[1])
-      const original = compatible ? entries.at(-1) : null
-      if (active?.original === original) return
-      if (active) { const current = active; active = undefined; current.dispose() }
-      if (!original || slots.entriesOfSlot(DEN_ATTACHMENTS_SLOT)[0] !== entries[0]) return
+      if (disposed || syncing) return
+      syncing = true
+      try {
+        const entries = slots.entries(DEN_ATTACHMENTS_SLOT)
+        const top = entries.find(entry => entry.component !== active?.wrapped)
+        const winner = slots.entriesOfSlot(DEN_ATTACHMENTS_SLOT)[0]
+        if (active && active.original === top && winner?.component === active.wrapped) return
+        if (active) { const current = active; active = undefined; current.dispose() }
+        const original = slots.entriesOfSlot(DEN_ATTACHMENTS_SLOT)[0]
+        if (typeof original?.component !== 'function' || original.store != null || original.children != null
+          || (original.inject !== undefined && typeof original.inject !== 'function')) return
+        const currentPriority = original.options?.priority ?? 0
+        const priority = Math.floor(currentPriority) - 1
+        if (!Number.isSafeInteger(priority) || priority >= currentPriority) return
+        mount(original, priority)
+      } finally { syncing = false }
+    }
+    function mount(original, priority) {
       const Native = original.component
       function DenNativeAttachments(props) {
         const sessionId = useContext(scope)
@@ -4820,14 +4979,19 @@ function installDenNativeDropSlot(React, slots, { router, scope, version } = {})
           if (!card || typeof sessionId !== 'string' || !sessionId || typeof props.onAddFiles !== 'function' ||
               card.closest('[data-conversation-session]')?.getAttribute('data-conversation-session') !== sessionId) return
           return router.register(card, {
-            accepts: () => active?.wrapped === DenNativeAttachments && props.canAcceptDrop === true,
+            accepts: () => active?.wrapped === DenNativeAttachments && props.canAcceptDrop === true
+              && card.closest('[data-conversation-session]')?.getAttribute('data-conversation-session') === sessionId,
             add: (files, directories) => { props.onAddFiles(files, directories) },
           })
         }, [sessionId, props.canAcceptDrop, props.onAddFiles])
-        const native = h(Native, props)
-        return sessionId ? h(Fragment, null, h('span', { ref: marker, hidden: true, 'aria-hidden': true }), native) : native
+        if (!sessionId) return h(Native, props)
+        // The stock attachment view uses document-wide drop listeners and
+        // offers no scope option. Neutralize only our embedded instances;
+        // preserve native UI, uploads/removal/retry, and non-Desk instances.
+        const native = h(Native, { ...props, canAcceptDrop: false, onAddFiles: denIgnoreNativeDrop })
+        return h(Fragment, null, h('span', { ref: marker, hidden: true, 'aria-hidden': true }), native)
       }
-      const dispose = slots.register({ name: DEN_ATTACHMENTS_SLOT, locale: original.locale, priority: -5, inject: original.inject }, DenNativeAttachments)
+      const dispose = slots.register({ name: DEN_ATTACHMENTS_SLOT, locale: original.locale, priority, inject: original.inject }, DenNativeAttachments)
       active = { original, wrapped: DenNativeAttachments, dispose }
     }
     try {
@@ -4892,6 +5056,21 @@ function denRailStableRows(previousIds, rows) {
     byId.delete(id)
   }
   return result.concat([...byId.values()])
+}
+
+// An occurrence owns both observers: leaving main must retire queued callbacks
+// as well as detach; returning may create an entirely new set of elements.
+function observeDenRailViewport(el, nodes, measure, visibility, env = globalThis) {
+  let live = true
+  const resized = () => { if (live) measure(el.clientWidth) }
+  const resize = env.ResizeObserver ? new env.ResizeObserver(resized) : null
+  const intersection = env.IntersectionObserver ? new env.IntersectionObserver(entries => {
+    if (live) visibility(entries)
+  }, { root: el }) : null
+  resize?.observe(el)
+  if (intersection) for (const node of nodes) intersection.observe(node)
+  resized()
+  return { intersection, disconnect() { live = false; resize?.disconnect(); intersection?.disconnect() } }
 }
 
 // Axial slot geometry is measured in physical rail coordinates. Never call
@@ -5129,8 +5308,25 @@ const DEN_TOOLS_STYLE = `
 }
 `
 
-// Resolve against the native Session owner immediately before invoking any
-// controller command. A stale click cannot send a tool into another Session.
+// Badges and blank composers share one read. Only a valid roster (including
+// an empty one) is cached; failures wait for the next caller, never a timer.
+function createDenPresetReader(signal, list) {
+  let flight
+  return () => {
+    if (flight) return flight
+    flight = Promise.resolve().then(list).then(result => {
+      const options = result?.value?.presets
+      if (!result?.ok || !Array.isArray(options) || !options.every(item => typeof item?.id === 'string')) throw Error('invalid roster')
+      signal.set({ phase: 'ready', options })
+    }).catch(() => {
+      flight = undefined
+      signal.set({ phase: 'error', options: [] })
+    })
+    signal.set({ phase: 'loading', options: [] })
+    return flight
+  }
+}
+
 function denSessionBadges(summary, projection, presets) {
   const preset = summary?.projectionValues?.agentPreset
   const presetName = typeof preset === 'string' ? presets.find(item => item.id === preset)?.name || preset : null
@@ -5167,6 +5363,31 @@ function denCanEditBlankSession(pane, boundId, session, hasActiveTargets) {
 // SVG) nor a portaled menu should select another Desk pane on the way there.
 function denShouldFocusPane(event) {
   return event.currentTarget.contains(event.target) && !event.target?.closest?.('[data-context-menu-trigger]')
+}
+
+function denInlineToolsOwner(board, visible, mainId, mountedId, panel) {
+  return visible && board?.kind === 'session' && board.sessionId && board.sessionId === mainId
+    && mainId === mountedId && panel?.sessionId === mountedId ? board.id : null
+}
+
+// The host keeps background Sessions mounted. Only its foreground panel can
+// supply an anchor target; a missing host/marker leaves native geometry intact.
+function observeDenTools(strip, publish, Observer = globalThis.MutationObserver) {
+  const host = strip?.closest(':has(> [data-rightbar-col])')?.querySelector(':scope > [data-rightbar-col]')
+  if (!host || !Observer) { publish(null); return }
+  let live = true, previous
+  const update = () => {
+    if (!live) return
+    const panel = host.querySelector('[data-sidebar-right-session]:not([data-sidebar-right-panel]):not([hidden]) [data-sidebar-right-panel]')
+    const sessionId = panel?.getAttribute('data-sidebar-right-session'), expanded = panel?.hasAttribute('data-sidebar-right-open')
+    if (previous !== undefined && previous?.sessionId === (sessionId ?? undefined) && previous?.expanded === expanded) return
+    previous = sessionId ? { sessionId, expanded } : null
+    publish(previous)
+  }
+  update()
+  const observer = new Observer(update)
+  observer.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'data-sidebar-right-open', 'data-sidebar-right-session'] })
+  return () => { live = false; observer.disconnect() }
 }
 
 function denSetSessionTools(rightbar, sessionId, expanded) {
@@ -5450,10 +5671,14 @@ function createDenLauncherView(React, { actions, sessionList, workspaceList, wor
     const label = t(mode === 'file' ? 'launcherOpenFile' : mode === 'home' ? 'launcherFind' : mode === 'workspace' ? 'workspace' : mode === 'web' ? 'address' : 'launcherTerminalTarget')
     const select = id => setHighlight(id)
     const switchMode = next => { setMode(next); setQuery(''); setHighlight(null); setError(false); input.current?.focus({ preventScroll: true }) }
-    const back = () => { if (mode !== baseMode) switchMode(baseMode); else actions.dismiss() }
+    const dismiss = () => {
+      chooser.current?.abort()
+      if (actions.modal.getSnapshot() === detail) actions.dismiss()
+    }
+    const back = () => { if (mode !== baseMode) switchMode(baseMode); else dismiss() }
     useLayoutEffect(() => {
       const node = dialog.current
-      try { node.showModal(); input.current?.focus({ preventScroll: true }) } catch { actions.dismiss() }
+      try { node.showModal(); input.current?.focus({ preventScroll: true }) } catch { dismiss() }
       return () => {
         chooser.current?.abort(); chooser.current = null
         focusFence.restoring = true
@@ -5485,7 +5710,7 @@ function createDenLauncherView(React, { actions, sessionList, workspaceList, wor
           : row.kind === 'file' ? await openFilePicker(fileInput.current, { detail, deskId: desk?.id, fileBoardId: row.fileBoardId, signal: pending.signal })
           : row.kind === 'snippets' ? openSnippetSettings() : null
         if (actions.modal.getSnapshot() !== detail) return
-        if (result) actions.dismiss()
+        if (result) dismiss()
         else if (row.kind !== 'file' || result === false) setError(true)
       } catch (error) {
         if (actions.modal.getSnapshot() === detail && (row.kind !== 'file' || error?.name !== 'AbortError')) setError(true)
@@ -5493,7 +5718,7 @@ function createDenLauncherView(React, { actions, sessionList, workspaceList, wor
       finally {
         if (chooser.current === pending) chooser.current = null
         busyRef.current = false
-        if (actions.modal.getSnapshot() === detail) { setBusy(false); input.current?.focus({ preventScroll: true }) }
+        if (actions.modal.getSnapshot() === detail) setBusy(false)
       }
     }
     const onKeyDown = event => {
@@ -5511,7 +5736,7 @@ function createDenLauncherView(React, { actions, sessionList, workspaceList, wor
       : mode === 'workspace' && !query.trim() ? 'launcherNoWorkspace' : mode === 'terminal' && !query.trim() ? 'launcherNoTerminal'
       : mode === 'web' ? 'launcherInvalidAddress' : 'launcherEmpty')
     return h('dialog', { ref: dialog, className: 'kden-launcher', 'aria-label': t(baseMode === 'file' ? 'launcherOpenFile' : 'launcherNew'),
-      onCancel: event => { event.preventDefault(); if (chooser.current) { chooser.current.abort(); actions.dismiss() } else if (!busyRef.current) back() },
+      onCancel: event => { event.preventDefault(); if (busyRef.current) dismiss(); else back() },
     }, h('style', null, DEN_LAUNCHER_STYLE),
     openFilePicker ? h('input', { type: 'file', ref: fileInput, hidden: true, accept: '.pdf,application/pdf,.md,.markdown' }) : null,
     h('div', { className: 'kden-launcher-head' },
@@ -5522,7 +5747,7 @@ function createDenLauncherView(React, { actions, sessionList, workspaceList, wor
         value: query, maxLength: 8192, readOnly: busy, autoComplete: 'off', spellCheck: false, autoCorrect: 'off', autoCapitalize: 'off',
         onChange: event => { setQuery(event.target.value); setHighlight(null); setError(false) }, onKeyDown,
       }),
-      h('button', { type: 'button', className: 'kden-btn', title: t('cancel'), 'aria-label': t('cancel'), disabled: busy && !chooser.current, onClick: () => { chooser.current?.abort(); actions.dismiss() } }, icon('close'))),
+      h('button', { type: 'button', className: 'kden-btn', title: t('cancel'), 'aria-label': t('cancel'), onClick: dismiss }, icon('close'))),
     h('div', { ref: list, id: listId, className: 'kden-launcher-results', role: 'listbox', 'aria-labelledby': labelId, 'aria-busy': busy },
       rows.map((row, index) => h(React.Fragment, { key: row.id },
         recents && row.kind === 'session' && rows[index - 1]?.kind !== 'session' ? h('div', { role: 'presentation', className: 'kden-launcher-group' }, t('launcherRecent')) : null,
@@ -6491,7 +6716,7 @@ function denSuiteReplacement(value) {
   })
 }
 function denSuiteRule(row, index, options) {
-  const { stock, variables, boundary, removeSnippetWhitespace, macroPrefixes, preferCustom = false } = options
+  const { stock, trustedTrigger = stock, variables, boundary, removeSnippetWhitespace, macroPrefixes, preferCustom = false } = options
   const { trigger = '', replacement, priority = 0, options: flagsText = '', description, flags = '', triggerKey = '', language = '' } = row
   if (!Number.isSafeInteger(priority) || Math.abs(priority) > 10000) throw Error('Priority must be an integer from -10000 to 10000')
   if (typeof flagsText !== 'string' || !/^[tmMnArvwTcCU]*$/u.test(flagsText) || new Set(flagsText).size !== flagsText.length) throw Error('Supported options: t m M n T c C A r v w U')
@@ -6503,7 +6728,7 @@ function denSuiteRule(row, index, options) {
   if (typeof raw !== 'string' || (!raw && !triggerKey) || raw.length > 256 || /[\r\n\u0000]/u.test(raw) || (!regex && flags)) throw Error('Invalid snippet trigger')
   const expand = (input, fallback) => input.replace(DEN_SUITE_REGEX_SOURCE, name => variables[name] ?? fallback[name] ?? name)
   let pattern = expand(raw, {})
-  const stockTrusted = stock && [...raw.matchAll(DEN_SUITE_REGEX_SOURCE)].every(([name]) => variables[name] === DEN_SUITE_VARIABLES[name]
+  const stockTrusted = trustedTrigger && [...raw.matchAll(DEN_SUITE_REGEX_SOURCE)].every(([name]) => variables[name] === DEN_SUITE_VARIABLES[name]
     || denSuiteVariableWords(variables[name]) !== null)
   const visual = flagsText.includes('v')
   const compiledParts = stock && row.handler ? [] : denSuiteReplacement(replacement)
@@ -6535,6 +6760,14 @@ function denSuiteRule(row, index, options) {
     Object.entries(row.context).some(([k, v]) => ['lineStart', 'lineEnd'].includes(k) ? typeof v !== 'boolean' : typeof v !== 'string' || !/^[a-zA-Z][a-zA-Z0-9*_-]{0,63}$/u.test(v)))) throw Error('Invalid scoped context predicate')
   return Object.freeze(ruleset)
 }
+const denSuiteStockById = new Map(DEN_SUITE_DEFAULTS.map(row => [row.id, row]))
+const denSuiteReplacementKeys = new Set(['id', 'replacement', 'description', 'disabled'])
+
+function denNoteReplacementDefault(row) {
+  if (row?.trigger !== undefined || !Object.hasOwn(row ?? {}, 'replacement')) return undefined
+  return denSuiteStockById.get(row.id)
+}
+
 let denSuiteStock
 function denDefaultNoteSnippets() {
   if (!denSuiteStock) {
@@ -6574,7 +6807,18 @@ function denCompileNoteSnippets(source) {
       if (row.disabled) {
         if (!row.id && typeof row.trigger !== 'string') throw Error('A disabled rule needs a snippet ID or trigger')
         if (row.trigger) disabled.add(row.trigger)
-      } else rules.push(denSuiteRule(row, i, { ...options, stock: false }))
+      } else {
+        const original = denNoteReplacementDefault(row)
+        if (!original) rules.push(denSuiteRule(row, i, { ...options, stock: false }))
+        else {
+          if (Object.keys(row).some(key => !denSuiteReplacementKeys.has(key))) throw Error('A default replacement cannot change its trigger or scope')
+          const { handler: _handler, ...template } = original
+          // Only the exact catalogue provides trigger/scope. Copy the user's
+          // declarative replacement, never a handler or a new trusted pattern.
+          rules.push(denSuiteRule({ ...template, replacement: row.replacement, description: row.description ?? template.description }, i,
+            { ...options, stock: false, trustedTrigger: true }))
+        }
+      }
     }
     index = undefined
     if (config.defaults !== false) {
@@ -7113,8 +7357,7 @@ function denRestoreNotePosition(model, value) {
 
 
 const DEN_NOTE_POSITION_KEY = 'koishi.desk.notePositions.v1'
-const DEN_NOTE_POSITION_CAPACITY = 128
-const denNotePositionValidBoard = id => typeof id === 'string' && id.length > 0 && id.length <= 128 && !/[\u0000-\u001f\u007f]/u.test(id)
+const denNotePositionValidBoard = id => typeof id === 'string' && id.length > 0 && id.length <= 512 && !/[\u0000-\u001f\u007f]/u.test(id)
 
 // Independent of the layout and the access ledger: only anonymous board keys
 // and validated position numbers, never content, file paths, or authority.
@@ -7122,9 +7365,9 @@ function createDenNotePositionStore(storage) {
   const records = new Map(), drafts = new Map()
   try {
     const raw = storage?.getItem(DEN_NOTE_POSITION_KEY)
-    if (typeof raw === 'string' && raw.length <= 128_000) {
+    if (typeof raw === 'string') {
       const rows = JSON.parse(raw)
-      if (Array.isArray(rows)) for (const pair of rows.slice(-DEN_NOTE_POSITION_CAPACITY)) {
+      if (Array.isArray(rows)) for (const pair of rows) {
         if (!Array.isArray(pair) || !denNotePositionValidBoard(pair[0])) continue
         const value = denReadNotePosition(pair[1])
         if (value) records.set(pair[0], value)
@@ -7140,8 +7383,7 @@ function createDenNotePositionStore(storage) {
       if (!denNotePositionValidBoard(id)) return false
       const value = denReadNotePosition(raw)
       if (!value) return false
-      drafts.delete(id); drafts.set(id, value)
-      while (drafts.size > DEN_NOTE_POSITION_CAPACITY) drafts.delete(drafts.keys().next().value)
+      drafts.set(id, value)
       return true
     },
     set(id, raw) {
@@ -7150,8 +7392,7 @@ function createDenNotePositionStore(storage) {
       if (!value) return false
       drafts.delete(id)
       if (JSON.stringify(value) === JSON.stringify(records.get(id))) return false
-      records.delete(id); records.set(id, value)
-      while (records.size > DEN_NOTE_POSITION_CAPACITY) records.delete(records.keys().next().value)
+      records.set(id, value) // prune() removes positions when a Sheet is actually closed.
       persist()
       return true
     },
@@ -9451,7 +9692,7 @@ const DEN_MD_HEADING = /^(?:ATX|Setext)Heading([1-6])$/u
 const DEN_MD_KEY = /^\s*([\p{L}_][\p{L}\p{N}_. -]{0,79}|"[^"\r\n]+"|'[^'\r\n]+')\s*:\s*(.*)$/u
 const DEN_MD_CALLOUT = /^\[!([\w-]{1,36})\]([+-])?(?:[ \t]+|$)/u
 const DEN_MD_CALLOUT_ICON = Object.freeze({ note: '◆', info: 'ℹ', abstract: '≡', summary: '≡', tip: '✧', hint: '✧', important: '✧', success: '✓', question: '?', warning: '!', caution: '!', danger: '!', failure: '×', bug: '×', example: '▤', quote: '❝' })
-const DEN_MD_TEXT = Object.freeze({ properties: 'Properties', task: 'Task', checked: 'Completed task', table: 'Table' })
+const DEN_MD_TEXT = Object.freeze({ properties: 'Properties', task: 'Task', checked: 'Completed task', table: 'Table', imageTooLarge: 'Image exceeds 2 MiB' })
 
 const denMdChildren = node => {
   const result = []
@@ -9515,9 +9756,9 @@ function denMdSafeLink(target, label, embed = false, wiki = false) {
     } catch { return null }
   }
   if (/^[\p{L}][\w+.-]*:/u.test(clean) || /^(?:\/|\\|~)|\\/u.test(clean)) return null
-  let decoded
-  try { decoded = decodeURIComponent(clean.split('#', 1)[0]) } catch { return null }
-  if (/^(?:\/|\\|~)|[\\:]|[\u0000-\u001f\u007f]/u.test(decoded) || decoded.split('/').some(part => part === '..' || part.startsWith('.'))) return null
+  // Syntax recognition permits normal dot segments. The scoped or explicit
+  // local resolver decides whether normalization stays within its allowed base.
+  if (!denNoteRelativeParts(clean)) return null
   return { kind: embed ? 'embed' : wiki ? 'wiki' : 'local', target: clean, label }
 }
 
@@ -9788,17 +10029,17 @@ function denMdStructure(state, tree) {
       const marks = children.filter(child => child.name === 'LinkMark')
       if (marks.length < 2) return
       const labelFrom = marks[0].to, labelTo = marks[1].from
-      if (labelFrom >= labelTo) return
+      const isImage = name === 'Image'
+      if (labelFrom > labelTo || (!isImage && labelFrom === labelTo)) return
       const label = doc.sliceString(labelFrom, labelTo)
       const url = denMdText(doc, children.find(child => child.name === 'URL'))
       const rawRef = denMdText(doc, children.find(child => child.name === 'LinkLabel')).slice(1, -1) || label
       const range = denMdSpan(node.from, node.to)
-      const isImage = name === 'Image'
       const emit = target => {
         const descriptor = denMdSafeLink(target, label, isImage)
         const raster = denMdEmbedInfo(descriptor)
         if (raster) marker(range, range.from, range.to, { widget: { type: 'embed', from: range.from, ...raster } })
-        else {
+        else if (labelFrom < labelTo) {
           marker(range, node.from, labelFrom)
           marker(range, labelTo, node.to)
           push(denMdSpan(labelFrom, labelTo), { className: isImage ? 'kden-md-link kden-md-embed-label' : 'kden-md-link', link: range.from })
@@ -10037,6 +10278,7 @@ const DEN_MD_THEME = {
   '.kden-md-link[data-den-md-link]': { cursor: 'text' },
   '.kden-md-embed-label::before,.kden-md-image-pending::before': { content: '"↳ "', color: 'var(--dsw-alias-label-secondary)' },
   '.kden-md-image': { display: 'inline-block', verticalAlign: 'middle', maxWidth: '100%', cursor: 'text' },
+  '.kden-md-image-oversize': { color: 'var(--dsw-alias-state-error-primary)', overflowWrap: 'anywhere' },
   '.kden-md-image img': { display: 'block', maxWidth: '100%', height: 'auto', objectFit: 'contain', maxHeight: 'min(60dvh, 750px)', borderRadius: '5px' },
   '.kden-md-footnote': { fontSize: '.72em', verticalAlign: 'super', lineHeight: '0', cursor: 'text' },
   '.kden-md-footnote-def': { color: 'var(--dsw-alias-label-secondary)', marginInlineEnd: '.4em', fontVariantNumeric: 'tabular-nums' },
@@ -10120,7 +10362,14 @@ function createDenNoteMarkdown(assets, { getMathRanges = () => [], getMathText, 
           // Renderer only receives safe local blobs from an injected scoped
           // provider. The original Markdown target is never an element src.
           Promise.resolve().then(() => loading.abort.signal.aborted ? null : loadEmbed({ target: model.target }, loading.abort.signal)).then(blob => {
-            if (loading.abort.signal.aborted || !blob || !DEN_MD_RASTER_MIME.has(blob.type) || !(blob.size > 0 && blob.size <= 10 * 1024 * 1024)) return
+            if (loading.abort.signal.aborted || !blob) return
+            if (blob === DEN_NOTE_RASTER_TOO_LARGE || (DEN_MD_RASTER_MIME.has(blob.type) && blob.size > DEN_RASTER_LIMIT)) {
+              fallback.classList.add('kden-md-image-oversize')
+              fallback.setAttribute('role', 'status')
+              fallback.textContent += ` · ${label('imageTooLarge')}`
+              return
+            }
+            if (!DEN_MD_RASTER_MIME.has(blob.type) || !(blob.size > 0 && blob.size <= DEN_RASTER_LIMIT)) return
             const image = document.createElement('img')
             image.alt = model.label || model.target
             image.decoding = 'async'
@@ -10246,42 +10495,74 @@ function createDenNoteMarkdown(assets, { getMathRanges = () => [], getMathText, 
 }
 
 
-// A note may link to another workspace item. Never interpret its destination
-// as an absolute path, a protocol, or a path relative to the host process.
-function denNoteLinkPath(source, value, { wiki = false, raster = false } = {}) {
-  if (source?.kind !== 'workspace' || typeof source.path !== 'string' || typeof value !== 'string' || value.length > 768) return null
-  const anchor = value.indexOf('#')
-  const target = (anchor === -1 ? value : value.slice(0, anchor)).trim()
+
+function denNoteRelativeParts(value) {
+  if (typeof value !== 'string' || value.length > 768) return null
+  const target = value.split('#', 1)[0].trim()
   if (!target || target.startsWith('/') || target.endsWith('/') || /[\\:\u0000-\u001f\u007f]/u.test(target)) return null
-  const parts = target.split('/')
-  const base = source.path.split('/').slice(0, -1)
-  for (const piece of parts) {
+  const parts = []
+  for (const piece of target.split('/')) {
     let segment
     try { segment = decodeURIComponent(piece) } catch { return null }
-    if (!segment || /[/\\:\u0000-\u001f\u007f]/u.test(segment)) return null
+    if (!segment || /[/\\:\u0000-\u001f\u007f]/u.test(segment) || (segment.startsWith('.') && segment !== '.' && segment !== '..')) return null
+    parts.push(segment)
+  }
+  // A final directory marker never becomes an implicit .md file.
+  return parts.at(-1) === '.' || parts.at(-1) === '..' ? null : parts
+}
+
+function denNoteResolveParts(base, parts, floor, { wiki = false, raster = false } = {}) {
+  if (!parts) return null
+  for (const segment of parts) {
     if (segment === '.') continue
-    if (segment === '..') { if (!base.pop()) return null; continue }
-    if (segment.startsWith('.')) return null
+    if (segment === '..') { if (base.length <= floor) return null; base.pop(); continue }
     base.push(segment)
   }
   const leaf = base.at(-1)
   if (!leaf) return null
-  if (raster ? !/\.(?:png|jpe?g|webp|gif)$/iu.test(leaf) : !/\.(?:md|markdown|pdf)$/iu.test(leaf)) {
+  if (raster ? !/\.(?:png|jpe?g|webp|gif)$/iu.test(leaf) : !denFileType(leaf)) {
     if (!wiki || raster || /\.[\w]{1,8}$/u.test(leaf)) return null
     base[base.length - 1] += '.md'
+    if (!denFileType(base.at(-1))) return null
   }
-  return base.join('/')
+  const path = base.join('/')
+  return path.length <= 4096 ? path : null
 }
 
-// The stock stat/read service can resolve symlinks. Compare its returned
-// canonical identity, not just a string prefix on the Markdown link. Restrict
-// this to the positively scoped original note and reject aliases.
+function denNoteLinkPath(source, value, options) {
+  if (source?.kind !== 'workspace' || typeof source.path !== 'string') return null
+  const pieces = source.path.split('/')
+  if (pieces.some(piece => !piece || piece === '.' || piece === '..' || /[\\:\u0000-\u001f\u007f]/u.test(piece))) return null
+  return denNoteResolveParts(pieces.slice(0, -1), denNoteRelativeParts(value), 0, options)
+}
+
+// This is for clicks only. In a standalone native note a relative target may
+// descend from its own directory, never traverse an unrelated native parent.
+// Workspace paths have their own scoped parent resolution above.
+function denLocalNoteLinkPath(original, value, wiki = false) {
+  if (!denLocalFilePath(original)) return null
+  const base = original.split('/').slice(0, -1)
+  const path = denNoteResolveParts(base, denNoteRelativeParts(value), base.length, { wiki })
+  return denLocalFilePath(path) ? path : null
+}
+
+function denNoteWorkspaceScope(source, nativePath) {
+  if (typeof source?.root !== 'string' || !source.root.startsWith('/')) return false
+  const root = source.root.replace(/\/+$/u, '') + '/'
+  return !nativePath || nativePath === root + source.path
+}
+
+// Canonical stat identities close the symlink/alias path across the same
+// existing workspace read permission. No local-native capability is used.
 async function denVerifyNoteTarget(files, source, path, signal) {
-  if (!files || typeof files.stat !== 'function') return null
+  if (!files || typeof files.stat !== 'function' || !denNoteWorkspaceScope(source, source.nativePath)) return null
+  const root = source.root.replace(/\/+$/u, '') + '/'
+  signal?.throwIfAborted()
   const original = await files.stat(source.sessionId, source.path, signal)
-  const root = typeof source.root === 'string' && source.root.startsWith('/') ? source.root.replace(/\/+$/u, '') + '/' : null
-  if (!root || !original?.ok || original.value?.absolutePath !== root + source.path) return null
+  signal?.throwIfAborted()
+  if (!original?.ok || original.value?.absolutePath !== root + source.path) return null
   const result = await files.stat(source.sessionId, path, signal)
+  signal?.throwIfAborted()
   return result?.ok && result.value?.absolutePath === root + path ? result.value : null
 }
 
@@ -10300,12 +10581,15 @@ function denRasterMime(path, bytes) {
   return null
 }
 
+const DEN_NOTE_RASTER_TOO_LARGE = Object.freeze({ kind: 'too-large' })
+
 async function denLoadNoteRaster(files, source, target, signal) {
   const path = denNoteLinkPath(source, target, { raster: true })
   if (!path) return null
   try {
     const stat = await denVerifyNoteTarget(files, source, path, signal)
-    if (!stat || !Number.isSafeInteger(stat.bytes) || stat.bytes < 8 || stat.bytes > 2 * 1024 * 1024) return null
+    if (!stat || !Number.isSafeInteger(stat.bytes) || stat.bytes < 8) return null
+    if (stat.bytes > DEN_RASTER_LIMIT) return DEN_NOTE_RASTER_TOO_LARGE
     const bytes = new Uint8Array(stat.bytes)
     let offset = 0
     while (offset < bytes.length) {
@@ -10335,15 +10619,37 @@ function denCmSourceFormat(raw) {
 }
 
 function createDenNoteSource({ snapshot, readCurrent, commit, save, limit, onLimit, onBlocked }) {
-  const sameOwner = value => value?.opened === true && value.id === snapshot.id && value.boundDocumentId === snapshot.boundDocumentId && value.bindingGeneration === snapshot.bindingGeneration
+  const sameOwner = value => value?.opened === true && value.id === snapshot.id && value.bindingGeneration === snapshot.bindingGeneration
   if (!sameOwner(snapshot) || readCurrent() !== snapshot || typeof snapshot.text !== 'string') return null
   let expected = snapshot, project = denNoteProject(snapshot.text), format = denCmSourceFormat(snapshot.text), disposed = false, committing = false
   let knownDoc // CM Text identity avoids re-reading an unchanged source projection.
   const live = () => !disposed && !committing && readCurrent() === expected
-  const editable = () => live() && !format.mixed && expected.readOnly === false && !expected.loading
+  const writable = () => live() && expected.readOnly === false && !expected.loading
+  const editable = () => writable() && !format.mixed
+  const normalizable = () => writable() && format.mixed && !expected.conflict && !expected.saving && project.text.isWellFormed()
   const deny = () => { if (!disposed) onBlocked?.(); return false }
+  function publish(raw, stillCurrent = () => true) {
+    // The runtime publishes synchronously. Never put rejected bytes into
+    // the view or its history, even if a nested observer replaces a grant.
+    const max = limit?.() ?? Infinity
+    if (Number.isFinite(max) && (raw.length > max || new TextEncoder().encode(raw).length > max)) { onLimit?.(); return false }
+    let accepted = false
+    committing = true
+    try { accepted = commit(raw, expected) === true } finally { committing = false }
+    const next = readCurrent()
+    if (!accepted || disposed || !sameOwner(next) || next.text !== raw || !stillCurrent()) return deny()
+    project = denNoteProject(raw); expected = next
+    return true
+  }
   return {
-    live, editable, get snapshot() { return expected }, get project() { return project }, get mixed() { return format.mixed },
+    live, editable, normalizable, get snapshot() { return expected }, get project() { return project }, get mixed() { return format.mixed },
+    normalize() {
+      if (!normalizable()) return deny()
+      const raw = format.bom + project.text
+      if (!publish(raw)) return false
+      format = { bom: format.bom, separator: '\n', mixed: false }
+      return true
+    },
     sync(next) {
       if (disposed || committing || !sameOwner(next) || readCurrent() !== next) return false
       if (next.text !== project.raw) { project = denNoteProject(next.text); format = denCmSourceFormat(next.text); knownDoc = null }
@@ -10353,10 +10659,12 @@ function createDenNoteSource({ snapshot, readCurrent, commit, save, limit, onLim
     selection(range) {
       if (!live() || !range || range.empty) return null
       const from = denNoteRawOffset(project, range.from), to = denNoteRawOffset(project, range.to)
-      return to > from && to - from <= 16000 ? { text: project.raw.slice(from, to), from, to } : null
+      return to > from ? { text: project.raw.slice(from, to), from, to } : null
     },
     save() {
-      if (!editable() || !expected.dirty || expected.conflict || expected.saving) return false
+      // This is a user request. The provider re-reads the original and checks
+      // the exact disk bytes; a stale conflict marker must not block that retry.
+      if (!editable() || !expected.dirty || expected.saving) return false
       return save?.(expected)
     },
     // Only dispatchTransactions admits writes. CM may construct speculative
@@ -10368,18 +10676,7 @@ function createDenNoteSource({ snapshot, readCurrent, commit, save, limit, onLim
         const text = transactions.at(-1).newDoc.toString()
         if (!format.bom && text.startsWith('\uFEFF') || text.includes('\r') || !text.isWellFormed()) return deny()
         const raw = format.bom + (format.separator === '\n' ? text : text.replaceAll('\n', format.separator))
-        const max = limit?.() ?? Infinity
-        if (Number.isFinite(max) && (raw.length > max || new TextEncoder().encode(raw).length > max)) { onLimit?.(); return false }
-        if (raw !== project.raw) {
-          // The runtime publishes synchronously. Never put rejected bytes into
-          // the view or its history, even if a nested observer replaces a grant.
-          let accepted = false
-          committing = true
-          try { accepted = commit(raw, expected) === true } finally { committing = false }
-          const next = readCurrent()
-          if (!accepted || disposed || !sameOwner(next) || next.text !== raw || view.state !== transactions[0].startState) return deny()
-          project = denNoteProject(raw); expected = next
-        }
+        if (raw !== project.raw && !publish(raw, () => view.state === transactions[0].startState)) return false
         knownDoc = transactions.at(-1).newDoc
       }
       view.update(transactions)
@@ -10412,24 +10709,28 @@ function denNoteCompletionPrefix(doc, at) {
   return prefix.trim() && prefix.isWellFormed() ? prefix : ''
 }
 
-function proseAt(assets, state, at, scan, text) {
-  if (scan.math.some(({ from, to, kind }) => from <= at && (at < to || at === to && kind.startsWith('open')))) return false
-  if (scan.protectedSpans.some(({ from, to, kind, inline }) => (kind === 'yaml' || kind === 'code') && from <= at && (inline ? at < to : at <= to))) return false
-  if (denMathEquationAt(text, at, scan)) return false
-  const through = Math.min(state.doc.length, state.doc.lineAt(at).to + 1)
-  const tree = assets.syntaxTreeAvailable(state, through) ? assets.syntaxTree(state) : assets.ensureSyntaxTree(state, through, 25)
-  if (!tree) return false // an unparsed nested fence/indented block is not safe to guess
+// Supply only a fixed syntax category, never the suffix or document identity.
+// If the Markdown parser has not reached the caret, use the local scan instead
+// of blocking an intentional completion (e.g. inside a long fenced code block).
+function syntaxAt(assets, state, at, scan, text) {
+  const protectedSpan = scan.protectedSpans.find(({ from, to, kind, inline }) =>
+    (kind === 'yaml' || kind === 'code') && from <= at && (inline ? at < to : at <= to))
+  if (protectedSpan) return protectedSpan.kind === 'yaml' ? 'yaml' : protectedSpan.inline ? 'inline-code' : 'code'
+  const math = scan.math.find(({ from, to, kind }) => from <= at && (at < to || at === to && kind.startsWith('open')))
+  if (math) return ['block', 'openBlock'].includes(math.kind) ? 'block-math' : 'inline-math'
+  const equation = denMathEquationAt(text, at, scan)
+  if (equation) return equation.kind === 'block' ? 'block-math' : 'inline-math'
   for (const side of [-1, 0, 1]) {
-    for (let node = tree.resolveInner(at, side); node; node = node.parent) {
-      if (CODE_NODES.has(node.name) && (node.name !== 'InlineCode' || at < node.to)) return false
+    for (let node = assets.syntaxTree(state).resolveInner(at, side); node; node = node.parent) {
+      if (CODE_NODES.has(node.name) && (node.name !== 'InlineCode' || at < node.to)) return node.name === 'InlineCode' ? 'inline-code' : 'code'
     }
   }
-  return true
+  return 'prose'
 }
 
 // The field is the only owner of the active request and rendered ghost. A
 // transaction's effects are pure: previewing a transaction can't abort work.
-function createDenNoteCompletion(a, { scope, getScan, blocked, onStatus, invalidated } = {}) {
+function createDenNoteCompletion(a, { scope, getScan, onStatus, invalidated } = {}) {
   const { Decoration, EditorView, StateEffect, StateField, ViewPlugin, WidgetType } = a
   const set = StateEffect.define()
   class Ghost extends WidgetType {
@@ -10492,9 +10793,9 @@ function createDenNoteCompletion(a, { scope, getScan, blocked, onStatus, invalid
       const owner = binding()
       return typeof owner?.request === 'function' ? { ...owner, state: current, at: main.head } : null
     }
-    function permits({ state, at }) {
+    function syntax({ state, at }) {
       const text = state.doc.toString(), scan = getScan?.(state) ?? denNoteScan(text)
-      return proseAt(a, state, at, scan, text) && !blocked?.(state, at, scan, text)
+      return syntaxAt(a, state, at, scan, text)
     }
     function matches(request, current = context()) {
       return !!current && request.at === current.at && request.doc === current.state.doc && request.send === current.request
@@ -10504,12 +10805,12 @@ function createDenNoteCompletion(a, { scope, getScan, blocked, onStatus, invalid
       const old = active()
       if (!old?.request) return
       const now = context()
-      if (!matches(old.request, now) || !permits(now)) dismiss()
+      if (!matches(old.request, now)) dismiss()
     }
     function request() {
       const current = context()
       if (disposed) return false
-      if (!current || !permits(current)) { write({ effects: set.of({ phase: 'blocked' }) }); return true }
+      if (!current) { write({ effects: set.of({ phase: 'blocked' }) }); return true }
       const { state, at } = current
       const prefix = denNoteCompletionPrefix(state.doc, at)
       if (!prefix) { write({ effects: set.of({ phase: 'noContext' }) }); return true }
@@ -10520,27 +10821,28 @@ function createDenNoteCompletion(a, { scope, getScan, blocked, onStatus, invalid
       function finish(value, failure) {
         if (disposed || req.abort.signal.aborted || active()?.request !== req) return
         const now = context()
-        if (!matches(req, now) || !permits(now) || failure?.name === 'AbortError') { dismiss(); return }
-        const valid = typeof value === 'string' && value.isWellFormed() && !value.includes('\0')
-        const text = !failure && valid && value.trim() ? value.replace(/\r\n?/gu, '\n') : ''
-        const phase = ['notConfigured', 'busy', 'timeout', 'noTextBudget'].includes(failure?.code) ? failure.code
-          : failure?.name === 'TimeoutError' ? 'timeout' : failure || !valid ? 'error' : text ? 'shown' : 'empty'
+        if (!matches(req, now) || failure?.name === 'AbortError') { dismiss(); return }
+        const raw = typeof value === 'string' ? value : value?.text
+        const valid = typeof raw === 'string' && raw.isWellFormed() && !raw.includes('\0')
+        const text = !failure && valid && raw.trim() ? raw.replace(/\r\n?/gu, '\n') : ''
+        const phase = ['notConfigured', 'busy', 'timeout', 'noTextBudget', 'adapterStalled', 'contextLimit', 'providerRateLimited', 'providerQuota'].includes(failure?.code) ? failure.code
+          : failure?.name === 'TimeoutError' ? 'timeout' : failure || !valid ? 'error' : text ? value?.limited ? 'shownLimited' : 'shown' : 'empty'
         const decorations = text ? Decoration.set([Decoration.widget({ widget: new Ghost(text), side: 1 }).range(at)]) : Decoration.none
-        write({ effects: set.of({ request: req, phase, text, decorations }), scrollIntoView: phase === 'shown' })
+        write({ effects: set.of({ request: req, phase, text, decorations }), scrollIntoView: Boolean(text) })
       }
       if (!disposed && active()?.request === req && matches(req)) {
         // Never pass the selection, filename, suffix, or live editor to the transport.
         const reject = error => finish(null, error)
-        try { Promise.resolve(req.send(prefix, req.abort.signal)).then(value => finish(value), reject) }
+        try { Promise.resolve(req.send(prefix, req.abort.signal, syntax(current))).then(value => finish(value), reject) }
         catch (error) { reject(error) }
       } else if (active()?.request === req) dismiss()
       return true
     }
     function accept() {
       const old = active()
-      if (old?.phase !== 'shown') return false
+      if (!old?.text || !['shown', 'shownLimited'].includes(old.phase)) return false
       const now = context()
-      if (!matches(old.request, now) || !permits(now)) { dismiss(); return false }
+      if (!matches(old.request, now)) { dismiss(); return false }
       const { at } = now, { text } = old
       write({ changes: { from: at, insert: text }, selection: { anchor: at + text.length },
         scrollIntoView: true, userEvent: 'input.complete', annotations: a.isolateHistory.of('full') })
@@ -10580,25 +10882,37 @@ function createDenNoteCompletion(a, { scope, getScan, blocked, onStatus, invalid
     blur: (_event, view) => { controller(view)?.dismiss() },
     compositionstart: (_event, view) => { controller(view)?.dismiss() },
   })
-  const trigger = a.Prec.high(EditorView.domEventHandlers({
+  const trigger = a.Prec.highest(EditorView.domEventHandlers({
     keydown(event, view) {
       const action = denNoteCompletionKeydown(event, view.dom.ownerDocument.defaultView?.navigator)
       return action === 'repeat' || (action === 'request' && (controller(view)?.request() ?? false))
     },
   }))
-  // Math and snippet Tab/Escape use Prec.high and remain authoritative.
-  const shortcut = a.keymap.of([
+  // An explicitly requested ghost gets first Tab/Escape while it is present.
+  // With no completion these handlers return false for the normal note keys.
+  const shortcut = a.Prec.highest(a.keymap.of([
     { key: 'Tab', run: view => controller(view)?.accept() ?? false },
     { key: 'Escape', run: view => controller(view)?.dismiss() ?? false },
-  ])
+  ]))
   return { connect, field, extensions: [field, theme, plugin, events, trigger, shortcut],
     refresh: view => controller(view)?.refresh() }
 }
 
 
+const SYNTAX = new Set(['prose', 'inline-math', 'block-math', 'inline-code', 'code', 'yaml'])
+
+function untilAbort(work, signal) {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    Promise.resolve(work).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+    if (signal.aborted) abort()
+  })
+}
+
 // Match the Web carrier's document-relative API paths. Resolve once against
 // this document and refuse a different origin, even if a base URL is present.
-function createDenNoteCompletionClient(win) {
+function createDenNoteCompletionClient(win, { timeoutMs = 62_000 } = {}) {
   let endpoint
   try {
     const url = new URL('api/koishi-desk/note-completion', win.document.baseURI)
@@ -10616,43 +10930,49 @@ function createDenNoteCompletionClient(win) {
   return {
     ready: () => !!endpoint && !disposed,
     dispose() { disposed = true; active.abort() },
-    async request(prefix, callerSignal) {
+    async request(prefix, callerSignal, syntax = 'prose') {
       if (!endpoint || disposed) throw failure('notConfigured')
       if (typeof prefix !== 'string' || !prefix.trim() || prefix.length > 2000 || !prefix.isWellFormed()) throw failure('invalidContext')
-      const signals = [active.signal, AbortSignal.timeout(18_000)]
+      if (!SYNTAX.has(syntax)) throw failure('invalidContext')
+      const signals = [active.signal, AbortSignal.timeout(timeoutMs)]
       if (callerSignal) signals.push(callerSignal)
       const signal = AbortSignal.any(signals)
       signal.throwIfAborted()
-      const status = await win.fetch(endpoint.href + '/status', { ...common, method: 'GET', signal })
+      const admission = AbortSignal.any([signal, AbortSignal.timeout(5000)])
+      const status = await untilAbort(win.fetch(endpoint.href + '/status', { ...common, method: 'GET', signal: admission }), admission)
       signal.throwIfAborted()
       if (status.status === 404) throw failure('notConfigured')
       if (status.status !== 204) throw failure('unavailable')
       const generation = status.headers.get('X-Koishi-Note-Completion')
       if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u.test(generation ?? '')) throw failure('unavailable')
-      const reply = await win.fetch(endpoint.href, { ...common, method: 'POST', signal,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Koishi-Note-Completion': generation }, body: prefix })
+      const reply = await untilAbort(win.fetch(endpoint.href, { ...common, method: 'POST', signal,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Koishi-Note-Completion': generation, 'X-Koishi-Completion-Context': syntax }, body: prefix }), signal)
       signal.throwIfAborted()
       if (reply.status === 204) return ''
       if (reply.status === 404) throw failure('notConfigured')
-      if (reply.status === 429) throw failure('busy')
+      const result = reply.headers.get('X-Koishi-Completion-Status')
+      if (reply.status === 429) throw failure(result === 'provider-rate-limited' ? 'providerRateLimited' : result === 'provider-quota' ? 'providerQuota' : 'busy')
       if (reply.status === 504) throw failure('timeout')
-      if (reply.status === 502 && reply.headers.get('X-Koishi-Completion-Status') === 'no-text-budget') throw failure('noTextBudget')
+      if (reply.status === 502 && result === 'no-text-budget') throw failure('noTextBudget')
+      if (reply.status === 503 && result === 'adapter-stalled') throw failure('adapterStalled')
+      if (reply.status === 422 && result === 'context-limit') throw failure('contextLimit')
       if (reply.status !== 200 || !/^text\/plain(?:;|$)/iu.test(reply.headers.get('content-type') ?? '') || !reply.body) throw failure('unavailable')
       const reader = reply.body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true })
       let length = 0, text = '', drained = false
       try {
         for (;;) {
-          const { value, done } = await reader.read()
+          const { value, done } = await untilAbort(reader.read(), signal)
           signal.throwIfAborted()
           if (done) { drained = true; break }
           length += value.byteLength
           if (length > 4096) throw failure('invalidReply')
           text += decoder.decode(value, { stream: true })
         }
-        return text + decoder.decode()
+        text += decoder.decode()
+        return result === 'output-limited' ? { text, limited: true } : text
       } finally {
         if (!drained) void reader.cancel().catch(() => {})
-        reader.releaseLock()
+        try { reader.releaseLock() } catch {}
       }
     },
   }
@@ -10671,6 +10991,7 @@ const DEN_NOTE_CSS = `
 .kden-note-path{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kden-note-status{flex:none;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kden-note-status[role=alert]{color:var(--dsw-alias-state-error-primary)}
+.kden-note-normalize{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap;padding:3px 13px;border-top:1px solid var(--dsw-alias-border-l1)}
 .kden-note-editor[hidden]{display:none}
 .kden-note-raw{overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:20px;flex:1;min-height:0;user-select:text}
 `
@@ -10678,19 +10999,28 @@ const DEN_NOTE_CSS = `
 const DEN_NOTE_VIEW_TEXT = {
   noteEditor: ['Markdown 笔记', 'Markdown note'], noteUnavailable: ['编辑器不可用', 'Editor unavailable'],
   noteSaving: ['正在保存', 'Saving'], noteDirty: ['未保存', 'Unsaved'], noteReadOnly: ['只读', 'Read only'],
+  noteMixedEndings: ['行尾格式混用', 'Mixed line endings'], noteNormalize: ['统一为 LF', 'Normalize to LF'],
+  noteConfirmNormalize: ['统一为 LF 并开始编辑', 'Normalize to LF and edit'], cancel: ['取消', 'Cancel'],
   noteConflict: ['文件在磁盘上已更改', 'File changed on disk'], noteError: ['文件操作失败', 'File operation failed'],
   noteCompletionPending: ['正在生成补全', 'Generating completion'], noteCompletionShown: ['补全可用', 'Completion available'],
   noteCompletionEmpty: ['没有补全建议', 'No completion'], noteCompletionError: ['补全失败', 'Completion failed'],
   noteCompletionNotConfigured: ['尚未选择补全模型', 'No completion model selected'],
-  noteCompletionBlocked: ['请在可编辑正文中续写', 'Completion is available in editable prose'],
+  noteCompletionBlocked: ['请将光标移至可编辑位置', 'Place the caret in editable text'],
   noteCompletionNoContext: ['光标前没有正文', 'No text before the caret'],
-  noteCompletionBusy: ['续写暂不可用 · 请求过于频繁', 'Completion busy · try again shortly'],
+  noteCompletionBusy: ['已有续写在生成', 'A completion is already running'],
+  noteCompletionProviderRateLimited: ['模型暂时限流 · 稍后再试', 'Model rate limit · try again later'],
+  noteCompletionProviderQuota: ['模型额度不足', 'Model quota exhausted'],
   noteCompletionTimeout: ['续写超时', 'Completion timed out'],
   noteCompletionNoTextBudget: ['模型用完额度，未返回正文', 'Model reached its output limit without text'],
   noteCompletionAccept: ['Tab 接受', 'Tab to accept'],
+  noteCompletionShownLimited: ['已达输出上限 · Tab 接受', 'Output limit · Tab to accept'],
+  noteCompletionAdapterStalled: ['模型未结束旧请求 · 等待或重启 DSH', 'Model requests are still stuck · wait or restart DSH'],
+  noteCompletionContextLimit: ['模型上下文太短', 'Model context is too small'],
 }
 const COMPLETION_STATUS = { pending: 'noteCompletionPending', shown: 'noteCompletionShown', empty: 'noteCompletionEmpty',
   error: 'noteCompletionError', notConfigured: 'noteCompletionNotConfigured', blocked: 'noteCompletionBlocked',
+  shownLimited: 'noteCompletionShownLimited', adapterStalled: 'noteCompletionAdapterStalled', contextLimit: 'noteCompletionContextLimit',
+  providerRateLimited: 'noteCompletionProviderRateLimited', providerQuota: 'noteCompletionProviderQuota',
   noContext: 'noteCompletionNoContext', busy: 'noteCompletionBusy', timeout: 'noteCompletionTimeout', noTextBudget: 'noteCompletionNoTextBudget' }
 
 // A literal auto-pair with no explicit stops places the cursor inside the
@@ -10963,13 +11293,7 @@ function denNoteEditing(a, preview, current, source) {
     if (handled) math.enlarge(editor)
     return handled
   })
-  const completionBlocked = (state, at, scan, text) => {
-    if (state.field(customStops.fields, false)?.length) return true
-    const { snippetRules: rules, snippetPath, record } = current.current
-    const opts = { rules, path: snippetPath ?? record?.path }
-    return Boolean(denNoteSnippetAt(text, at, scan, opts) || denNoteSnippetAt(text, at, scan, { ...opts, mode: 'key', key: 'Tab' }))
-  }
-  return { math, completionBlocked, extensions: [key, extraKeys, autoSnippets, ...math.extensions, customStops.fields] }
+  return { math, extensions: [key, extraKeys, autoSnippets, ...math.extensions, customStops.fields] }
 }
 
 function denNoteEditorTheme(EditorView) {
@@ -10998,7 +11322,7 @@ function denNoteFallbackSelection(root, source) {
   if (!node || node !== root.lastChild || node.nodeType !== 3 || node.data !== raw) return null
   const offset = (container, index) => container === node ? index : container === root ? index ? raw.length : 0 : -1
   const from = offset(r.startContainer, r.startOffset), to = offset(r.endContainer, r.endOffset)
-  return from >= 0 && to <= raw.length && to > from && to - from <= 16000 ? { text: raw.slice(from, to), from, to } : null
+  return from >= 0 && to <= raw.length && to > from ? { text: raw.slice(from, to), from, to } : null
 }
 
 // The file provider owns permissions, conflicts, save policy and all durable
@@ -11024,12 +11348,14 @@ function createDenNoteView(React, { loadEditor, requestCompletion: defaultReques
   return function DenNoteView({ record, readCurrent, onState, onBlocked, snippetPath, visible = true, t, onChange, onSave, onSelection, onLimit, onOpenLink, loadEmbed, registerCommands, snippetRules, mathSettings, notePositions, maxBytes = Infinity, showStatus = true,
     requestCompletion = defaultRequest, completionReady = defaultReady, completionKey = defaultKey, onCompletionStatus }) {
     const mount = useRef(null), rawNode = useRef(null), completionStatusNode = useRef(null), completionHintNode = useRef(null), retryMount = useRef(false), adapter = useRef(null), current = useRef(null)
+    const [normalization, setNormalization] = useState(null)
     const [ready, setReady] = useState(null), [failed, setFailed] = useState(false)
     const css = useMemo(() => DEN_NOTE_CSS + (ready ?? '') + DEN_NOTE_MATH_CSS, [ready])
     const [attempt, retry] = useState(0)
     const soft = (key, fallback) => {
-      const value = t?.(key)
-      return typeof value === 'string' && value !== key ? value : DEN_NOTE_VIEW_TEXT[key]?.[fallback] ?? key
+      const value = /^noteCompletion(?:Blocked|Busy)$/u.test(key) ? undefined : t?.(key)
+      const locale = t?.('cancel') === '取消' ? 0 : fallback
+      return typeof value === 'string' && value !== key ? value : DEN_NOTE_VIEW_TEXT[key]?.[locale] ?? key
     }
     const label = soft('noteEditor', 1)
     useLayoutEffect(() => { current.current = { record, readCurrent, onState, onBlocked, snippetPath, visible, label, onSelection, onSave, onChange, onLimit, onOpenLink, loadEmbed, mathSettings, maxBytes, snippetRules,
@@ -11112,8 +11438,14 @@ function createDenNoteView(React, { loadEditor, requestCompletion: defaultReques
         const emitSelection = model.emitSelection = () => {
           current.current.onSelection?.(source.selection(view.state.selection.main), source.snapshot)
         }
-        model.report = () => current.current.onState?.({ mode: source.mixed ? 'raw' : 'editor', live: source.live,
-          reason: source.mixed ? 'noteUnsupported' : undefined })
+        model.report = () => current.current.onState?.({ mode: source.mixed ? 'raw' : 'editor', live: source.live })
+        model.normalize = expected => {
+          if (source.snapshot !== expected || !source.normalize()) return false
+          model.readOnly = !source.editable()
+          view.dispatch({ effects: [external.of(true), sync.reconfigure(readOnly.of(model.readOnly))] })
+          model.report(); model.emitSelection(); view.focus()
+          return true
+        }
         const editing = denNoteEditing(a, preview, current, source)
         const math = model.math = editing.math
         const completion = model.completion = createDenNoteCompletion(a, {
@@ -11124,19 +11456,19 @@ function createDenNoteView(React, { loadEditor, requestCompletion: defaultReques
             return { request: props.requestCompletion, key: props.completionKey?.(), owner: source }
           },
           getScan: state => state.field(preview.preview, false)?.scan,
-          blocked: editing.completionBlocked,
           invalidated: tr => tr.effects.some(effect => effect.is(external) && effect.value === true),
           onStatus: (phase, suggestion) => {
+            const shown = phase === 'shown' || phase === 'shownLimited'
             const node = completionStatusNode.current
             if (node) {
               const status = phase ? current.current.completionText(COMPLETION_STATUS[phase]) : ''
-              node.textContent = phase === 'shown' ? `${status}: ${suggestion}` : status
-              node.toggleAttribute('data-visible', Boolean(phase && phase !== 'shown'))
+              node.textContent = shown ? `${status}: ${suggestion}` : status
+              node.toggleAttribute('data-visible', Boolean(phase && !shown))
             }
             const hint = completionHintNode.current
             if (hint) {
-              hint.textContent = phase === 'shown' ? current.current.completionText('noteCompletionAccept') : ''
-              hint.toggleAttribute('data-visible', phase === 'shown')
+              hint.textContent = shown ? current.current.completionText(phase === 'shownLimited' ? 'noteCompletionShownLimited' : 'noteCompletionAccept') : ''
+              hint.toggleAttribute('data-visible', shown)
             }
             current.current.onCompletionStatus?.(phase)
           },
@@ -11222,7 +11554,7 @@ function createDenNoteView(React, { loadEditor, requestCompletion: defaultReques
         } else view?.destroy()
         source.dispose()
       }
-    }, [record?.id, record?.opened, record?.bindingGeneration, record?.boundDocumentId, readCurrent, attempt])
+    }, [record?.id, record?.opened, record?.bindingGeneration, readCurrent, attempt])
     useLayoutEffect(() => {
       const model = adapter.current
       if (!model && retryMount.current && readCurrent() === record) { retryMount.current = false; retry(n => n + 1); return }
@@ -11279,8 +11611,19 @@ function createDenNoteView(React, { loadEditor, requestCompletion: defaultReques
     const statusKey = record?.conflict ? 'noteConflict' : record?.error ? 'noteError' : record?.saving ? 'noteSaving'
       : record?.readOnly ? 'noteReadOnly' : record?.dirty ? 'noteDirty' : null
     const failedStatus = statusKey === 'noteConflict' || statusKey === 'noteError'
+    const mixed = useMemo(() => typeof record?.text === 'string' && denCmSourceFormat(record.text).mixed, [record?.text])
+    const normalizationAvailable = visible && mixed && ready !== null && !failed && record.opened && record.readOnly === false && !record.loading && !record.conflict && !record.saving
+    const confirmingNormalization = normalizationAvailable && normalization === record
     return h('section', { className: 'kden-note', 'aria-label': label }, h('style', null, css),
       h('div', { className: 'kden-note-editor', ref: mount, hidden: failed }), failed && record === readCurrent() ? h('pre', { ref: rawNode, className: 'kden-note-raw', tabIndex: 0, 'aria-label': soft('noteRaw', 1) }, record.text) : null,
+      normalizationAvailable ? h('div', { className: 'kden-note-normalize', onKeyDown: event => {
+        if (event.key === 'Escape' && confirmingNormalization) { event.stopPropagation(); setNormalization(null) }
+      } }, h('span', { className: 'kden-note-status' }, soft('noteMixedEndings', 1)),
+        confirmingNormalization ? h('button', { type: 'button', className: 'kden-btn', onClick: () => setNormalization(null) }, soft('cancel', 1)) : null,
+        h('button', { type: 'button', className: 'kden-btn', onClick: () => {
+          if (!confirmingNormalization) { setNormalization(record); return }
+          setNormalization(null); adapter.current?.normalize?.(record)
+        } }, soft(confirmingNormalization ? 'noteConfirmNormalize' : 'noteNormalize', 1))) : null,
       h('span', { ref: completionStatusNode, className: 'kden-note-completion-status', role: 'status', 'aria-atomic': 'true' }),
       h('span', { ref: completionHintNode, className: 'kden-note-completion-status', 'aria-hidden': 'true' }),
       showStatus && (record?.path || statusKey) ? h('div', { className: 'kden-note-footer' },
@@ -11308,7 +11651,7 @@ const DEN_NOTE_SETTINGS_I18N = {
     noteRuleBuiltin: '内置动态规则', noteRuleNoMatches: '无匹配片段', noteRuleEmpty: '未选中片段',
     noteDefaultsEnabled: '启用 LaTeX Suite 默认片段', noteResetBehavior: '恢复默认行为',
     noteImport: '导入…', noteImportMerge: '合并', noteImportReplace: '替换', noteImportReview: '待导入', noteImportFailed: '无法导入此配置',
-    noteImported: '已加入草稿', noteSkipped: '未导入', noteChanged: '有未保存的修改', noteSaved: '已保存', noteSettingsChangedElsewhere: '配置已在别处修改。请先刷新此页面。',
+    noteImported: '已加入草稿', noteSkipped: '未导入', noteChanged: '有未保存的修改', noteSaved: '已保存', noteSettingsChangedElsewhere: '配置已在别处修改', noteMergeDraft: '合并草稿', noteReloadSaved: '载入已保存配置', noteRestoreDraft: '取回草稿', noteMerged: '已合并 · 请检查后保存', noteMergedConflicts: '冲突项保留草稿 · 请检查后保存',
     fileMath_autofractionSymbol: '自动分式命令', fileMath_autofractionBreakingChars: '分式断点',
     fileMath_matrixShortcutsEnvNames: '矩阵环境', fileMath_matrixShortcutsMacroNames: '矩阵宏',
     fileMath_taboutExitEquationOnlyOnEOL: '仅在行尾跳出公式', fileMath_taboutClosingSymbols: '跳转分隔符',
@@ -11327,7 +11670,7 @@ const DEN_NOTE_SETTINGS_I18N = {
     noteRuleBuiltin: 'Built-in dynamic rule', noteRuleNoMatches: 'No matching snippets', noteRuleEmpty: 'No snippet selected',
     noteDefaultsEnabled: 'Use LaTeX Suite defaults', noteResetBehavior: 'Reset behavior',
     noteImport: 'Import…', noteImportMerge: 'Merge', noteImportReplace: 'Replace', noteImportReview: 'Ready to import', noteImportFailed: 'Could not import this configuration',
-    noteImported: 'Added to draft', noteSkipped: 'Not imported', noteChanged: 'Unsaved changes', noteSaved: 'Saved', noteSettingsChangedElsewhere: 'The configuration changed elsewhere. Refresh this page first.',
+    noteImported: 'Added to draft', noteSkipped: 'Not imported', noteChanged: 'Unsaved changes', noteSaved: 'Saved', noteSettingsChangedElsewhere: 'Settings changed elsewhere', noteMergeDraft: 'Merge draft', noteReloadSaved: 'Load saved settings', noteRestoreDraft: 'Restore draft', noteMerged: 'Merged · review and save', noteMergedConflicts: 'Draft kept where changes conflict · review and save',
     fileMath_autofractionSymbol: 'Auto-fraction command', fileMath_autofractionBreakingChars: 'Fraction break characters',
     fileMath_matrixShortcutsEnvNames: 'Matrix environments', fileMath_matrixShortcutsMacroNames: 'Matrix macros',
     fileMath_taboutExitEquationOnlyOnEOL: 'Leave math only at end of line', fileMath_taboutClosingSymbols: 'Tab-out delimiters',
@@ -11355,42 +11698,60 @@ function denNoteMathSettings(patch, fallback = DEN_NOTE_MATH_INPUT_DEFAULTS) {
   return Object.freeze(math)
 }
 
-function createDenNotePrefs(storage) {
-  let source = '', math = denNoteMathSettings(), importId = null
-  let originalProfile, originalLegacy, usesLegacy = true, storageKnown = false
-  try {
-    const saved = originalLegacy = storage?.getItem(DEN_NOTE_SETTINGS_KEY)
-    if (typeof saved === 'string') source = saved
-    originalProfile = storage?.getItem(DEN_NOTE_PROFILE_KEY)
-    storageKnown = true
-    const profile = JSON.parse(originalProfile || 'null')
-    if (typeof profile?.source === 'string') { source = profile.source; usesLegacy = false }
-    math = denNoteMathSettings(profile?.math)
-    if (typeof profile?.importId === 'string' && profile.importId && profile.importId.length <= 128) importId = profile.importId
-  } catch { /* Startup must never rewrite persisted settings. */ }
-  let snapshot = Object.freeze({ source, math, importId, ...denCompileNoteSnippets(source || '[]') })
+function createDenNotePrefs(storage, events = globalThis.window) {
+  let originalProfile, originalLegacy, usesLegacy = true, snapshot
   const listeners = new Set()
+  const notify = () => { for (const listener of [...listeners]) listener() }
+  const failure = message => ({ error: { message } })
+  function reload() {
+    let rawProfile, legacy
+    try {
+      if (!storage) return failure('storageFailed')
+      rawProfile = storage.getItem(DEN_NOTE_PROFILE_KEY) ?? null
+      legacy = storage.getItem(DEN_NOTE_SETTINGS_KEY) ?? null
+    } catch { return failure('storageFailed') }
+    if (snapshot && rawProfile === originalProfile && (!usesLegacy || legacy === originalLegacy)) return { snapshot }
+    let profile
+    try { profile = JSON.parse(rawProfile ?? 'null') } catch { /* Keep legacy available; never write on load. */ }
+    usesLegacy = typeof profile?.source !== 'string'
+    const source = (usesLegacy ? legacy : profile.source) ?? ''
+    const math = denNoteMathSettings(profile?.math)
+    const importId = typeof profile?.importId === 'string' && profile.importId && profile.importId.length <= 128 ? profile.importId : null
+    originalProfile = rawProfile; originalLegacy = legacy
+    const pristine = rawProfile === null && legacy === null
+    snapshot = Object.freeze({ source, math, importId, pristine, ...denCompileNoteSnippets(source || '[]') })
+    notify()
+    return { snapshot }
+  }
+  const storageChanged = event => {
+    if (event.storageArea === storage && (event.key === null || event.key === DEN_NOTE_PROFILE_KEY || event.key === DEN_NOTE_SETTINGS_KEY)) reload()
+  }
+  reload()
+  snapshot ??= Object.freeze({ source: '', math: denNoteMathSettings(), importId: null, pristine: false, ...denCompileNoteSnippets('[]') })
   return {
-    getSnapshot: () => snapshot,
-    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+    getSnapshot: () => snapshot, reload,
+    subscribe(fn) {
+      if (!listeners.size) events?.addEventListener?.('storage', storageChanged)
+      listeners.add(fn)
+      reload() // Cover edits while this store had no subscribers.
+      return () => { if (listeners.delete(fn) && !listeners.size) events?.removeEventListener?.('storage', storageChanged) }
+    },
     set(next, settings = snapshot.math, { expected = snapshot, importId = snapshot.importId } = {}) {
-      if (expected !== snapshot) return { error: { message: 'noteSettingsChangedElsewhere' } }
-      if (importId !== null && (typeof importId !== 'string' || !importId || importId.length > 128)) return { error: { message: 'noteImportFailed' } }
-      if (typeof next !== 'string') return { error: { message: 'Invalid snippet source' } }
+      const loaded = reload()
+      if (loaded.error) return loaded
+      if (expected !== snapshot) return failure('noteSettingsChangedElsewhere')
+      if (importId !== null && (typeof importId !== 'string' || !importId || importId.length > 128)) return failure('noteImportFailed')
+      if (typeof next !== 'string') return failure('Invalid snippet source')
       const result = denCompileNoteSnippets(next.trim() ? next : '[]')
       if (result.error) return result
       const math = denNoteMathSettings(settings)
       try {
-        if (!storage || !storageKnown) throw Error()
-        if (storage.getItem(DEN_NOTE_PROFILE_KEY) !== originalProfile || (usesLegacy && storage.getItem(DEN_NOTE_SETTINGS_KEY) !== originalLegacy)) {
-          return { error: { message: 'noteSettingsChangedElsewhere' } }
-        }
         const serialized = JSON.stringify({ source: next, math, importId })
         storage.setItem(DEN_NOTE_PROFILE_KEY, serialized)
         originalProfile = serialized; usesLegacy = false
-      } catch { return { error: { message: 'storageFailed' } } }
-      snapshot = Object.freeze({ source: next, math, importId, ...result })
-      for (const notify of [...listeners]) notify()
+      } catch { return failure('storageFailed') }
+      snapshot = Object.freeze({ source: next, math, importId, pristine: false, ...result })
+      notify()
       return result
     },
   }
@@ -11398,6 +11759,7 @@ function createDenNotePrefs(storage) {
 
 const denRuleTrigger = rule => typeof rule.trigger === 'string' ? rule.trigger : rule.trigger?.pattern ?? ''
 const denRuleSignature = rule => {
+  if (denNoteReplacementDefault(rule)) return 'default:' + rule.id
   const options = new Set((rule.options ?? '').replace(/m/gu, 'Mn'))
   const regex = options.delete('r') || typeof rule.trigger === 'object'
   const qualifier = value => Array.isArray(value) ? value.map(item => JSON.stringify(item)).sort() : value ?? null
@@ -11407,7 +11769,52 @@ const denRuleSignature = rule => {
     Object.entries(rule.context ?? {}).sort(([left], [right]) => left.localeCompare(right))])
 }
 const denProfileSource = profile => JSON.stringify(profile, null, 2)
-const denRuleShownTrigger = rule => typeof rule.trigger === 'string' ? rule.trigger : rule.trigger?.pattern ? `/${rule.trigger.pattern}/${rule.trigger.flags ?? ''}` : rule.triggerKey ?? ''
+const denSettingsSame = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b)
+
+// Do not silently reformat a handwritten source draft. Merge semantics apply to
+// the individual behavior fields and whole declarations; an overlapping edit
+// keeps the draft's value for review, not an implicit write to storage.
+function denRebaseNoteSettings(base, draft, saved) {
+  let conflicts = 0
+  const choose = (prior, mine, latest) => {
+    if (denSettingsSame(prior, mine)) return latest
+    if (!denSettingsSame(prior, latest) && !denSettingsSame(mine, latest)) conflicts++
+    return mine
+  }
+  const math = Object.fromEntries(denNoteMathNames.map(key => [key, choose(base.math[key], draft.math[key], saved.math[key])]))
+  let source
+  if (draft.source === base.source || saved.source === base.source || draft.source === saved.source) source = choose(base.source, draft.source, saved.source)
+  else {
+    try {
+      const [prior, mine, latest] = [base.source, draft.source, saved.source].map(text => denReadNoteDeclarations(text))
+      const joinRecord = (a = {}, b = {}, c = {}) => Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b), ...Object.keys(c)])]
+        .map(key => [key, choose(a[key], b[key], c[key])]).filter(([, value]) => value !== undefined))
+      const key = row => row.id ? `id:${row.id}` : denRuleSignature(row)
+      const toIndex = rows => {
+        const index = new Map(rows.map(row => [key(row), row]))
+        if (index.size !== rows.length) throw Error('Ambiguous rule order')
+        return index
+      }
+      const [a, b, c] = [prior, mine, latest].map(data => toIndex(data.rules ?? []))
+      const order = index => [...index.keys()].filter(id => a.has(id) && b.has(id) && c.has(id))
+      const ordered = choose(order(a), order(b), order(c))
+      const rules = [...new Set([...ordered, ...c.keys(), ...b.keys(), ...a.keys()])]
+        .map(id => choose(a.get(id), b.get(id), c.get(id))).filter(Boolean)
+      const { rules: _a, variables: aVars, ...aRest } = prior
+      const { rules: _b, variables: bVars, ...bRest } = mine
+      const { rules: _c, variables: cVars, ...cRest } = latest
+      const merged = denProfileSource({ ...joinRecord(aRest, bRest, cRest), variables: joinRecord(aVars, bVars, cVars), rules })
+      if (denCompileNoteSnippets(merged).error) throw Error('Conflicting declarations')
+      source = merged
+    } catch { conflicts++; source = draft.source }
+  }
+  return { source, math, conflicts }
+}
+
+const denRuleShownTrigger = rule => {
+  rule = denNoteReplacementDefault(rule) ?? rule
+  return typeof rule.trigger === 'string' ? rule.trigger : rule.trigger?.pattern ? `/${rule.trigger.pattern}/${rule.trigger.flags ?? ''}` : rule.triggerKey ?? ''
+}
 const denRuleText = row => typeof row.replacement === 'string' ? row.replacement : row.replacement && JSON.stringify(row.replacement)
 
 function denNoteSettingsRows(profile, query = '', filter = 'all') {
@@ -11545,11 +11952,13 @@ function createDenNoteSettingsView(React, { prefs, actions, noteCommands, import
     const [staged, setStaged] = useState(null)
     const [error, setError] = useState(saved.error)
     const [notice, setNotice] = useState('')
+    const [retained, setRetained] = useState(null)
     const [importing, setImporting] = useState(false)
     const locale = t('cancel') === '取消' ? 'zh' : 'en'
     const tr = key => { const text = t(key); return text && text !== key ? text : DEN_NOTE_SETTINGS_I18N[locale][key] ?? key }
     const close = () => onClose ? onClose() : !embedded && actions?.dismiss()
-    const dirty = source !== base.source || math !== base.math || !!ruleEdit
+    const dirty = source !== base.source || !denSettingsSame(math, base.math) || !!ruleEdit
+    const changedElsewhere = (dirty || staged) && base !== saved
     const { profile, error: parseError } = useMemo(() => parse(source), [source])
     const commands = boardId ? noteCommands?.get(boardId) : null
 
@@ -11566,10 +11975,12 @@ function createDenNoteSettingsView(React, { prefs, actions, noteCommands, import
 
     const update = next => { setSource(denProfileSource(next)); setNotice(''); setError(null) }
     const begin = (row, next = false) => {
-      const { handler, ...draft } = row?.rule ?? { trigger: '', replacement: '', options: 'mA' }
-      setRuleEdit({ index: row?.index, rowKey: row?.key, draft: handler ? { ...draft, replacement: '' } : draft })
+      const original = row && (denNoteReplacementDefault(row.rule) ?? (row.index === undefined ? row.rule : null))
+      const draft = original && row.index === undefined ? { id: original.id, replacement: original.replacement ?? '' }
+        : row?.rule ?? { trigger: '', replacement: '', options: 'mA' }
+      setRuleEdit({ index: row?.index, draft, original })
       setSelected(row?.key ?? '')
-      setRawRule(next || Object.keys(draft).some(field => !denNoteSimpleRuleFields.has(field)) || typeof draft.trigger !== 'string' || (draft.replacement != null && typeof draft.replacement !== 'string'))
+      setRawRule(next || !original && (Object.keys(draft).some(field => !denNoteSimpleRuleFields.has(field)) || typeof draft.trigger !== 'string') || typeof draft.replacement !== 'string')
     }
     const addRule = () => { begin(); setFilter('personal'); setTab('rules') }
     const toggleEditField = (field, value) => {
@@ -11598,6 +12009,36 @@ function createDenNoteSettingsView(React, { prefs, actions, noteCommands, import
       if (next.error) { setError(next.error); return false }
       update(next.profile); setSelected('p' + next.index); setRuleEdit(null); setFilter('all'); setQuery('')
       return true
+    }
+    const captureDraft = () => ({ base, source, math, ruleEdit, staged, rawRule, tab, selected })
+    const loadSaved = () => {
+      const { snapshot, error } = prefs.reload()
+      if (error) { setError(error); return }
+      if (dirty || staged) setRetained(captureDraft())
+      setBase(snapshot); setSource(snapshot.source); setMath(snapshot.math); setError(snapshot.error)
+      setRuleEdit(null); setStaged(null); setRawRule(false); setNotice(''); setSelected('')
+      if (!parse(snapshot.source).profile) setTab('source')
+    }
+    const restoreDraft = () => {
+      const previous = retained
+      if (!previous) return
+      setRetained(dirty || staged ? captureDraft() : null)
+      setBase(previous.base); setSource(previous.source); setMath(previous.math); setRuleEdit(previous.ruleEdit)
+      setStaged(previous.staged); setRawRule(previous.rawRule); setTab(previous.tab); setSelected(previous.selected)
+      setError(null); setNotice('')
+    }
+    const mergeDraft = () => {
+      const { snapshot, error } = prefs.reload()
+      if (error) { setError(error); return }
+      let nextSource = source
+      if (ruleEdit) {
+        const next = profileWithEdit()
+        if (next.error) { setError(next.error); return }
+        nextSource = denProfileSource(next.profile)
+      }
+      const merged = denRebaseNoteSettings(base, { source: nextSource, math }, snapshot)
+      setBase(snapshot); setSource(merged.source); setMath(merged.math); setRuleEdit(null); setRawRule(false); setSelected('')
+      setError(denCompileNoteSnippets(merged.source).error); setNotice(tr(merged.conflicts ? 'noteMergedConflicts' : 'noteMerged'))
     }
     const save = () => {
       let nextSource = source
@@ -11668,13 +12109,13 @@ function createDenNoteSettingsView(React, { prefs, actions, noteCommands, import
         h('div', { className: 'kden-math-actions' }, h('h3', { className: 'kden-math-title' }, ruleEdit.draft.id || denRuleShownTrigger(ruleEdit.draft) || tr('noteRuleNew')),
           h('span', { className: 'kden-math-grow' }), !rawRule
             ? button(tr('noteRuleComplex'), () => setRawRule(true))
-            : ruleEdit.raw === undefined && typeof ruleEdit.draft.trigger === 'string' && typeof ruleEdit.draft.replacement === 'string'
+            : ruleEdit.raw === undefined && (ruleEdit.original || typeof ruleEdit.draft.trigger === 'string') && typeof ruleEdit.draft.replacement === 'string'
               && Object.keys(ruleEdit.draft).every(key => denNoteSimpleRuleFields.has(key)) ? button(tr('noteRuleFields'), () => setRawRule(false)) : null),
         rawRule ? field('noteRuleComplex', ruleEdit.raw ?? JSON.stringify(ruleEdit.draft, null, 2), raw => setRuleEdit(previous => ({ ...previous, raw })), true, { rows: 8 })
           : h(React.Fragment, null, field('noteRuleDescription', ruleEdit.draft.description, value => toggleEditField('description', value)),
-            field('noteRuleTrigger', ruleEdit.draft.trigger, value => toggleEditField('trigger', value), false, { autoFocus: true }),
-            field('noteRuleReplacement', ruleEdit.draft.replacement, value => toggleEditField('replacement', value), true, { rows: 4 }),
-            field('noteRuleOptions', ruleEdit.draft.options, value => toggleEditField('options', value))),
+            field('noteRuleTrigger', ruleEdit.original ? denRuleShownTrigger(ruleEdit.original) : ruleEdit.draft.trigger, value => toggleEditField('trigger', value), false, ruleEdit.original ? { readOnly: true } : { autoFocus: true }),
+            field('noteRuleReplacement', ruleEdit.draft.replacement, value => toggleEditField('replacement', value), true, { rows: 4, autoFocus: !!ruleEdit.original }),
+            field('noteRuleOptions', ruleEdit.original?.options ?? ruleEdit.draft.options, value => toggleEditField('options', value), false, { readOnly: !!ruleEdit.original })),
         h('div', { className: 'kden-math-actions' }, button(tr('cancel'), () => { setRuleEdit(null); setError(null) }), button(tr('noteRuleApply'), applyRule)))
       if (!row) return h('div', { className: 'kden-math-detail kden-math-muted' }, tr('noteRuleEmpty'))
       const { rule, index, status } = row
@@ -11687,7 +12128,7 @@ function createDenNoteSettingsView(React, { prefs, actions, noteCommands, import
           h('span', { className: 'kden-math-grow' }), h('span', { className: 'kden-math-muted' }, origin(row, tr))),
         field('noteRuleTrigger', denRuleShownTrigger(rule), () => {}, false, { readOnly: true }),
         field('noteRuleReplacement', replacement, () => {}, true, { readOnly: true, rows: 3 }),
-        field('noteRuleOptions', `${rule.options ?? ''}${rule.triggerKey ? ` · ${rule.triggerKey}` : ''}`, () => {}, false, { readOnly: true }),
+        field('noteRuleOptions', `${(denNoteReplacementDefault(rule) ?? rule).options ?? ''}${(denNoteReplacementDefault(rule) ?? rule).triggerKey ? ` · ${(denNoteReplacementDefault(rule) ?? rule).triggerKey}` : ''}`, () => {}, false, { readOnly: true }),
         h('div', { className: 'kden-math-actions' },
           !overridden ? button(tr(personal ? 'edit' : 'noteRuleEdit'), () => begin(row)) : null,
           personal ? button(tr('noteRuleDelete'), () => { update({ ...profile, rules: profile.rules.filter((_, i) => i !== index) }); setSelected('') })
@@ -11735,13 +12176,15 @@ function createDenNoteSettingsView(React, { prefs, actions, noteCommands, import
         })),
         h('div', { className: 'kden-math-actions' }, button(tr('noteResetBehavior'), () => { setMath(previous => ({ ...previous, ...Object.fromEntries(denNoteMathNames.map(key => [key, DEN_NOTE_MATH_INPUT_DEFAULTS[key]])) })); setNotice('') }))) : null,
       tab === 'source' ? field('noteRulesSource', source, next => { setSource(next); setNotice(''); setError(null); setRuleEdit(null) }, true, { rows: 14 }) : null,
+      changedElsewhere ? h('div', { className: 'kden-math-actions kden-math-import' }, h('span', { className: 'kden-math-status', role: 'alert' }, tr('noteSettingsChangedElsewhere')),
+        h('span', { className: 'kden-math-grow' }), button(tr('noteReloadSaved'), loadSaved, { disabled: importing }), button(tr('noteMergeDraft'), mergeDraft, { disabled: importing })) : null,
       h('div', { className: 'kden-math-footer' },
-        error ? h('span', { role: 'alert', className: 'kden-math-status' }, ['storageFailed', 'fileMathNoSelection', 'noteImportFailed', 'noteSettingsChangedElsewhere'].includes(error.message)
+        error && !(changedElsewhere && error.message === 'noteSettingsChangedElsewhere') ? h('span', { role: 'alert', className: 'kden-math-status' }, ['storageFailed', 'fileMathNoSelection', 'noteImportFailed', 'noteSettingsChangedElsewhere'].includes(error.message)
           ? `${tr(error.message)}${error.code ? ` · ${error.code}` : ''}${error.skipped ? ` · ${tr('noteSkipped')} ${error.skipped}` : ''}`
           : `${tr('fileSnippetError')}${Number.isInteger(error.index) ? ' · ' + error.index : ''}: ${error.message}`) : null,
         !error && (dirty || notice) ? h('span', { role: 'status', className: 'kden-math-status' }, notice || tr('noteChanged')) : null,
-        h('span', { className: 'kden-math-grow' }), !embedded || dirty ? button(tr('cancel'), () => embedded ? (setSource(base.source), setMath(base.math), setError(base.error), setNotice(''), setRuleEdit(null), setStaged(null)) : close()) : null,
-        button(tr('save'), save, { className: 'kden-btn kden-primary', disabled: !dirty || importing })))
+        h('span', { className: 'kden-math-grow' }), retained ? button(tr('noteRestoreDraft'), restoreDraft, { disabled: importing }) : null, !embedded || dirty ? button(tr('cancel'), () => embedded ? (setSource(base.source), setMath(base.math), setError(base.error), setNotice(''), setRuleEdit(null), setStaged(null)) : close()) : null,
+        button(tr('save'), save, { className: 'kden-btn kden-primary', disabled: !dirty || importing || !!changedElsewhere })))
     if (embedded) return settingsBody
     return h('dialog', { ref: dialog, className: 'kden-dialog kden-note-settings-dialog', role: 'dialog', 'aria-modal': true,
       'aria-label': tr('fileSnippetSettings'), onCancel: event => { event.preventDefault(); close() } }, settingsBody)
@@ -11749,9 +12192,579 @@ function createDenNoteSettingsView(React, { prefs, actions, noteCommands, import
 }
 
 
-const DEN_PDF_MAX_BYTES = 64 * 1024 * 1024
-const DEN_PDF_SEARCH_PAGE_LIMIT = 1000
-const DEN_PDF_SELECTION_LIMIT = 8192
+// A baseline is the exact text and native CAS version accepted together. A
+// draft also has its own revision, independent of read and write generations.
+function denDraftKey(id, file) {
+  return JSON.stringify([id, file.type, file.name, ...(file.path ? ['local', file.path]
+    : file.source ? ['workspace', file.source.sessionId, file.source.path] : file.documentId ? ['native', file.documentId] : ['unregistered'])])
+}
+
+// Compute the window-local draft conversion without mutating the Map. Its
+// caller commits the layout first, then applies these updates before publish.
+function denConvertRecoveredPaths(recovery, paths, meta) {
+  const next = new Map(recovery)
+  let unresolved = false
+  for (const [slot, draft] of recovery ?? []) {
+    let fields
+    try { fields = JSON.parse(draft.key) } catch { /* unrelated slot */ }
+    const id = fields?.[3] === 'native' && fields[4]
+    const target = typeof draft?.target === 'string' && draft.target.startsWith('native:') ? draft.target.slice(7) : null
+    if (!id && !target) continue
+    const file = paths.has(id || target) && meta({ type: fields?.[1], name: fields?.[2], path: paths.get(id || target) })
+    if (!file?.path || (!id && fields?.[3] !== 'workspace') || (id && target && target !== id)
+      || (slot !== fields[0] && slot !== draft.key)) { unresolved = true; continue }
+    const key = id ? denDraftKey(fields[0], file) : draft.key
+    const nextSlot = slot === draft.key ? key : slot
+    if (nextSlot !== slot && next.has(nextSlot)) { unresolved = true; continue }
+    next.delete(slot)
+    // v1's metadata stamp is not comparable to the v2 content version.
+    // Discard just the old token; recovery must still match the exact bytes.
+    const { version: _legacyVersion, ...content } = draft
+    next.set(nextSlot, Object.freeze({ ...content, key, target: `local:${file.path}` }))
+  }
+  return { next, unresolved }
+}
+
+function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850, recovery,
+  setIntervalFn = globalThis.setInterval, clearIntervalFn = globalThis.clearInterval,
+  setTimeoutFn = globalThis.setTimeout, clearTimeoutFn = globalThis.clearTimeout } = {}) {
+  const records = new Map(), watched = new Set()
+  let lifecycle = 'live', disposal, activeIds = null, ticker = null
+  const current = r => records.get(r.id) === r
+  const live = r => lifecycle === 'live' && current(r)
+  const owns = (r, op) => current(r) && r.operation?.generation === op.generation
+  const selected = r => !activeIds || activeIds.has(r.id)
+  const visible = r => r.meta.type !== 'pdf' || selected(r)
+  const issue = code => Object.assign(Error(code), { code })
+  const keyFor = denDraftKey
+  const targetFor = h => h?.isNativeDocument && codec.validPath(h.path) ? `local:${h.path}` : null
+  const baseline = (file, payload, handle) => ({ text: payload.text, stamp: `${file.lastModified}:${file.size}`,
+    version: handle?.isNativeDocument ? file.lastModified : undefined })
+  const sameBase = (a, b) => !!a && !!b && a.text === b.text && (a.version === undefined || a.version === b.version)
+  function publish(r, patch) {
+    if (!current(r)) return false
+    const previous = r.state
+    r.state = Object.freeze({ ...previous, ...patch,
+      contentRevision: (previous.contentRevision ?? 0) + Number(typeof patch.text === 'string' && patch.text !== previous.text) })
+    for (const fn of [...r.listeners]) fn()
+    return true
+  }
+  function restore(r) {
+    if (r.meta.documentId) return // Leave old drafts untouched until path conversion.
+    const key = keyFor(r.id, r.meta)
+    const primary = recovery?.get(r.id)
+    const slot = primary?.key === key && primary.format === 1 ? r.id : key
+    const d = recovery?.get(slot)
+    if (!d || d.key !== key || d.format !== 1 || r.meta.type !== 'note'
+      || typeof d.text !== 'string' || d.text.length > codec.noteLimit || typeof d.baseline !== 'string' || d.baseline.length > codec.noteLimit) return
+    r.base = { text: d.baseline, version: d.version }
+    r.recovering = { target: d.target }
+    r.state = Object.freeze({ ...r.state, text: d.text, opened: true, dirty: true, recoveryPending: true,
+      conflict: !!d.conflict, error: d.conflict ? 'fileConflict' : undefined })
+    recovery.delete(slot)
+  }
+  function record(board) {
+    if (lifecycle !== 'live') return null
+    const meta = codec.meta(board?.file)
+    if (!meta) return null
+    if (records.has(board.id)) {
+      const existing = records.get(board.id), key = keyFor(board.id, meta)
+      return key === keyFor(board.id, existing.meta) || key === existing.operation?.commitKey ? existing : null
+    }
+    const r = { id: board.id, meta, base: null, binding: null, operation: null, generation: 0, revision: 0,
+      debounce: null, listeners: new Set(), state: Object.freeze({ ...meta, id: board.id,
+        path: meta.path ?? meta.source?.path ?? meta.name, text: '', readOnly: true, opened: false }) }
+    r.view = { getSnapshot: () => r.state, subscribe(fn) { r.listeners.add(fn); return () => r.listeners.delete(fn) } }
+    restore(r)
+    records.set(board.id, r)
+    return r
+  }
+  function stopPoll(r) {
+    watched.delete(r)
+    if (!watched.size && ticker !== null) { clearIntervalFn(ticker); ticker = null }
+  }
+  function stopSave(r) { if (r.debounce !== null) clearTimeoutFn(r.debounce); r.debounce = null }
+  function schedule(r) {
+    stopSave(r)
+    r.saveWanted = false
+    if (!live(r) || !Number.isFinite(autosaveMs) || !r.binding?.writable || r.state.conflict || !r.state.dirty) return
+    if (r.operation) { r.saveWanted = true; return }
+    const timer = setTimeoutFn(() => {
+      if (live(r) && r.debounce === timer) { r.debounce = null; void save(r.id, true) }
+    }, autosaveMs)
+    r.debounce = timer
+  }
+  function poll(r) {
+    if (!live(r) || !selected(r) || !r.binding?.pollable || r.binding.expired || !Number.isFinite(pollMs)) { stopPoll(r); return }
+    watched.add(r)
+    if (ticker !== null) return
+    const timer = setIntervalFn(() => {
+      if (ticker !== timer) return
+      for (const item of watched) if (!item.operation && !item.state.conflict) void refresh(item, 'poll')
+    }, pollMs)
+    ticker = timer
+  }
+  function begin(r, kind) {
+    const op = { kind, generation: ++r.generation, revision: r.revision }
+    r.operation = op
+    return op
+  }
+  function finish(r, op, patch = {}) {
+    if (!owns(r, op)) return false
+    r.operation = null // observers may immediately start another operation
+    const changed = publish(r, { loading: false, saving: false, ...patch })
+    if (r.saveWanted && !r.state.error) schedule(r)
+    return changed
+  }
+  const status = b => ({ readOnly: !b?.writable, writeReady: !!b?.writable,
+    refreshable: !!b?.pollable && !b.expired,
+    boundLocalPath: b?.handle?.isNativeDocument && !b.expired && !b.closed && codec.validPath(b.handle.path) ? b.handle.path : undefined })
+  function revoke(r, b) { b.writable = false; b.expired = true; stopSave(r); stopPoll(r) }
+  function closeBinding(b) {
+    if (!b || b.closed) return
+    b.closed = true
+    try { return Promise.resolve(b.release?.()).catch(() => {}) } catch { /* already gone */ }
+  }
+  function dropCache(b) {
+    // This cancels further range requests, not the grant. A one-off File has
+    // nothing to revoke and stays available for re-reading.
+    try { (b?.handle ?? b?.reader)?.dropCache?.() } catch { /* optional reader cache */ }
+  }
+  function makeBinding({ file, handle, reader, release }, type) {
+    return { handle, reader: handle ? () => handle.getFile() : typeof reader === 'function' ? reader : () => file,
+      writable: type === 'note' && handle?.isNativeDocument === true && typeof handle.saveVersion === 'function',
+      pollable: !!handle || typeof reader === 'function', release }
+  }
+  function abandon(r) {
+    const op = r.operation
+    r.operation = null
+    if (op?.candidate) { dropCache(op.candidate); void closeBinding(op.candidate) }
+  }
+  async function refresh(r, kind = 'reload') {
+    const b = r.binding
+    if (!live(r) || !visible(r) || !b || b.expired || (r.operation && !(r.operation.kind === 'poll' && kind !== 'poll'))) return false
+    const op = begin(r, kind)
+    const quiet = kind === 'poll'
+    if (!quiet) publish(r, { loading: true, error: undefined })
+    let readFinished
+    try {
+      // The previous generation may still have one range request in flight.
+      // Repeated hide/show never starts more than one byte pipeline per grant.
+      if (b.reading) await b.reading
+      if (!owns(r, op)) return false
+      b.reading = new Promise(done => { readFinished = done })
+      const file = await b.reader()
+      if (!owns(r, op)) return false
+      if (quiet && r.base?.stamp === `${file.lastModified}:${file.size}` && !r.state.conflict) { finishQuiet(); return true }
+      const payload = await codec.read(file, r.meta.type)
+      if (!owns(r, op)) return false
+      const next = baseline(file, payload, b.handle)
+      if (r.meta.type === 'note' && (r.revision !== op.revision || (r.state.dirty && kind !== 'discard'))) {
+        // A discard applies to the draft confirmed at invocation, not to new
+        // input accepted while the original was being read.
+        if (r.state.conflict || r.base?.text !== next.text) finish(r, op, { dirty: true, conflict: true, error: 'fileConflict' })
+        else {
+          // Full, version-checked read on the same live binding: metadata may
+          // have changed without changing a single byte of the UTF-8 original.
+          r.base = next
+          finishQuiet(); if (r.state.dirty) schedule(r)
+        }
+        return true
+      }
+      r.base = next
+      if (payload.bytes && r.state.bytes?.length === payload.bytes.length && payload.bytes.every((v, i) => v === r.state.bytes[i])) payload.bytes = r.state.bytes
+      finish(r, op, { ...payload, opened: true, suspended: false, missing: false, dirty: false, conflict: false, error: undefined })
+      return true
+    } catch (e) {
+      if (owns(r, op)) {
+        // A version changing between stat and read did not yield any text to
+        // compare. A background check can try again without alarming the user.
+        if (quiet && b.handle?.isNativeDocument && e?.code === 'fileConflict') { finishQuiet(); return false }
+        if (e?.expired) revoke(r, b)
+        finish(r, op, { ...status(b), missing: !!e?.missing, error: e?.code ?? 'fileReadFailed' })
+      }
+      return false
+    } finally {
+      if (readFinished) { b.reading = null; readFinished() }
+      if (owns(r, op)) finishQuiet()
+    }
+    function finishQuiet() {
+      if (quiet) { r.operation = null; if (r.saveWanted) schedule(r) }
+      else finish(r, op)
+    }
+  }
+  // Store an explicitly chosen identity before I/O. A successful checked
+  // read is still required before publishing bytes or a writable editor.
+  async function bind(board, grant = {}) {
+    const r = record(board), handle = grant?.handle
+    const candidate = makeBinding(grant ?? {}, r?.meta.type)
+    const reject = () => { void closeBinding(candidate); return false }
+    if (!r || !grant || (r.operation && r.operation.kind !== 'poll') || (!handle && typeof grant.reader !== 'function' && !grant.file)) return reject()
+    let meta = codec.meta(board.file)
+    if (keyFor(r.id, meta) !== keyFor(r.id, r.meta) || (handle && (!handle.isNativeDocument || handle.kind !== 'file' || typeof handle.getFile !== 'function' || handle.name !== meta.name))
+      || (grant.file?.name && grant.file.name !== meta.name) || (handle?.isNativeDocument && !codec.validPath(handle.path))
+      || meta.documentId || (meta.path && (!handle?.isNativeDocument || handle.path !== meta.path))) {
+      publish(r, { error: 'fileMismatch' }); return reject()
+    }
+    const target = targetFor(handle)
+    const regrant = !!(r.state.dirty && r.state.readOnly && target && targetFor(r.binding?.handle) === target)
+    if (r.recovering && (!target || target !== r.recovering.target)) { publish(r, { error: 'fileMismatch' }); return reject() }
+    if (r.state.dirty && !r.recovering && !regrant) return reject()
+    let old = r.binding
+    const op = begin(r, 'bind')
+    op.candidate = candidate
+    stopPoll(r); stopSave(r)
+    publish(r, { loading: true, error: undefined })
+    try {
+      if (grant.persist) {
+        const registered = target && codec.meta({ ...meta, path: handle.path })
+        if (!registered?.path) throw issue('fileMismatch')
+        op.commitKey = keyFor(r.id, registered)
+        if (grant.persist() !== true || !owns(r, op)) throw issue('filePathNotStored')
+        r.meta = meta = registered // Durable identity is now independent of I/O.
+        r.binding = null; dropCache(old); void closeBinding(old); old = null
+        if (!r.recovering && !regrant) {
+          r.base = null
+          publish(r, { ...meta, ...status(null), opened: false, bytes: undefined, text: '' })
+        }
+      }
+      let payload, next
+      for (;;) {
+        if (!owns(r, op)) return reject()
+        // Ledger-backed or one-off PDF bindings can be parked without bytes.
+        if (!visible(r)) break
+        const visibility = op.visibility
+        try {
+          const file = await candidate.reader()
+          if (!owns(r, op)) return reject()
+          if (visibility !== op.visibility) continue
+          payload = await codec.read(file, meta.type)
+          if (!owns(r, op)) return reject()
+          if (visibility !== op.visibility) { payload = undefined; continue }
+          next = baseline(file, payload, handle)
+          break
+        } catch (e) {
+          // dropCache can reject the range already in flight. Only a visibility
+          // change is retryable; read denial and invalid format remain failures.
+          if (!owns(r, op)) return reject()
+          if (visibility === op.visibility) throw e
+        }
+      }
+      if (op.revision !== r.revision) throw issue('fileMismatch')
+      // Restore a draft only to its original editor target. Changed disk
+      // contents never replace that draft or receive an automatic write.
+      const preserve = r.recovering || regrant
+      const conflict = preserve && (r.state.conflict || !sameBase(r.base, next))
+      op.candidate = null
+      r.binding = candidate
+      r.recovering = null
+      const hidden = !visible(r)
+      if (!preserve || !conflict) r.base = hidden ? null : next
+      const patch = preserve ? { dirty: true, conflict: !!conflict } : hidden ? { bytes: undefined, dirty: false, conflict: false }
+        : { ...payload, dirty: false, conflict: false }
+      finish(r, op, { ...r.meta, path: r.meta.path ?? r.meta.source?.path ?? r.meta.name, ...status(candidate), ...patch, bindingGeneration: op.generation, recoveryPending: false, opened: !hidden, suspended: hidden,
+        missing: false, error: conflict ? 'fileConflict' : undefined })
+      if (hidden) dropCache(candidate)
+      void closeBinding(old)
+      if (current(r) && r.binding === candidate) { poll(r); if (preserve) schedule(r) }
+      return true
+    } catch (e) {
+      if (owns(r, op)) {
+        finish(r, op, { error: e?.code ?? 'fileReadFailed', missing: !!e?.missing })
+        poll(r); if (r.state.dirty) schedule(r)
+        if (selected(r) && r.state.suspended && r.binding && !r.operation) void refresh(r, 'resume')
+      }
+      return reject()
+    }
+  }
+  function save(id, automatic = false, draining = false) {
+    const r = records.get(id), b = r?.binding
+    if (!r || (!live(r) && !draining) || !b?.writable || (automatic && r.state.conflict) || !r.state.dirty || r.meta.type !== 'note') return false
+    if (r.operation && r.operation.kind !== 'poll') {
+      if (automatic) r.saveWanted = true
+      return false
+    }
+    const draft = r.state.text, base = r.base, h = b.handle, retry = r.state.conflict
+    stopSave(r)
+    if (new TextEncoder().encode(draft).length > codec.noteLimit) { publish(r, { error: 'fileSize' }); return false }
+    const op = begin(r, 'save')
+    // Install the completion latch before observable state (including callbacks
+    // that may synchronously dispose the runtime).
+    let settle
+    op.done = new Promise(resolve => { settle = resolve })
+    publish(r, { saving: true, error: undefined })
+    void commit().then(settle, () => settle(false))
+    return op.done
+    async function commit() {
+      let nextVersion
+      try {
+        if (!owns(r, op)) return false
+        if (typeof base?.version !== 'string' || typeof h.saveVersion !== 'function') throw issue('fileWriteDenied')
+        let token = base.version
+        const observe = async () => {
+          // Confirm the exact on-disk bytes. A stat token alone is never a new write baseline.
+          const file = await h.getFile()
+          return baseline(file, await codec.read(file, 'note'), h)
+        }
+        if (!automatic) {
+          const observed = await observe()
+          if (!owns(r, op) || !live(r)) return false
+          if (observed.text === draft) nextVersion = observed.version
+          else if (observed.text !== base.text) throw issue('fileConflict')
+          else {
+            r.base = observed
+            token = observed.version
+            if (r.revision !== op.revision) {
+              finish(r, op, { dirty: r.state.text !== observed.text, conflict: false }); schedule(r); return false
+            }
+          }
+        }
+        for (let attempt = 0; nextVersion === undefined; attempt++) {
+          try {
+            nextVersion = await h.saveVersion(token, draft)
+            if (typeof nextVersion !== 'string' || !nextVersion) throw issue('fileWriteDenied')
+          } catch (error) {
+            if (error?.code !== 'fileConflict' || !live(r) || !owns(r, op)) throw error
+            let observed
+            try { observed = await observe() } catch (e) { throw e?.code === 'fileConflict' ? issue('fileBusy') : e }
+            if (!owns(r, op) || !live(r)) throw error
+            if (observed.text === draft) { nextVersion = observed.version; break } // already saved
+            if (observed.text !== base.text) throw error // includes BOM and line endings
+            r.base = observed
+            if (r.revision !== op.revision) {
+              // Never resubmit a superseded draft after a slow read.
+              finish(r, op, { dirty: r.state.text !== observed.text, conflict: false }); schedule(r); return false
+            }
+            if (attempt || observed.version === token) throw issue('fileBusy')
+            token = observed.version // one retry, still conditional on these exact bytes
+          }
+        }
+        if (!owns(r, op)) return false
+        r.base = { text: draft, version: nextVersion }
+        finish(r, op, { dirty: draft !== r.state.text, conflict: false, error: undefined })
+        schedule(r)
+        return true
+      } catch (e) {
+        if (owns(r, op)) {
+          if (e?.expired) revoke(r, b)
+          // A write can fail after newer input returned to the *old* baseline.
+          // Disk is now unverified: the apparent clean ABA revision is a draft.
+          finish(r, op, { ...status(b), dirty: true, conflict: retry || e?.code === 'fileConflict', error: e?.code ?? 'fileWriteDenied' })
+        }
+        return false
+      }
+    }
+  }
+  function releaseWorkspace(id, reader) {
+    const r = records.get(id)
+    if (!r || !live(r) || typeof reader !== 'function') return false
+    if (r.operation?.candidate?.reader === reader && r.binding?.reader !== reader) {
+      abandon(r); publish(r, { loading: false }); poll(r); return true
+    }
+    if (r.binding?.reader !== reader) return false
+    abandon(r); stopPoll(r); stopSave(r); dropCache(r.binding); void closeBinding(r.binding)
+    r.binding = null; r.base = null
+    return publish(r, { ...status(null), opened: false, suspended: false, loading: false, bytes: undefined, text: '', error: undefined })
+  }
+  function setActiveSheets(ids) {
+    if (lifecycle !== 'live') return Promise.resolve()
+    const before = activeIds
+    activeIds = new Set(ids)
+    const jobs = []
+    for (const r of records.values()) {
+      if ((!before || before.has(r.id)) === selected(r)) continue
+      if (!selected(r)) {
+        stopPoll(r)
+        if (r.meta.type !== 'pdf') continue // notes retain their draft, editor and save timer
+        if (r.operation?.kind === 'bind') r.operation.visibility = (r.operation.visibility ?? 0) + 1
+        dropCache(r.binding); dropCache(r.operation?.candidate)
+        if (r.operation?.kind !== 'bind') abandon(r)
+        r.base = null
+        publish(r, { bytes: undefined, opened: false, suspended: true, loading: !!r.operation })
+      } else {
+        if (r.binding) {
+          poll(r)
+          if (!r.operation) jobs.push(refresh(r, 'resume'))
+        }
+      }
+    }
+    return Promise.all(jobs)
+  }
+  function remove(r) {
+    stopPoll(r); stopSave(r); abandon(r); dropCache(r.binding)
+    const old = r.binding; r.binding = null; r.base = null
+    r.state = Object.freeze({ ...r.state, ...status(null), opened: false, saving: false, loading: false, bytes: undefined, text: '', dirty: false })
+    records.delete(r.id); r.listeners.clear(); void closeBinding(old)
+  }
+  function syncBoards(boards) {
+    if (lifecycle !== 'live') return
+    const ledger = new Map(boards.map(b => [b.id, b]))
+    for (const r of records.values()) {
+      const meta = codec.meta(ledger.get(r.id)?.file)
+      if (!meta || (keyFor(r.id, meta) !== keyFor(r.id, r.meta) && keyFor(r.id, meta) !== r.operation?.commitKey)) remove(r)
+    }
+    // An empty/fallback ledger is not evidence that the user discarded an
+    // unclaimed draft. Consume exact matches only; confirmed close applies to
+    // materialized records through the membership pass above.
+    if (recovery?.size) for (const b of ledger.values()) {
+      const meta = codec.meta(b.file), key = meta && keyFor(b.id, meta)
+      if (key && (recovery.get(b.id)?.key === key || recovery.has(key))) record(b)
+    }
+  }
+  function dispose(park, carryDraft) {
+    if (disposal) return disposal
+    lifecycle = 'draining'
+    let resolve
+    disposal = new Promise(done => { resolve = done })
+    const jobs = [...records.values()].map(async r => {
+      stopPoll(r); stopSave(r); r.listeners.clear()
+      const saving = r.operation?.kind === 'save' && r.operation.done
+      const busyRead = !!r.operation && !saving
+      if (saving) await saving
+      else abandon(r)
+      if ((park || recovery || carryDraft) && !busyRead && r.state.dirty && !r.state.error && !r.state.conflict && r.binding?.writable) await save(r.id, true, true)
+      const board = { id: r.id, kind: 'file', file: r.meta }, b = r.binding
+      let parked = false
+      try {
+        if (r.state.dirty && r.base && (recovery || carryDraft)) {
+          const payload = Object.freeze({ format: 1, key: keyFor(r.id, r.meta), target: r.recovering?.target ?? targetFor(b?.handle),
+            text: r.state.text, baseline: r.base.text, version: r.base.version, conflict: !!r.state.conflict })
+          // Never replace a different identity's parked payload, even if a
+          // fallback ledger reused the sheet id. The composite slot is exact.
+          if (recovery) recovery.set(recovery.has(r.id) ? payload.key : r.id, payload)
+          await carryDraft?.(board, payload)
+        } else if (park && b && !busyRead && !r.state.dirty && !r.state.conflict && (r.state.opened || r.state.suspended)) {
+          parked = park(board, { handle: b.handle, release: b.release }) === true
+        }
+      } finally {
+        if (parked) r.binding = null
+        else await closeBinding(b)
+        remove(r)
+      }
+    })
+    void Promise.allSettled(jobs).then(() => { lifecycle = 'disposed'; resolve() })
+    return disposal
+  }
+  return {
+    view(board) { return record(board)?.view }, bind, async save(id, automatic = false) { return save(id, automatic) }, releaseWorkspace, setActiveSheets, syncBoards, dispose,
+    captureDraft(id, expectedSnapshot) {
+      const r = records.get(id)
+      if (!r || !live(r) || r.state !== expectedSnapshot || r.meta.type !== 'note' || !r.state.dirty) return null
+      return { name: r.meta.name, text: r.state.text }
+    },
+    canClose(id) {
+      const r = records.get(id), s = r?.state
+      if (s?.dirty || s?.saving) return false
+      if (r) {
+        if (!r.meta.documentId) return true
+        const key = keyFor(id, r.meta)
+        return recovery?.get(id)?.key !== key && !recovery?.has(key)
+      }
+      if (!recovery?.size) return true
+      if (recovery.has(id)) return false
+      const prefix = JSON.stringify([id]).slice(0, -1) + ','
+      return ![...recovery.keys()].some(k => typeof k === 'string' && k.startsWith(prefix))
+    },
+    hasDirty() { return !!recovery?.size || [...records.values()].some(r => r.state.dirty || r.state.saving) },
+    edit(id, text, expectedSnapshot) {
+      const r = records.get(id)
+      if (!r || !live(r) || (expectedSnapshot !== undefined && r.state !== expectedSnapshot) || r.operation?.commitKey || r.meta.type !== 'note' || !r.state.opened || r.state.readOnly || typeof text !== 'string' || text.length > codec.noteLimit) return false
+      ++r.revision
+      // Undo to an obsolete baseline is not a confirmed discard. Protect the
+      // local text until the user decides what to do with the other version.
+      publish(r, { text, dirty: !!r.state.conflict || text !== r.base.text })
+      schedule(r); return true
+    },
+    reload(id, discard = false) {
+      const r = records.get(id)
+      return !r || (r.state.dirty && !discard) ? false : refresh(r, discard ? 'discard' : 'reload')
+    },
+  }
+}
+
+
+
+// A local Desktop document is a pathname. Workspace references and transient
+// browser snapshots are separate; the layout never contains a file handle.
+const DEN_NOTE_LIMIT = 4 * 1024 * 1024
+const DEN_PDF_LIMIT = 100 * 1024 * 1024
+const DEN_RASTER_LIMIT = 2 * 1024 * 1024
+const DEN_FILE_QUOTE_LIMIT = 16_000
+const denFileByteLimit = type => type === 'pdf' ? DEN_PDF_LIMIT : DEN_NOTE_LIMIT
+
+function denFileType(name) {
+  if (typeof name !== 'string' || !name || name.length > 255 || /[\\/\u0000-\u001f\u007f]/u.test(name)) return null
+  if (/\.pdf$/iu.test(name)) return 'pdf'
+  if (/\.(?:md|markdown)$/iu.test(name)) return 'note'
+  return null
+}
+
+function denDocumentId(value) {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value)
+}
+
+function denLocalFilePath(value) {
+  return typeof value === 'string' && value.length <= 4096 && value.startsWith('/')
+    && !/[\u0000-\u001f\u007f]/u.test(value) && value.split('/').slice(1).every(part => part && part !== '.' && part !== '..')
+}
+
+function denFileMeta(value) {
+  if (!value || !['note', 'pdf'].includes(value.type) || denFileType(value.name) !== value.type) return null
+  const result = { name: value.name, type: value.type }
+  if (value.type === 'pdf') {
+    if (Number.isSafeInteger(value.page) && value.page >= 1 && value.page <= 100000) result.page = value.page
+    if (Number.isFinite(value.zoom) && value.zoom >= .25 && value.zoom <= 5) result.zoom = value.zoom
+  }
+  // A workspace ref may be restored only through DSH's own read authorization.
+  const source = value.source
+  if (source?.kind === 'workspace' && typeof source.sessionId === 'string' && source.sessionId.length > 0 && source.sessionId.length <= 512
+    && !/[\u0000-\u001f\u007f]/u.test(source.sessionId) && typeof source.path === 'string' && source.path.length <= 4096
+    && !source.path.startsWith('/') && !/[\\:\u0000-\u001f\u007f]/u.test(source.path)
+    && source.path.split('/').every(part => part && part !== '.' && part !== '..') && source.path.split('/').at(-1) === value.name) {
+    result.source = { kind: 'workspace', sessionId: source.sessionId, path: source.path }
+  }
+  if (source && !result.source) return null // Never reinterpret an invalid workspace ref as a local file.
+  // A picked native original may retain its workspace reference for scoped
+  // links only. The local path still owns the document bytes and save target.
+  if (value.path !== undefined) {
+    if (!denLocalFilePath(value.path) || value.path.split('/').at(-1) !== value.name) return null
+    result.path = value.path
+  }
+  // Preserve only for one-time layout conversion, never for native file I/O.
+  if (!source && !result.path && denDocumentId(value.documentId)) result.documentId = value.documentId
+  return result
+}
+
+function denFileIssue(code) {
+  return Object.assign(new Error(code), { code })
+}
+async function denReadSelectedFile(file, type) {
+  if (!file || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > denFileByteLimit(type)) throw denFileIssue('fileSize')
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  if (bytes.length !== file.size) throw denFileIssue('fileChanged')
+  if (type === 'pdf') {
+    if (!new TextDecoder().decode(bytes.subarray(0, 1024)).includes('%PDF-')) throw denFileIssue('fileFormat')
+    return { bytes }
+  }
+  try { return { text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } }
+  catch { throw denFileIssue('fileFormat') }
+}
+
+// Public compatibility façade. The engine receives only bounded file I/O and
+// metadata validation; it cannot discover a file, ask DSH for a grant, or persist one.
+function createDenFileRuntime(options) {
+  return createDenDocumentEngine({ meta: denFileMeta, validPath: denLocalFilePath, read: denReadSelectedFile, noteLimit: DEN_NOTE_LIMIT }, options)
+}
+
+function denFileQuote({ name, type }, selection) {
+  if (!selection || typeof selection.text !== 'string' || !selection.text.trim() || selection.text.length > DEN_FILE_QUOTE_LIMIT || denFileType(name) !== type) return null
+  const page = type === 'pdf' && Number.isSafeInteger(selection.page) && selection.page > 0 ? selection.page : null
+  return { text: selection.text, source: page ? `${name} · ${page}` : name }
+}
+
+
+
+const DEN_PDF_MAX_BYTES = DEN_PDF_LIMIT
 const DEN_PDF_MIN_ZOOM = 0.5
 const DEN_PDF_MAX_ZOOM = 3
 
@@ -11833,23 +12846,22 @@ function denPdfNormalized(value) {
 }
 
 function denPdfText(items) {
-  let out = ''
+  const out = []
   for (const item of items ?? []) {
     if (typeof item?.str !== 'string') continue
     // PDF.js inserts its own whitespace items. Extra separators would split
     // words when a font change or kern creates adjacent text runs.
-    out += item.str + (item.hasEOL ? '\n' : '')
-    if (out.length > 500_000) return out.slice(0, 500_000)
+    out.push(item.str, item.hasEOL ? '\n' : '')
   }
-  return out
+  return out.join('')
 }
 
 function denPdfCountMatches(pageText, query) {
-  const needle = denPdfNormalized(String(query ?? '').slice(0, 256))
+  const needle = denPdfNormalized(String(query ?? ''))
   if (!needle) return 0
   const hay = denPdfNormalized(pageText)
   let offset = 0, count = 0
-  while (count < 10_000) {
+  for (;;) {
     const found = hay.indexOf(needle, offset)
     if (found < 0) break
     count++
@@ -11859,7 +12871,7 @@ function denPdfCountMatches(pageText, query) {
 }
 
 async function denPdfSearch(document, query, { signal, onProgress } = {}) {
-  const pages = Math.min(document.numPages, DEN_PDF_SEARCH_PAGE_LIMIT)
+  const pages = document.numPages
   const matches = []
   for (let page = 1; page <= pages; page++) {
     signal?.throwIfAborted()
@@ -11876,17 +12888,18 @@ async function denPdfSearch(document, query, { signal, onProgress } = {}) {
 
 /** Retain internal named/explicit destinations, never URLs or actions. */
 function denPdfOutline(items) {
-  const outline = []
-  const visit = (list, depth) => {
-    if (!Array.isArray(list) || depth > 12) return
-    for (const item of list.slice(0, 500)) {
-      if (outline.length >= 500) return
-      const title = typeof item?.title === 'string' ? item.title.trim().slice(0, 240) : ''
-      if (title) outline.push({ title, depth, destination: item.dest ?? null })
-      visit(item?.items, depth + 1)
-    }
+  const outline = [], seen = new WeakSet()
+  const stack = Array.isArray(items) ? [{ items, at: 0 }] : []
+  while (stack.length) {
+    const frame = stack.at(-1)
+    if (frame.at >= frame.items.length) { stack.pop(); continue }
+    const item = frame.items[frame.at++]
+    if (!item || typeof item !== 'object' || seen.has(item)) continue
+    seen.add(item)
+    const title = typeof item.title === 'string' ? item.title.trim() : ''
+    if (title) outline.push({ title, depth: stack.length - 1, destination: item.dest ?? null })
+    if (Array.isArray(item.items) && item.items.length) stack.push({ items: item.items, at: 0 })
   }
-  visit(items, 0)
   return outline
 }
 
@@ -11899,23 +12912,24 @@ async function denPdfOutlinePage(document, destination) {
   return Number.isSafeInteger(index) && index >= 0 && index < document.numPages ? index + 1 : null
 }
 
-/** Reject selections spanning other boards or stale text layers. */
+/** Reject selections spanning other boards or stale text layers; mark clipping. */
 function denPdfSelectedText(selection, layer) {
   if (!selection || !layer || selection.isCollapsed || selection.rangeCount !== 1) return ''
   const range = selection.getRangeAt(0)
   if (!layer.contains(range.startContainer) || !layer.contains(range.endContainer)) return ''
-  return selection.toString().trim().slice(0, DEN_PDF_SELECTION_LIMIT)
+  const text = selection.toString()
+  return text.trim() ? text : ''
 }
 
 
 
 const DEN_PDF_I18N = {
   zh: { pdfPrevious: '上一页', pdfNext: '下一页', pdfPage: '页码', pdfZoomOut: '缩小', pdfZoomIn: '放大', pdfFit: '适合宽度',
-    pdfOutline: '目录', pdfSearch: '查找', pdfFindInDocument: '搜索 PDF', pdfNoOutline: '此文件没有可用目录', pdfNoMatches: '未找到匹配项',
+    pdfOutline: '目录', pdfSearch: '查找', pdfFindInDocument: '搜索 PDF', pdfNoOutline: '此文件没有可用目录', pdfMore: '显示更多', pdfOutlineFailed: '目录读取失败', pdfNoMatches: '未找到匹配项',
     pdfSearchPartial: '只搜索了前 1000 页', pdfSearchFailed: '搜索失败', pdfReload: '重新读取', pdfSendSelection: '将选中文本加入会话',
     pdfLoading: '正在打开 PDF', pdfUnavailable: '无法预览 PDF', pdfProtected: '暂不支持带密码的 PDF', pdfPageUnavailable: '无法显示此页' },
   en: { pdfPrevious: 'Previous page', pdfNext: 'Next page', pdfPage: 'Page', pdfZoomOut: 'Zoom out', pdfZoomIn: 'Zoom in', pdfFit: 'Fit width',
-    pdfOutline: 'Outline', pdfSearch: 'Find', pdfFindInDocument: 'Search PDF', pdfNoOutline: 'No available outline', pdfNoMatches: 'No matches',
+    pdfOutline: 'Outline', pdfSearch: 'Find', pdfFindInDocument: 'Search PDF', pdfNoOutline: 'No available outline', pdfMore: 'Show more', pdfOutlineFailed: 'Could not read outline', pdfNoMatches: 'No matches',
     pdfSearchPartial: 'Search covered the first 1,000 pages only', pdfSearchFailed: 'Search failed', pdfReload: 'Reload file', pdfSendSelection: 'Add selected text to conversation',
     pdfLoading: 'Opening PDF', pdfUnavailable: 'Cannot preview PDF', pdfProtected: 'Password-protected PDF is not supported', pdfPageUnavailable: 'Cannot display this page' },
 }
@@ -11956,13 +12970,14 @@ function createDenPdfView(React, loadPdfEngine) {
     const [opened, setOpened] = useState(null)
     const [activated, setActivated] = useState(visible)
     const [failure, setFailure] = useState(null)
+    const [retry, setRetry] = useState(0)
     const [position, setPosition] = useState(() => ({ page: denPdfPage(record.page), zoom: denPdfZoom(record.zoom) }))
     const [pageField, setPageField] = useState(() => String(denPdfPage(record.page)))
     const [viewWidth, setViewWidth] = useState(0)
     const [presented, setPresented] = useState(null)
     const [pageFailure, setPageFailure] = useState(null)
     const [panel, setPanel] = useState(null)
-    const [outline, setOutline] = useState(null)
+    const [outline, setOutline] = useState(null), [outlineCount, setOutlineCount] = useState(100)
     const [query, setQuery] = useState('')
     const [search, setSearch] = useState(null)
     const [snippet, setSnippet] = useState('')
@@ -12034,9 +13049,9 @@ function createDenPdfView(React, loadPdfEngine) {
         setOpened({ bytes, engine, document, generation: current })
       })().catch(fail).finally(() => clearTimeout(timeout))
       return () => { active = false; clearTimeout(timeout); cleanup() }
-    }, [bytes, activated])
+    }, [bytes, activated, retry])
 
-    const loaded = opened?.bytes === bytes && failure?.bytes !== bytes ? opened : null
+    const loaded = opened?.bytes === bytes && failure?.bytes !== bytes && opened.generation === generation.current ? opened : null
     const doc = loaded?.document ?? null
     const page = denPdfPage(position.page, doc?.numPages)
     const zoom = position.zoom
@@ -12131,13 +13146,13 @@ function createDenPdfView(React, loadPdfEngine) {
     }, [visible, Boolean(onSelection)])
 
     useEffect(() => {
-      setOutline(null); setSearch(null)
+      setOutline(null); setOutlineCount(100); setSearch(null)
       return () => searchAbort.current?.abort()
     }, [doc])
     useEffect(() => {
       if (!visible || !doc || panel !== 'outline') return
       let active = true
-      void doc.getOutline().then(items => { if (active) setOutline(denPdfOutline(items)) }, () => { if (active) setOutline([]) })
+      void doc.getOutline().then(items => { if (active) setOutline(denPdfOutline(items)) }, () => { if (active) setOutline(false) })
       return () => { active = false }
     }, [doc, panel, visible])
     useEffect(() => { if (!visible || panel !== 'search') searchAbort.current?.abort() }, [panel, visible])
@@ -12183,18 +13198,26 @@ function createDenPdfView(React, loadPdfEngine) {
       divider(),
       button(translate('pdfOutline'), icon('M5 4h8M5 8h8M5 12h8M2.5 4h.1m-.1 4h.1m-.1 4h.1'), () => toggle('outline'), { disabled: !doc, 'aria-pressed': panel === 'outline' }),
       button(translate('pdfSearch'), icon('M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-1 3 3 3'), () => toggle('search'), { disabled: !doc, 'aria-pressed': panel === 'search' }),
-      typeof onReload === 'function' ? button(translate('pdfReload'), '↻', () => onReload(), { disabled: record.loading }) : null,
+      typeof onReload === 'function' ? button(translate('pdfReload'), '↻', () => {
+        const needsRetry = failure?.bytes === bytes || denPdfSameFrame(pageFailure, wanted)
+        const at = generation.current
+        void Promise.resolve(onReload()).then(ok => {
+          if (ok && needsRetry && generation.current === at) setRetry(value => value + 1)
+        }).catch(() => {})
+      }, { disabled: record.loading }) : null,
       sending ? button(translate('pdfSendSelection'), '↪', () => {
         const frame = frameRef.current
         if (!visible || !denPdfSameFrame(frame, wanted)) return
         const text = denPdfSelectedText(frame.text.ownerDocument.getSelection(), frame.text)
-        if (text) onSelection({ text, page: frame.page, name: record.name })
+        if (text) onSelection({ text, page: frame.page, name: record.name,
+          live: () => frameRef.current === frame && generation.current === frame.docGeneration
+            && positionRef.current.page === frame.page && positionRef.current.zoom === frame.zoom })
       }, { disabled: !snippet || !visible || !denPdfSameFrame(presented, wanted), onMouseDown: event => event.preventDefault() }) : null,
       feedback.toolbar ? h('span', { className: 'kden-pdf-status kden-pdf-feedback', role: 'alert' }, translate(feedback.toolbar)) : null)
     const status = (text, role = 'status') => h('div', { className: 'kden-pdf-status', role }, text)
     const searching = panel === 'search' && doc ? h(React.Fragment, null,
       h('form', { className: 'kden-pdf-find', onSubmit: submitSearch }, h('input', { className: 'kden-pdf-input', value: query,
-        'aria-label': translate('pdfFindInDocument'), maxLength: 256, spellCheck: false, onChange: event => { searchAbort.current?.abort(); setSearch(null); setQuery(event.target.value) } }),
+        'aria-label': translate('pdfFindInDocument'), spellCheck: false, onChange: event => { searchAbort.current?.abort(); setSearch(null); setQuery(event.target.value) } }),
       h('button', { type: 'submit', className: 'kden-pdf-btn', disabled: !query.trim() }, translate('pdfSearch'))),
       search ? h('div', { className: 'kden-pdf-results', 'aria-label': translate('pdfSearch') }, search.pending ? status(search.done ? `${search.done} / ${search.total}` : translate('pdfLoading'))
         : search.failed ? status(translate('pdfSearchFailed'), 'alert') : h(React.Fragment, null,
@@ -12202,8 +13225,9 @@ function createDenPdfView(React, loadPdfEngine) {
             { key: row.page, className: 'kden-pdf-btn kden-pdf-item', 'aria-current': page === row.page ? 'page' : undefined })) : status(translate('pdfNoMatches')),
           search.partial ? status(translate('pdfSearchPartial')) : null)) : null) : null
     const contents = panel === 'outline' && doc ? h('div', { className: 'kden-pdf-results', 'aria-label': translate('pdfOutline') },
-      !outline ? status(translate('pdfLoading')) : !outline.length ? status(translate('pdfNoOutline')) : outline.map((row, index) => button(row.title, row.title,
-        () => goOutline(row.destination), { key: index, className: 'kden-pdf-btn kden-pdf-item', disabled: !row.destination, style: { '--kden-pdf-depth': row.depth } }))) : null
+      outline === false ? status(translate('pdfOutlineFailed'), 'alert') : !outline ? status(translate('pdfLoading')) : !outline.length ? status(translate('pdfNoOutline')) : outline.slice(0, outlineCount).map((row, index) => button(row.title, row.title,
+        () => goOutline(row.destination), { key: index, className: 'kden-pdf-btn kden-pdf-item', disabled: !row.destination, style: { '--kden-pdf-depth': row.depth } })),
+      outline?.length > outlineCount ? button(translate('pdfMore'), translate('pdfMore'), () => setOutlineCount(n => n + 100)) : null) : null
     return h('section', { className: 'kden-pdf', 'aria-label': record.name, 'aria-hidden': !visible || undefined, inert: !visible || undefined }, h('style', null, DEN_PDF_STYLE), tools,
       contents, searching,
       h('div', { ref: scroller, className: 'kden-pdf-scroll', tabIndex: visible ? 0 : -1 },
@@ -12213,598 +13237,6 @@ function createDenPdfView(React, loadPdfEngine) {
   return function DenPdfView(props) {
     return props.record ? h(PdfDocument, { ...props, key: props.record.id }) : null
   }
-}
-
-
-// A baseline is the exact text and native CAS version accepted together. A
-// draft also has its own revision, independent of read and write generations.
-function denDraftKey(id, file) {
-  return JSON.stringify([id, file.type, file.name, ...(file.source ? ['workspace', file.source.sessionId, file.source.path]
-    : file.path ? ['local', file.path] : file.documentId ? ['native', file.documentId] : ['unregistered'])])
-}
-
-// Compute the window-local draft conversion without mutating the Map. Its
-// caller commits the layout first, then applies these updates before publish.
-function denConvertRecoveredPaths(recovery, paths, meta) {
-  const next = new Map(recovery)
-  let unresolved = false
-  for (const [slot, draft] of recovery ?? []) {
-    let fields
-    try { fields = JSON.parse(draft.key) } catch { /* unrelated slot */ }
-    const id = fields?.[3] === 'native' && fields[4]
-    const target = typeof draft?.target === 'string' && draft.target.startsWith('native:') ? draft.target.slice(7) : null
-    if (!id && !target) continue
-    const file = paths.has(id || target) && meta({ type: fields?.[1], name: fields?.[2], path: paths.get(id || target) })
-    if (!file?.path || (!id && fields?.[3] !== 'workspace') || (id && target && target !== id)
-      || (slot !== fields[0] && slot !== draft.key)) { unresolved = true; continue }
-    const key = id ? denDraftKey(fields[0], file) : draft.key
-    const nextSlot = slot === draft.key ? key : slot
-    if (nextSlot !== slot && next.has(nextSlot)) { unresolved = true; continue }
-    next.delete(slot)
-    // v1's metadata stamp is not comparable to the v2 content version.
-    // Discard just the old token; recovery must still match the exact bytes.
-    const { version: _legacyVersion, ...content } = draft
-    next.set(nextSlot, Object.freeze({ ...content, key, target: `local:${file.path}` }))
-  }
-  return { next, unresolved }
-}
-
-function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850, recovery,
-  setIntervalFn = globalThis.setInterval, clearIntervalFn = globalThis.clearInterval,
-  setTimeoutFn = globalThis.setTimeout, clearTimeoutFn = globalThis.clearTimeout } = {}) {
-  const records = new Map(), watched = new Set()
-  let lifecycle = 'live', disposal, activeIds = null, ticker = null
-  const current = r => records.get(r.id) === r
-  const live = r => lifecycle === 'live' && current(r)
-  const owns = (r, op) => current(r) && r.operation?.generation === op.generation
-  const selected = r => !activeIds || activeIds.has(r.id)
-  const visible = r => r.meta.type !== 'pdf' || selected(r)
-  const issue = code => Object.assign(Error(code), { code })
-  const keyFor = denDraftKey
-  const targetFor = h => h?.isNativeDocument && codec.validPath(h.path) ? `local:${h.path}`
-    : h?.isHostNote && typeof h.fileKey === 'string' && h.fileKey.length <= 256 ? `host:${h.fileKey}` : null
-  const baseline = (file, payload, handle) => ({ text: payload.text, stamp: `${file.lastModified}:${file.size}`,
-    version: handle?.isNativeDocument ? file.lastModified : undefined })
-  const sameBase = (a, b) => !!a && !!b && a.text === b.text && (a.version === undefined || a.version === b.version)
-  function publish(r, patch) {
-    if (!current(r)) return false
-    r.state = Object.freeze({ ...r.state, ...patch })
-    for (const fn of [...r.listeners]) fn()
-    return true
-  }
-  function restore(r) {
-    if (r.meta.documentId) return // Leave old drafts untouched until path conversion.
-    const key = keyFor(r.id, r.meta)
-    const primary = recovery?.get(r.id)
-    const slot = primary?.key === key && primary.format === 1 ? r.id : key
-    const d = recovery?.get(slot)
-    if (!d || d.key !== key || d.format !== 1 || r.meta.type !== 'note'
-      || typeof d.text !== 'string' || d.text.length > codec.noteLimit || typeof d.baseline !== 'string' || d.baseline.length > codec.noteLimit) return
-    r.base = { text: d.baseline, version: d.version }
-    r.recovering = { target: d.target }
-    r.state = Object.freeze({ ...r.state, text: d.text, opened: true, dirty: true, recoveryPending: true,
-      conflict: !!d.conflict, error: d.conflict ? 'fileConflict' : undefined })
-    recovery.delete(slot)
-  }
-  function record(board) {
-    if (lifecycle !== 'live') return null
-    const meta = codec.meta(board?.file)
-    if (!meta) return null
-    if (records.has(board.id)) {
-      const existing = records.get(board.id), key = keyFor(board.id, meta)
-      return key === keyFor(board.id, existing.meta) || key === existing.operation?.commitKey ? existing : null
-    }
-    const r = { id: board.id, meta, base: null, binding: null, operation: null, generation: 0, revision: 0,
-      debounce: null, listeners: new Set(), state: Object.freeze({ ...meta, id: board.id,
-        path: meta.source?.path ?? meta.path ?? meta.name, text: '', readOnly: true, opened: false }) }
-    r.view = { getSnapshot: () => r.state, subscribe(fn) { r.listeners.add(fn); return () => r.listeners.delete(fn) } }
-    restore(r)
-    records.set(board.id, r)
-    return r
-  }
-  function stopPoll(r) {
-    watched.delete(r)
-    if (!watched.size && ticker !== null) { clearIntervalFn(ticker); ticker = null }
-  }
-  function stopSave(r) { if (r.debounce !== null) clearTimeoutFn(r.debounce); r.debounce = null }
-  function schedule(r) {
-    stopSave(r)
-    r.saveWanted = false
-    if (!live(r) || !Number.isFinite(autosaveMs) || !r.binding?.writable || r.state.conflict || !r.state.dirty) return
-    if (r.operation) { r.saveWanted = true; return }
-    const timer = setTimeoutFn(() => {
-      if (live(r) && r.debounce === timer) { r.debounce = null; void save(r.id, true) }
-    }, autosaveMs)
-    r.debounce = timer
-  }
-  function poll(r) {
-    if (!live(r) || !selected(r) || !r.binding?.pollable || r.binding.expired || !Number.isFinite(pollMs)) { stopPoll(r); return }
-    watched.add(r)
-    if (ticker !== null) return
-    const timer = setIntervalFn(() => {
-      if (ticker !== timer) return
-      for (const item of watched) if (!item.operation && !item.state.conflict && !(item.binding.handle?.isHostNote && item.state.dirty)) void refresh(item, 'poll')
-    }, pollMs)
-    ticker = timer
-  }
-  function begin(r, kind) {
-    const op = { kind, generation: ++r.generation, revision: r.revision }
-    r.operation = op
-    return op
-  }
-  function finish(r, op, patch = {}) {
-    if (!owns(r, op)) return false
-    r.operation = null // observers may immediately start another operation
-    const changed = publish(r, { loading: false, saving: false, ...patch })
-    if (r.saveWanted && !r.state.error) schedule(r)
-    return changed
-  }
-  const status = b => ({ readOnly: !b?.writable, writeReady: !!b?.writable,
-    canAuthorize: !!b?.canAuthorize && !b.expired, refreshable: !!b?.pollable,
-    boundLocalPath: b?.handle?.isNativeDocument && !b.expired && !b.closed && codec.validPath(b.handle.path) ? b.handle.path : undefined })
-  function revoke(r, b) { b.writable = false; b.expired = true; stopSave(r); stopPoll(r) }
-  function closeBinding(b) {
-    if (!b || b.closed) return
-    b.closed = true
-    try { return Promise.resolve(b.release?.()).catch(() => {}) } catch { /* already gone */ }
-  }
-  function dropCache(b) {
-    // This cancels further range requests, not the grant. A one-off File has
-    // nothing to revoke and stays available for re-reading.
-    try { (b?.handle ?? b?.reader)?.dropCache?.() } catch { /* optional reader cache */ }
-  }
-  function makeBinding({ file, handle, reader, writeGranted, release, detach }, type) {
-    const canAuthorize = type === 'note' && typeof handle?.createWritable === 'function'
-    return { handle, reader: handle ? () => handle.getFile() : typeof reader === 'function' ? reader : () => file,
-      canAuthorize, permissionEpoch: 0, writable: type === 'note' && (handle?.isNativeDocument === true
-        ? typeof handle.saveVersion === 'function' : !!writeGranted && canAuthorize),
-      pollable: !!handle || typeof reader === 'function', release, detach }
-  }
-  function abandon(r) {
-    const op = r.operation
-    r.operation = null
-    op?.wake?.()
-    if (op?.candidate) { dropCache(op.candidate); void closeBinding(op.candidate) }
-  }
-  async function refresh(r, kind = 'reload') {
-    const b = r.binding
-    if (!live(r) || !visible(r) || !b || b.expired || (r.operation && !(r.operation.kind === 'poll' && kind !== 'poll'))) return false
-    const op = begin(r, kind)
-    const quiet = kind === 'poll'
-    if (!quiet) publish(r, { loading: true, error: undefined })
-    let readFinished
-    try {
-      // The previous generation may still have one range request in flight.
-      // Repeated hide/show never starts more than one byte pipeline per grant.
-      if (b.reading) await b.reading
-      if (!owns(r, op)) return false
-      b.reading = new Promise(done => { readFinished = done })
-      const file = await b.reader()
-      if (!owns(r, op)) return false
-      if (quiet && r.base?.stamp === `${file.lastModified}:${file.size}` && !r.state.conflict) { finishQuiet(); return true }
-      const payload = await codec.read(file, r.meta.type)
-      if (!owns(r, op)) return false
-      const next = baseline(file, payload, b.handle)
-      if (r.meta.type === 'note' && (r.revision !== op.revision || (r.state.dirty && kind !== 'discard'))) {
-        // A discard applies to the draft confirmed at invocation, not to new
-        // input accepted while the original was being read.
-        if (r.state.conflict || r.base?.text !== next.text) finish(r, op, { dirty: true, conflict: true, error: 'fileConflict' })
-        else {
-          // Full, version-checked read on the same live binding: metadata may
-          // have changed without changing a single byte of the UTF-8 original.
-          r.base = next
-          finishQuiet(); if (r.state.dirty) schedule(r)
-        }
-        return true
-      }
-      r.base = next
-      if (payload.bytes && r.state.bytes?.length === payload.bytes.length && payload.bytes.every((v, i) => v === r.state.bytes[i])) payload.bytes = r.state.bytes
-      finish(r, op, { ...payload, opened: true, suspended: false, missing: false, dirty: false, conflict: false, error: undefined })
-      return true
-    } catch (e) {
-      if (owns(r, op)) {
-        // A version changing between stat and read did not yield any text to
-        // compare. A background check can try again without alarming the user.
-        if (quiet && b.handle?.isNativeDocument && e?.code === 'fileConflict') { finishQuiet(); return false }
-        if (e?.expired) revoke(r, b)
-        finish(r, op, { ...status(b), missing: !!e?.missing, error: e?.code ?? 'fileReadFailed' })
-      }
-      return false
-    } finally {
-      if (readFinished) { b.reading = null; readFinished() }
-      if (owns(r, op)) finishQuiet()
-    }
-    function finishQuiet() {
-      if (quiet) { r.operation = null; if (r.saveWanted) schedule(r) }
-      else finish(r, op)
-    }
-  }
-  // Two-phase bind: read the candidate in isolation, perform the caller's
-  // synchronous ledger CAS, and only then exchange the installed capability.
-  async function bind(board, grant = {}) {
-    const r = record(board), handle = grant?.handle
-    const candidate = makeBinding(grant ?? {}, r?.meta.type)
-    const reject = () => { void closeBinding(candidate); return false }
-    if (!r || !grant || (r.operation && r.operation.kind !== 'poll') || (!handle && typeof grant.reader !== 'function' && !grant.file)) return reject()
-    const meta = codec.meta(board.file)
-    if (keyFor(r.id, meta) !== keyFor(r.id, r.meta) || (handle && (handle.kind !== 'file' || typeof handle.getFile !== 'function' || handle.name !== meta.name))
-      || (grant.file?.name && grant.file.name !== meta.name) || (handle?.isNativeDocument && !codec.validPath(handle.path))
-      || meta.documentId || (meta.path && (!handle?.isNativeDocument || handle.path !== meta.path))) {
-      publish(r, { error: 'fileMismatch' }); return reject()
-    }
-    const target = targetFor(handle)
-    const regrant = !!(r.state.dirty && r.state.readOnly && target && targetFor(r.binding?.handle) === target)
-    if (r.recovering && (!target || target !== r.recovering.target)) { publish(r, { error: 'fileMismatch' }); return reject() }
-    if ((r.state.dirty && !r.recovering && !regrant) || (grant.matchCurrent && r.state.opened && (!handle || meta.type !== 'note'))) return reject()
-    const old = r.binding, op = begin(r, 'bind')
-    op.candidate = candidate
-    stopPoll(r); stopSave(r)
-    publish(r, { loading: true, error: undefined })
-    try {
-      let payload, next
-      for (;;) {
-        if (!owns(r, op)) return reject()
-        if (!visible(r)) {
-          // A ledger-backed reader may be parked without opening its bytes.
-          // A picker reservation must not commit an unvalidated document.
-          if (!grant.commit && !grant.matchCurrent) break
-          await new Promise(wake => { op.wake = wake }); op.wake = null
-          continue
-        }
-        const visibility = op.visibility
-        try {
-          const file = await candidate.reader()
-          if (!owns(r, op)) return reject()
-          if (visibility !== op.visibility) continue
-          payload = await codec.read(file, meta.type)
-          if (!owns(r, op)) return reject()
-          if (visibility !== op.visibility) { payload = undefined; continue }
-          next = baseline(file, payload, handle)
-          break
-        } catch (e) {
-          // dropCache can reject the range already in flight. Only a visibility
-          // change is retryable; read denial and invalid format remain failures.
-          if (!owns(r, op)) return reject()
-          if (visibility === op.visibility) throw e
-        }
-      }
-      if (op.revision !== r.revision || ((grant.matchCurrent || regrant) && r.state.opened && !r.recovering && next?.text !== r.base?.text)) throw issue('fileMismatch')
-      // Restore a draft only to its original editor target. Changed disk
-      // contents never replace that draft or receive an automatic write.
-      const preserve = r.recovering || regrant
-      const conflict = preserve && (r.state.conflict || !sameBase(r.base, next))
-      const nextMeta = !meta.source && grant.commit && handle?.isNativeDocument && codec.validPath(handle.path)
-        ? { ...meta, path: handle.path } : meta
-      if (grant.commit) {
-        op.commitKey = keyFor(r.id, nextMeta)
-        if (grant.commit() !== true) throw issue('fileMismatch')
-        if (!owns(r, op)) return reject()
-      }
-      op.candidate = null
-      r.binding = candidate
-      r.meta = nextMeta
-      r.recovering = null
-      const hidden = !visible(r)
-      if (!preserve || !conflict) r.base = hidden ? null : next
-      const patch = preserve ? { dirty: true, conflict: !!conflict } : hidden ? { bytes: undefined, dirty: false, conflict: false }
-        : { ...payload, dirty: false, conflict: false }
-      finish(r, op, { ...r.meta, path: r.meta.source?.path ?? r.meta.path ?? r.meta.name, ...status(candidate), ...patch, recoveryPending: false, opened: !hidden, suspended: hidden,
-        missing: false, error: conflict ? 'fileConflict' : undefined })
-      if (hidden) dropCache(candidate)
-      void closeBinding(old)
-      if (current(r) && r.binding === candidate) { poll(r); if (preserve) schedule(r) }
-      return true
-    } catch (e) {
-      if (owns(r, op)) {
-        finish(r, op, { error: e?.code ?? 'fileReadFailed', missing: !!e?.missing })
-        poll(r); if (r.state.dirty) schedule(r)
-        if (selected(r) && r.state.suspended && r.binding && !r.operation) void refresh(r, 'resume')
-      }
-      return reject()
-    }
-  }
-  function save(id, automatic = false, draining = false) {
-    const r = records.get(id), b = r?.binding
-    if (!r || (!live(r) && !draining) || !b?.writable || r.state.conflict || !r.state.dirty || r.meta.type !== 'note') return false
-    if (r.operation && (r.operation.kind !== 'poll' || b.handle.isHostNote)) {
-      if (automatic) r.saveWanted = true
-      return false
-    }
-    const draft = r.state.text, base = r.base, h = b.handle
-    stopSave(r)
-    if (new TextEncoder().encode(draft).length > codec.noteLimit) { publish(r, { error: 'fileSize' }); return false }
-    ++b.permissionEpoch
-    const op = begin(r, 'save')
-    // Install the completion latch before observable state (including callbacks
-    // that may synchronously dispose the runtime).
-    let settle
-    op.done = new Promise(resolve => { settle = resolve })
-    publish(r, { saving: true, error: undefined })
-    void commit().then(settle, () => settle(false))
-    return op.done
-    async function commit() {
-      let writer, nextVersion
-      try {
-        if (!owns(r, op)) return false
-        if (h.isNativeDocument) {
-          if (typeof base?.version !== 'string' || typeof h.saveVersion !== 'function') throw issue('fileWriteDenied')
-          let token = base.version
-          for (let attempt = 0; ; attempt++) {
-            try { nextVersion = await h.saveVersion(token, draft); break }
-            catch (error) {
-              if (error?.code !== 'fileConflict' || !live(r) || !owns(r, op)) throw error
-              // A token includes filesystem metadata. Obtain a full versioned
-              // snapshot of the same original, not a fresh token from stat alone.
-              let observed
-              try {
-                const file = await h.getFile()
-                if (!owns(r, op) || !live(r)) throw error
-                observed = baseline(file, await codec.read(file, 'note'), h)
-              } catch (e) { throw e?.code === 'fileConflict' ? issue('fileBusy') : e }
-              if (!owns(r, op) || !live(r)) throw error
-              if (observed.text === draft) { nextVersion = observed.version; break } // already saved
-              if (observed.text !== base.text) throw error // includes BOM and line endings
-              r.base = observed
-              if (r.revision !== op.revision) {
-                // Never resubmit a superseded draft after a slow read.
-                finish(r, op, { dirty: r.state.text !== observed.text }); schedule(r); return false
-              }
-              if (attempt || observed.version === token) throw issue('fileBusy')
-              token = observed.version // one retry, still conditional on these exact bytes
-            }
-          }
-        } else {
-          const permission = automatic ? h.queryPermission : h.requestPermission
-          if (typeof permission === 'function' && await permission.call(h, { mode: 'readwrite' }) !== 'granted') {
-            b.writable = false; throw issue('fileWriteDenied')
-          }
-          if (!owns(r, op)) return false
-          const verify = async () => {
-            const disk = await h.getFile()
-            if (!owns(r, op)) return false
-            if ((await codec.read(disk, 'note')).text !== base.text) throw issue('fileConflict')
-            return owns(r, op)
-          }
-          if (!await verify() || !owns(r, op)) return false
-          writer = await h.createWritable({ mode: 'exclusive' })
-          if (!owns(r, op)) return false
-          await writer.write(draft)
-          // Atomic stream swap, not a system-wide CAS. Revalidate after staging.
-          if (!owns(r, op) || !await verify() || !owns(r, op)) return false
-          await writer.close(); writer = null
-        }
-        if (!owns(r, op)) return false
-        r.base = { text: draft, version: nextVersion }
-        finish(r, op, { dirty: draft !== r.state.text, conflict: false, error: undefined })
-        schedule(r)
-        return true
-      } catch (e) {
-        if (writer) { try { await writer.abort() } catch {}; writer = null }
-        if (owns(r, op)) {
-          if (e?.expired) revoke(r, b)
-          // A write can fail after newer input returned to the *old* baseline.
-          // Disk is now unverified: the apparent clean ABA revision is a draft.
-          finish(r, op, { ...status(b), dirty: true, conflict: e?.code === 'fileConflict', error: e?.code ?? 'fileWriteDenied' })
-        }
-        return false
-      } finally { if (writer) try { await writer.abort() } catch {} }
-    }
-  }
-  async function authorize(id) {
-    const r = records.get(id), b = r?.binding, h = b?.handle
-    if (!r || !live(r) || !b?.canAuthorize || b.expired || !r.state.opened || (r.operation && r.operation.kind !== 'poll')) return false
-    const epoch = ++b.permissionEpoch
-    try {
-      const check = h.requestPermission ?? h.queryPermission
-      const allowed = await check?.call(h, { mode: 'readwrite' }) === 'granted'
-      if (!live(r) || b !== r.binding || b.expired || epoch !== b.permissionEpoch || r.operation?.kind === 'bind') return false
-      b.writable = allowed
-      publish(r, { ...status(b), error: !allowed ? 'fileWriteDenied' : r.state.conflict ? 'fileConflict' : undefined })
-      if (allowed) schedule(r); else stopSave(r)
-      return allowed
-    } catch { if (live(r) && b === r.binding) publish(r, { error: 'fileWriteDenied' }); return false }
-  }
-  function releaseWorkspace(id, reader) {
-    const r = records.get(id)
-    if (!r || !live(r) || typeof reader !== 'function') return false
-    if (r.operation?.candidate?.reader === reader && r.binding?.reader !== reader) {
-      abandon(r); publish(r, { loading: false }); poll(r); return true
-    }
-    if (r.binding?.reader !== reader) return false
-    abandon(r); stopPoll(r); stopSave(r); dropCache(r.binding); void closeBinding(r.binding)
-    r.binding = null; r.base = null
-    return publish(r, { ...status(null), opened: false, suspended: false, loading: false, bytes: undefined, text: '', error: undefined })
-  }
-  function setActiveSheets(ids) {
-    if (lifecycle !== 'live') return Promise.resolve()
-    const before = activeIds
-    activeIds = new Set(ids)
-    const jobs = []
-    for (const r of records.values()) {
-      if ((!before || before.has(r.id)) === selected(r)) continue
-      if (!selected(r)) {
-        stopPoll(r)
-        if (r.meta.type !== 'pdf') continue // notes retain their draft, editor and save timer
-        if (r.operation?.kind === 'bind') r.operation.visibility = (r.operation.visibility ?? 0) + 1
-        dropCache(r.binding); dropCache(r.operation?.candidate)
-        if (r.operation?.kind !== 'bind') abandon(r)
-        r.base = null
-        publish(r, { bytes: undefined, opened: false, suspended: true, loading: !!r.operation })
-      } else {
-        r.operation?.wake?.()
-        if (r.binding) {
-          poll(r)
-          if (!r.operation) jobs.push(refresh(r, 'resume'))
-        }
-      }
-    }
-    return Promise.all(jobs)
-  }
-  function remove(r) {
-    stopPoll(r); stopSave(r); abandon(r); dropCache(r.binding)
-    const old = r.binding; r.binding = null; r.base = null
-    r.state = Object.freeze({ ...r.state, ...status(null), opened: false, saving: false, loading: false, bytes: undefined, text: '', dirty: false })
-    records.delete(r.id); r.listeners.clear(); void closeBinding(old)
-  }
-  function syncBoards(boards) {
-    if (lifecycle !== 'live') return
-    const ledger = new Map(boards.map(b => [b.id, b]))
-    for (const r of records.values()) {
-      const meta = codec.meta(ledger.get(r.id)?.file)
-      if (!meta || (keyFor(r.id, meta) !== keyFor(r.id, r.meta) && keyFor(r.id, meta) !== r.operation?.commitKey)) remove(r)
-    }
-    // An empty/fallback ledger is not evidence that the user discarded an
-    // unclaimed draft. Consume exact matches only; confirmed close applies to
-    // materialized records through the membership pass above.
-    if (recovery?.size) for (const b of ledger.values()) {
-      const meta = codec.meta(b.file), key = meta && keyFor(b.id, meta)
-      if (key && (recovery.get(b.id)?.key === key || recovery.has(key))) record(b)
-    }
-  }
-  function dispose(park, carryDraft) {
-    if (disposal) return disposal
-    lifecycle = 'draining'
-    let resolve
-    disposal = new Promise(done => { resolve = done })
-    const jobs = [...records.values()].map(async r => {
-      stopPoll(r); stopSave(r); r.listeners.clear()
-      const saving = r.operation?.kind === 'save' && r.operation.done
-      const busyRead = !!r.operation && !saving
-      if (saving) await saving
-      else abandon(r)
-      if ((park || recovery || carryDraft) && !busyRead && r.state.dirty && !r.state.error && !r.state.conflict && r.binding?.writable) await save(r.id, true, true)
-      const board = { id: r.id, kind: 'file', file: r.meta }, b = r.binding
-      let parked = false
-      try {
-        if (r.state.dirty && r.base && (recovery || carryDraft)) {
-          const payload = Object.freeze({ format: 1, key: keyFor(r.id, r.meta), target: r.recovering?.target ?? targetFor(b?.handle),
-            text: r.state.text, baseline: r.base.text, version: r.base.version, conflict: !!r.state.conflict })
-          // Never replace a different identity's parked payload, even if a
-          // fallback ledger reused the sheet id. The composite slot is exact.
-          if (recovery) recovery.set(recovery.has(r.id) ? payload.key : r.id, payload)
-          await carryDraft?.(board, payload)
-        } else if (park && b && !busyRead && !r.state.dirty && !r.state.conflict && (r.state.opened || r.state.suspended)) {
-          parked = park(board, { handle: b.handle, writeGranted: b.writable, release: b.release, detach: b.detach }) === true
-          if (parked) b.detach?.()
-        }
-      } finally {
-        if (parked) r.binding = null
-        else await closeBinding(b)
-        remove(r)
-      }
-    })
-    void Promise.allSettled(jobs).then(() => { lifecycle = 'disposed'; resolve() })
-    return disposal
-  }
-  return {
-    view(board) { return record(board)?.view }, bind, authorize, async save(id, automatic = false) { return save(id, automatic) }, releaseWorkspace, setActiveSheets, syncBoards, dispose,
-    canClose(id) {
-      const r = records.get(id), s = r?.state
-      if (s?.dirty || s?.saving) return false
-      if (r) {
-        if (!r.meta.documentId) return true
-        const key = keyFor(id, r.meta)
-        return recovery?.get(id)?.key !== key && !recovery?.has(key)
-      }
-      if (!recovery?.size) return true
-      if (recovery.has(id)) return false
-      const prefix = JSON.stringify([id]).slice(0, -1) + ','
-      return ![...recovery.keys()].some(k => typeof k === 'string' && k.startsWith(prefix))
-    },
-    hasDirty() { return !!recovery?.size || [...records.values()].some(r => r.state.dirty || r.state.saving) },
-    edit(id, text, expectedSnapshot) {
-      const r = records.get(id)
-      if (!r || !live(r) || (expectedSnapshot !== undefined && r.state !== expectedSnapshot) || r.operation?.commitKey || r.meta.type !== 'note' || !r.state.opened || r.state.readOnly || typeof text !== 'string' || text.length > codec.noteLimit) return false
-      ++r.revision
-      // Undo to an obsolete baseline is not a confirmed discard. Protect the
-      // local text until the user decides what to do with the other version.
-      publish(r, { text, dirty: !!r.state.conflict || text !== r.base.text })
-      schedule(r); return true
-    },
-    reload(id, discard = false) {
-      const r = records.get(id)
-      return !r || (r.state.dirty && !discard) ? false : refresh(r, discard ? 'discard' : 'reload')
-    },
-  }
-}
-
-
-
-// A local Desktop document is a pathname. Workspace references and transient
-// browser snapshots are separate; the layout never contains a file handle.
-const DEN_NOTE_LIMIT = 4 * 1024 * 1024
-const DEN_PDF_LIMIT = 100 * 1024 * 1024
-const DEN_FILE_FILTERS = [
-  { description: 'Markdown', accept: { 'text/plain': ['.md', '.markdown'] } },
-  { description: 'PDF', accept: { 'application/pdf': ['.pdf'] } },
-]
-
-function denFileType(name) {
-  if (typeof name !== 'string' || !name || name.length > 255 || /[\\/\u0000-\u001f\u007f]/u.test(name)) return null
-  if (/\.pdf$/iu.test(name)) return 'pdf'
-  if (/\.(?:md|markdown)$/iu.test(name)) return 'note'
-  return null
-}
-
-function denDocumentId(value) {
-  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value)
-}
-
-function denLocalFilePath(value) {
-  return typeof value === 'string' && value.length <= 4096 && value.startsWith('/')
-    && !/[\u0000-\u001f\u007f]/u.test(value) && value.split('/').slice(1).every(part => part && part !== '.' && part !== '..')
-}
-
-function denFileMeta(value) {
-  if (!value || !['note', 'pdf'].includes(value.type) || denFileType(value.name) !== value.type) return null
-  const result = { name: value.name, type: value.type }
-  if (value.type === 'pdf') {
-    if (Number.isSafeInteger(value.page) && value.page >= 1 && value.page <= 100000) result.page = value.page
-    if (Number.isFinite(value.zoom) && value.zoom >= .25 && value.zoom <= 5) result.zoom = value.zoom
-  }
-  // A workspace ref may be restored only through DSH's own read authorization.
-  const source = value.source
-  if (source?.kind === 'workspace' && typeof source.sessionId === 'string' && source.sessionId.length > 0 && source.sessionId.length <= 512
-    && !/[\u0000-\u001f\u007f]/u.test(source.sessionId) && typeof source.path === 'string' && source.path.length <= 4096
-    && !source.path.startsWith('/') && !/[\\:\u0000-\u001f\u007f]/u.test(source.path)
-    && source.path.split('/').every(part => part && part !== '.' && part !== '..') && source.path.split('/').at(-1) === value.name) {
-    result.source = { kind: 'workspace', sessionId: source.sessionId, path: source.path }
-  }
-  if (source && !result.source) return null // Never reinterpret an invalid workspace ref as a local file.
-  if (!source && value.path !== undefined) {
-    if (!denLocalFilePath(value.path) || value.path.split('/').at(-1) !== value.name) return null
-    result.path = value.path
-  }
-  // Preserve only for one-time layout conversion, never for native file I/O.
-  if (!source && !result.path && denDocumentId(value.documentId)) result.documentId = value.documentId
-  return result
-}
-
-function denFileIssue(code) {
-  return Object.assign(new Error(code), { code })
-}
-async function denReadSelectedFile(file, type) {
-  if (!file || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > (type === 'pdf' ? DEN_PDF_LIMIT : DEN_NOTE_LIMIT)) throw denFileIssue('fileSize')
-  const bytes = new Uint8Array(await file.arrayBuffer())
-  if (bytes.length !== file.size) throw denFileIssue('fileChanged')
-  if (type === 'pdf') {
-    if (!new TextDecoder().decode(bytes.subarray(0, 1024)).includes('%PDF-')) throw denFileIssue('fileFormat')
-    return { bytes }
-  }
-  try { return { text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } }
-  catch { throw denFileIssue('fileFormat') }
-}
-
-// Public compatibility façade. The engine receives only bounded file I/O and
-// metadata validation; it cannot discover a file, ask DSH for a grant, or persist one.
-function createDenFileRuntime(options) {
-  return createDenDocumentEngine({ meta: denFileMeta, validPath: denLocalFilePath, read: denReadSelectedFile, noteLimit: DEN_NOTE_LIMIT }, options)
-}
-
-function denFileQuote({ name, type }, selection) {
-  if (!selection || typeof selection.text !== 'string' || !selection.text.trim() || selection.text.length > 16000 || !denFileType(name)) return null
-  const page = type === 'pdf' && Number.isSafeInteger(selection.page) && selection.page > 0 ? selection.page : null
-  return { text: selection.text, source: page ? `${name} · ${page}` : name }
 }
 
 
@@ -12834,7 +13266,7 @@ function denNativeDocumentClient(env = globalThis) {
   }
   function open(value) {
     const expected = denFileMeta(value)
-    if (!expected?.path || expected.source) return null
+    if (!expected?.path) return null
     const { path, name, type } = expected
     const lifetime = new AbortController()
     let readEpoch = 0
@@ -12852,7 +13284,7 @@ function denNativeDocumentClient(env = globalThis) {
         if (meta?.name !== name || meta.type !== type || meta.path !== path) throw denDocumentClientError('fileMismatch')
         const { size, version } = meta
         if (!denDocumentVersion(version)) throw denDocumentClientError('fileReadFailed')
-        if (!Number.isSafeInteger(size) || size < 0 || size > (type === 'note' ? DEN_NOTE_LIMIT : DEN_PDF_LIMIT)) throw denDocumentClientError('fileSize')
+        if (!Number.isSafeInteger(size) || size < 0 || size > denFileByteLimit(type)) throw denDocumentClientError('fileSize')
         return { name, size, lastModified: version,
           async arrayBuffer() {
             checkRead()
@@ -12944,24 +13376,10 @@ async function denPickLocalDocument(nativeDocument, browserPreview, { signal, ty
 
 
 
-// A FileList gives us only a snapshot; it is never turned into native path or
-// write authority. Only a direct OS picker gesture can produce a file handle.
-async function denChooseFile(env = globalThis, input, { useHandle = true, noteOnly = false, onFallback, signal } = {}) {
+// A browser FileList provides a one-off read-only snapshot. A local path can
+// only come from the separate Desktop document chooser.
+async function denChooseFile(_env, input, { signal } = {}) {
   if (signal?.aborted) return null
-  if (useHandle && typeof env.showOpenFilePicker === 'function') {
-    try {
-      const [handle] = await env.showOpenFilePicker({ types: noteOnly ? [DEN_FILE_FILTERS[0]] : DEN_FILE_FILTERS, multiple: false,
-        id: 'desk-academic-file', startIn: 'documents', excludeAcceptAllOption: false })
-      if (signal?.aborted || !handle || !denFileType(handle.name) || (noteOnly && denFileType(handle.name) !== 'note')) return null
-      return { handle, name: handle.name }
-    } catch (error) {
-      if (error?.name === 'AbortError') return null
-      // Once the native picker consumes the click, opening a second picker
-      // automatically can fail (or surprise the user). Report why instead.
-      if (!noteOnly && ['SecurityError', 'NotSupportedError', 'NotAllowedError', 'TypeError'].includes(error?.name)) onFallback?.()
-      throw error
-    }
-  } else if (noteOnly) return null
   if (!input || typeof input.click !== 'function') return null
   return new Promise(resolve => {
     const finish = value => {
@@ -12980,20 +13398,6 @@ async function denChooseFile(env = globalThis, input, { useHandle = true, noteOn
     input.value = ''
     try { input.click() } catch { cancel() }
   })
-}
-
-async function denPrepareFileGrant(grant) {
-  if (!grant?.handle || denFileType(grant.name) !== 'note') return grant
-  const { handle } = grant
-  let writeGranted = false
-  try {
-    if (typeof handle.createWritable === 'function') {
-      writeGranted = typeof handle.requestPermission === 'function'
-        ? await handle.requestPermission({ mode: 'readwrite' }) === 'granted'
-        : typeof handle.queryPermission === 'function' && await handle.queryPermission({ mode: 'readwrite' }) === 'granted'
-    }
-  } catch { /* The document can still be opened. Do not write automatically. */ }
-  return { ...grant, writeGranted }
 }
 
 // Only accept an explicitly chosen, relative workspace file and retain the
@@ -13018,7 +13422,7 @@ function denMakeWorkspaceReader(source, readBytes, signal, readStat) {
       if (!probe?.ok) throw Error('read-unavailable')
       if (probe.value?.version === cached.lastModified && (probe.value?.bytes === undefined || probe.value.bytes === cached.size)) return cached
     }
-    const limit = type === 'pdf' ? DEN_PDF_LIMIT : DEN_NOTE_LIMIT
+    const limit = denFileByteLimit(type)
     const chunk = 1024 * 1024
     let data, revision
     for (let offset = 0;;) {
@@ -13058,13 +13462,18 @@ function createDenFileQuoteRouter() {
     available,
     register(sessionId, insert) {
       if (typeof sessionId !== 'string' || !sessionId || typeof insert !== 'function') return () => {}
-      slots.set(sessionId, insert)
+      const slot = { insert }
+      slots.set(sessionId, slot)
       refresh()
-      return () => { if (slots.get(sessionId) === insert) { slots.delete(sessionId); refresh() } }
+      return () => { if (slots.get(sessionId) === slot) { slots.delete(sessionId); refresh() } }
     },
-    insert(sessionId, quote) {
-      if (!quote || typeof quote.text !== 'string' || typeof quote.source !== 'string') return false
-      const insert = slots.get(sessionId)
+    target(id) {
+      const slot = slots.get(id)
+      return slot ? { id, live: () => slots.get(id) === slot } : null
+    },
+    insert(sessionId, quote, target) {
+      if (!quote || typeof quote.text !== 'string' || typeof quote.source !== 'string' || (target && (target.id !== sessionId || !target.live()))) return false
+      const insert = slots.get(sessionId)?.insert
       // Quote ownership lives in the stock composer; its editing guard (busy,
       // frozen, revision) remains in force. Never use setDraft to replace text.
       try { return insert?.(`${quote.source}\n\n${quote.text}`) === true } catch { return false }
@@ -13086,8 +13495,15 @@ const denPromptFail = (reason, field = '') => {
   err.code = 'invalid'; err.reason = reason; err.field = field; throw err
 }
 function isDenPromptFilePath(path) {
-  return typeof path === 'string' && path.length > 0 && path.length <= 4096 &&
-    !DEN_PROMPT_CONTROL.test(path) && !/[\\"]/u.test(path) && !/^[a-z]:/iu.test(path) &&
+  // DSH's quoted @file token preserves path text literally: there is no
+  // quote escape, and controls are unrepresentable. No basename, normalization,
+  // filesystem resolution or authority lookup is performed on typed values.
+  return typeof path === 'string' && path.length <= 4096 && !!path.trim() && !/[\u0000-\u001f\u007f-\u009f"]/u.test(path)
+}
+
+function isDenPromptPickerPath(path) {
+  // The scoped workspace picker keeps its more restrictive traversal policy.
+  return isDenPromptFilePath(path) && !/\\/u.test(path) && !/^[a-z]:/iu.test(path) &&
     path.split('/').every(part => part.trim() !== '' && part !== '.' && part !== '..')
 }
 
@@ -13203,7 +13619,7 @@ function createDenPromptClient(win = globalThis) {
     } catch { throw fail('unavailable') }
     if (op !== 'list' && res.status === 204) return
     if (op !== 'list' || res.status !== 200 || !/^application\/json(?:;|$)/iu.test(res.headers.get('content-type') ?? '') || !res.body) {
-      throw fail(({ 400: 'invalid', 409: 'conflict', 413: 'capacity' })[res.status] ?? 'unavailable')
+      throw fail(({ 400: 'invalid', 409: 'conflict', 413: 'capacity', 423: 'read-only' })[res.status] ?? 'unavailable')
     }
     const reader = res.body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true })
     let length = 0, text = '', done = false
@@ -13218,11 +13634,14 @@ function createDenPromptClient(win = globalThis) {
       const items = JSON.parse(text + decoder.decode())
       if (!Array.isArray(items) || items.length > 2048) throw fail('unavailable')
       const ids = new Set()
-      return items.map(row => {
+      const result = items.map(row => {
         const item = validateDenPromptItem(row)
         if (item.rev < 1 || ids.has(item.id)) throw fail('unavailable')
         ids.add(item.id); return item
       })
+      const skipped = Number(res.headers.get('x-koishi-desk-prompts-skipped'))
+      if (Number.isInteger(skipped) && skipped > 0 && skipped + result.length <= 2048) Object.defineProperty(result, 'skipped', { value: skipped })
+      return result
     } catch { throw fail('unavailable') }
     finally { if (!done) void reader.cancel().catch(() => {}); reader.releaseLock() }
   }
@@ -13233,10 +13652,10 @@ function createDenPromptClient(win = globalThis) {
 
 
 const DEN_PROMPT_FORM_WORDS = {
-  zh: { remove: '移除字段', title: '名称', body: '正文', field: '字段', fields: '字段设置', type: '类型', text: '文本', file: '文件', required: '必填', optional: '可选', fallback: '默认值', scope: '范围', global: '全局', workspace: '当前工作区', pinned: '置顶', save: '保存', cancel: '取消', copy: '另存副本', copySuffix: '（副本）', insert: '插入草稿', preview: '预览', choose: '选择文件', parent: '上一级', close: '关闭', emptyList: '没有文件', loading: '加载中', retry: '重试', browseError: '无法列出文件', saveError: '无法保存', conflict: '模板已变更，可另存副本', variable: '设为字段', fieldName: '字段名称', apply: '应用', wrap: '包为可选段', badSelection: '请先在正文中选中段落',
-    errors: { unused: '正文中未使用该字段', item: '模板无效', id: '模板标识无效', title: '请填写有效名称（最多 200 字）', body: '正文为空或过长', scope: '工作区无效', syntax: '字段括号不匹配', name: '字段名无效', fieldLimit: '最多 32 个字段', fields: '字段定义不匹配', path: '需要可引用的工作区相对路径', required: '请填写', value: '字段值无效', length: '生成的正文过长', empty: '没有可插入的内容' } },
-  en: { remove: 'Remove field', title: 'Name', body: 'Body', field: 'Field', fields: 'Fields', type: 'Type', text: 'Text', file: 'File', required: 'Required', optional: 'Optional', fallback: 'Default value', scope: 'Scope', global: 'Global', workspace: 'Current workspace', pinned: 'Pinned', save: 'Save', cancel: 'Cancel', copy: 'Save as copy', copySuffix: ' (copy)', insert: 'Insert into draft', preview: 'Preview', choose: 'Choose file', parent: 'Parent folder', close: 'Close', emptyList: 'No files', loading: 'Loading', retry: 'Retry', browseError: 'Could not list files', saveError: 'Could not save', conflict: 'Template changed; save as a copy', variable: 'Make field', fieldName: 'Field name', apply: 'Apply', wrap: 'Wrap optional section', badSelection: 'Select a passage in the body first',
-    errors: { unused: 'Field not used in body', item: 'Invalid template', id: 'Invalid template ID', title: 'Enter a name (up to 200 characters)', body: 'Body is empty or too long', scope: 'Invalid workspace', syntax: 'Unmatched field brackets', name: 'Invalid field name', fieldLimit: 'Up to 32 fields', fields: 'Field definitions do not match', path: 'Expected a quotable workspace-relative path', required: 'Required', value: 'Invalid value', length: 'Rendered text is too long', empty: 'Nothing to insert' } },
+  zh: { remove: '移除字段', title: '名称', body: '正文', field: '字段', fields: '字段设置', type: '类型', text: '文本', file: '文件', required: '必填', optional: '可选', fallback: '默认值', scope: '范围', global: '全局', workspace: '当前工作区', pinned: '置顶', save: '保存', cancel: '取消', copy: '另存副本', copySuffix: '（副本）', insert: '插入草稿', preview: '预览', choose: '选择文件', parent: '上一级', close: '关闭', emptyList: '没有文件', loading: '加载中', retry: '重试', browseError: '无法列出文件', saveError: '无法保存', conflict: '模板已变更，可另存副本', readOnly: '模板库只读', variable: '设为字段', fieldName: '字段名称', apply: '应用', wrap: '包为可选段', badSelection: '请先在正文中选中段落',
+    errors: { unused: '正文中未使用该字段', item: '模板无效', id: '模板标识无效', title: '请填写有效名称（最多 200 字）', body: '正文为空或过长', scope: '工作区无效', syntax: '字段括号不匹配', name: '字段名无效', fieldLimit: '最多 32 个字段', fields: '字段定义不匹配', path: '路径不能包含引号或控制字符', required: '请填写', value: '字段值无效', length: '生成的正文过长', empty: '没有可插入的内容' } },
+  en: { remove: 'Remove field', title: 'Name', body: 'Body', field: 'Field', fields: 'Fields', type: 'Type', text: 'Text', file: 'File', required: 'Required', optional: 'Optional', fallback: 'Default value', scope: 'Scope', global: 'Global', workspace: 'Current workspace', pinned: 'Pinned', save: 'Save', cancel: 'Cancel', copy: 'Save as copy', copySuffix: ' (copy)', insert: 'Insert into draft', preview: 'Preview', choose: 'Choose file', parent: 'Parent folder', close: 'Close', emptyList: 'No files', loading: 'Loading', retry: 'Retry', browseError: 'Could not list files', saveError: 'Could not save', conflict: 'Template changed; save as a copy', readOnly: 'The template library is read-only', variable: 'Make field', fieldName: 'Field name', apply: 'Apply', wrap: 'Wrap optional section', badSelection: 'Select a passage in the body first',
+    errors: { unused: 'Field not used in body', item: 'Invalid template', id: 'Invalid template ID', title: 'Enter a name (up to 200 characters)', body: 'Body is empty or too long', scope: 'Invalid workspace', syntax: 'Unmatched field brackets', name: 'Invalid field name', fieldLimit: 'Up to 32 fields', fields: 'Field definitions do not match', path: 'Path cannot contain quotation marks or control characters', required: 'Required', value: 'Invalid value', length: 'Rendered text is too long', empty: 'Nothing to insert' } },
 }
 const DEN_PROMPT_FORMS_STYLE = `
 .kden-prompt-form{min-width:0;container-type:inline-size;display:flex;flex-direction:column;gap:0;margin:0;text-align:start;font:inherit;color:var(--dsw-alias-label-primary)}
@@ -13337,7 +13756,7 @@ function createDenPromptForms(React) {
         await onSave(validateDenPromptItem({ ...next, fields }))
       } catch (err) {
         if (err?.code === 'conflict') { setConflict(true); setError('') }
-        else setError(denPromptError(err, w))
+        else setError(err?.code === 'read-only' ? w.readOnly : denPromptError(err, w))
       } finally { locked.current = false; setBusy(false) }
     }
     const scope = workspaceId || draft.workspaceId
@@ -13365,7 +13784,7 @@ function createDenPromptForms(React) {
         if (task.signal.aborted) return
         const rows = await listFiles(path, task.signal)
         if (!Array.isArray(rows)) throw Error()
-        const entries = rows.filter(r => r && (r.type === 'directory' || r.type === 'file') && isDenPromptFilePath(r.name) && !r.name.includes('/') && isDenPromptFilePath(path ? path + '/' + r.name : r.name))
+        const entries = rows.filter(r => r && (r.type === 'directory' || r.type === 'file') && isDenPromptPickerPath(r.name) && !r.name.includes('/') && isDenPromptPickerPath(path ? path + '/' + r.name : r.name))
           .sort((a, b) => Number(b.type === 'directory') - Number(a.type === 'directory') || a.name.localeCompare(b.name))
         if (!task.signal.aborted) setState({ path, tries, entries })
       }).catch(() => { if (!task.signal.aborted) setState({ path, tries, failed: true }) })
@@ -13670,7 +14089,7 @@ function createDenPromptPicker(React, deps) {
     const back=()=>{if(view==='list')close(true);else if(view==='delete')setView('manage');else{restore.current=view==='manage'?'manage':view==='sources'?'add':null;root()}}
     const edit=(it)=>{setItem(it);setError('');setView('edit')}
     const save=async value=>{await deps.client.save(value);if(alive.current){root();void load(true)}}
-    const mutate=async fn=>{if(once.current)return;once.current=true;setBusy(true);try{await fn();if(alive.current){root();await load()}}catch(e){if(alive.current)setError(e.code==='conflict'?'conflict':'save')}finally{once.current=false;if(alive.current)setBusy(false)}}
+    const mutate=async fn=>{if(once.current)return;once.current=true;setBusy(true);try{await fn();if(alive.current){root();await load()}}catch(e){if(alive.current)setError(e.code==='conflict'?'conflict':e.code==='read-only'?'readOnly':'save')}finally{once.current=false;if(alive.current)setBusy(false)}}
     const insert=(it,text)=>{if(!alive.current)return false;if(phase!=='plain'){setError('locked');return false}if(!denInsertPrompt(target.current,inputActions,text)){setError('stale');setStale(true);return false}alive.current=false;close('inserted');void deps.client.used(it).catch(()=>{});return true}
     const pick=it=>{if(!it)return;setItem(it);if(it.fields.length){setView('fill');return}insert(it,it.body)}
     // The Session editor retains its selection when focus leaves it. This explicit
@@ -13687,7 +14106,7 @@ function createDenPromptPicker(React, deps) {
     const key=e=>{if(e.isComposing||e.nativeEvent?.isComposing||e.keyCode===229)return;if(e.defaultPrevented)return;if(e.key==='Escape'){e.preventDefault();e.stopPropagation();back();return}if((view==='sources'||view==='manage'||(view==='list'&&emptyLibrary))&&['ArrowDown','ArrowUp'].includes(e.key)&&!e.metaKey&&!e.ctrlKey&&!e.altKey){const buttons=Array.from(panel.current.querySelectorAll('.kden-prompt-command:not(:disabled)'));const at=buttons.indexOf(e.target);if(at!==-1){e.preventDefault();e.stopPropagation();buttons[(at+(e.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length].focus()}return}if(view!=='list'||e.target!==search.current||e.metaKey||e.ctrlKey||e.altKey||e.shiftKey||e.repeat&&e.key==='Enter')return;if(['ArrowUp','ArrowDown','Enter'].includes(e.key)){e.preventDefault();e.stopPropagation();if(e.key==='Enter')pick(rows[idx]);else{const i=Math.max(0,Math.min(rows.length-1,idx+(e.key==='ArrowUp'?-1:1)));setCursor(i);panel.current?.querySelector(`[data-row="${i}"]`)?.scrollIntoView({block:'nearest'})}}}
     if(!visible)return null
     const title={list:L('提示词库','Templates'),sources:L('新建模板','New template'),edit:item?.rev?L('编辑模板','Edit template'):L('新建模板','New template'),fill:item?.title,history:L('从对话收藏','Save from conversation'),manage:item?.title,delete:L('删除模板？','Delete template?')}[view]
-    const msg={locked:L('输入框暂不可插入','Composer currently unavailable for insertion'),load:L('模板库读取失败','Could not read library'),savedReload:L('模板已保存，列表未能刷新','Template saved, but the list could not refresh'),save:L('保存失败','Could not save'),conflict:L('模板已在别处修改','Template changed elsewhere'),stale:request.span?L('插入位置已失效，请在原输入框重新调用 /tpl。','Insertion expired. Reopen /tpl in the original composer.'):L('未插入。可改用原输入框目前的光标位置。','Not inserted. You can use the original composer’s current caret instead.')}
+    const msg={locked:L('输入框暂不可插入','Composer currently unavailable for insertion'),load:L('模板库读取失败','Could not read library'),savedReload:L('模板已保存，列表未能刷新','Template saved, but the list could not refresh'),save:L('保存失败','Could not save'),readOnly:L('模板库只读','The template library is read-only'),conflict:L('模板已在别处修改','Template changed elsewhere'),stale:request.span?L('插入位置已失效，请在原输入框重新调用 /tpl。','Insertion expired. Reopen /tpl in the original composer.'):L('未插入。可改用原输入框目前的光标位置。','Not inserted. You can use the original composer’s current caret instead.')}
     const sourceActions=()=>h('div',{className:'kden-prompt-nav'},
       command(L('空白模板','Blank template'),'file',()=>edit(denNewPrompt(workspaceId))),
       command(L('从当前草稿','From draft'),'draft',()=>edit(denNewPrompt(workspaceId,draft)),{disabled:!draft?.trim()}),
@@ -13724,7 +14143,7 @@ function createDenPromptPicker(React, deps) {
     else if(view==='fill')content=h(Fill,{key:item.id,item,sessionId,locale:deps.locale(),listFiles:canList&&deps.workspaceFiles?listFiles:undefined,onInsert:text=>insert(item,text),onCancel:root})
     else if(view==='delete')content=h(React.Fragment,null,h('p',{className:'kden-prompt-status'},item.title),h('footer',{className:'kden-prompt-footer'},bn(L('取消','Cancel'),back),bn(L('删除','Delete'),()=>mutate(()=>deps.client.remove(item)),{disabled:busy,className:'kden-btn kden-danger'})))
     return deps.createPortal(h('section',{ref:panel,role:'dialog','aria-label':title,className:'kden-prompt-pop',style:layout,onKeyDown:key,onClick:e=>e.stopPropagation()},
-      h('style',null,DEN_PROMPT_SURFACE_CSS),toolbar,h('div',{className:'kden-prompt-content',key:view},notice,content),
+      h('style',null,DEN_PROMPT_SURFACE_CSS),toolbar,h('div',{className:'kden-prompt-content',key:view},notice,view==='list'&&items.skipped>0&&h('p',{className:'kden-prompt-status',role:'status'},L(`已跳过 ${items.skipped} 条无效模板`,`Skipped ${items.skipped} invalid templates`)),content),
       view==='list'&&matching&&denPromptExcerpt(rows[idx])&&h('div',{className:'kden-prompt-previewline'},denPromptExcerpt(rows[idx]))),document.body)
 
   }
@@ -13758,7 +14177,9 @@ function createDenPromptPicker(React, deps) {
 
 const DEN_FILE_ZH = {
   fileMissing: '找不到文件', file: '文件', fileBrowse: '本机文件…', fileBrowsePdf: '打开 PDF…', fileBrowseNote: '打开 Markdown…', fileEditLocal: '选取本机原件编辑', openWorkspaceFile: '打开工作区文件', fileParent: '上一级', openFile: '打开本地文件', reopenFile: '重新选择文件', fileReload: '重新读取', fileSave: '保存',
-  fileDirty: '未保存', fileSaving: '保存中', fileReadOnly: '只读预览', fileAuthorize: '允许编辑', fileUnavailable: '文件未打开',
+  fileRetrySave: '重试保存', fileSaveCopy: '保存副本…', fileCopyFailed: '无法导出副本，草稿仍保留', filePathNotStored: '未能保存文件位置',
+  fileQuoteTooLong: '选区过长，请缩小范围后再引用', fileLinkUnavailable: '无法打开此链接', noteMdImageTooLarge: '图片超过 2 MiB',
+  fileDirty: '未保存', fileSaving: '保存中', fileReadOnly: '只读预览', fileUnavailable: '文件未打开',
   fileSystem: '本机', fileWorkspace: '工作区预览', fileChoosePreview: '预览本机文件…', filePickerUnavailable: '此窗口不支持本机文件授权',
   fileSize: '文件过大', fileChanged: '文件已变化', fileFormat: '文件格式不支持', fileMismatch: '请选择原文件',
   fileConflict: '磁盘文件已修改', fileBusy: '文件正忙，尚未保存', fileReadFailed: '无法读取文件', fileWriteDenied: '无法写入原文件',
@@ -13772,7 +14193,9 @@ const DEN_FILE_ZH = {
 }
 const DEN_FILE_EN = {
   fileMissing: 'File not found', file: 'File', fileBrowse: 'Browse files…', fileBrowsePdf: 'Open PDF…', fileBrowseNote: 'Open Markdown…', fileEditLocal: 'Choose local original to edit', openWorkspaceFile: 'Open workspace file', fileParent: 'Parent directory', openFile: 'Open local file', reopenFile: 'Choose file again', fileReload: 'Reload file', fileSave: 'Save',
-  fileDirty: 'Unsaved', fileSaving: 'Saving', fileReadOnly: 'Read-only preview', fileAuthorize: 'Allow editing', fileUnavailable: 'File not open',
+  fileRetrySave: 'Retry save', fileSaveCopy: 'Save a copy…', fileCopyFailed: 'Could not export a copy; your draft is still here', filePathNotStored: 'Could not store the file location',
+  fileQuoteTooLong: 'Selection is too long; select less text and try again', fileLinkUnavailable: 'Could not open this link', noteMdImageTooLarge: 'Image exceeds 2 MiB',
+  fileDirty: 'Unsaved', fileSaving: 'Saving', fileReadOnly: 'Read-only preview', fileUnavailable: 'File not open',
   fileSystem: 'On this device', fileWorkspace: 'Workspace preview', fileChoosePreview: 'Preview a local file…', filePickerUnavailable: 'This window cannot grant local file access',
   fileSize: 'File is too large', fileChanged: 'File changed', fileFormat: 'Unsupported file format', fileMismatch: 'Choose the original file',
   fileConflict: 'File changed on disk', fileBusy: 'File busy; not saved', fileReadFailed: 'Could not read file', fileWriteDenied: 'Could not write the original file',
@@ -13796,15 +14219,44 @@ const DEN_FILE_STYLE = `
 
 // A quote, like an edit, belongs to the precise draft the editor displayed.
 // Recheck its owner and revision at submission, not just while rendering a button.
-function denCaptureNoteQuote(file, value, expected, read) {
+function denCaptureNoteQuote(file, value, expected, read, owner = () => true) {
   if (!expected?.opened || expected !== read()) return null
+  const live = () => {
+    const now = read()
+    // Status transitions publish a new object, not a new selection. PDFs
+    // instead belong to the precise rendered frame supplied by the reader.
+    return owner() && (value?.live?.() ?? true) && (now === expected || (file.type === 'note' && now?.opened &&
+      now.id === expected.id && now.bindingGeneration === expected.bindingGeneration && now.contentRevision === expected.contentRevision && now.text === expected.text && now.readOnly === expected.readOnly))
+  }
+  if (!live() || typeof value?.text !== 'string' || !value.text.trim()) return null
+  if (value.text.length > DEN_FILE_QUOTE_LIMIT) return { tooLong: true, live }
   const quote = denFileQuote(file, value)
-  return quote && { quote, live: () => expected === read() }
+  return quote && { quote, live }
 }
 
-function denNoteWorkspaceMode(record, canRead, canStat, hasWorkspaceRoot) {
-  if (record.boundLocalPath) return 'note' // Native grant covers only this file.
-  return !canRead ? 'hidden' : canStat && hasWorkspaceRoot ? 'linked' : 'note'
+function denOfferDraftDownload(document, draft) {
+  const window = document?.defaultView, URL = window?.URL
+  if (!draft || denFileType(draft.name) !== 'note' || typeof draft.text !== 'string' || !URL?.createObjectURL) return false
+  let href, anchor
+  try {
+    href = URL.createObjectURL(new window.Blob([draft.text], { type: 'text/markdown' }))
+    anchor = document.createElement('a')
+    anchor.download = draft.name.replace(/(\.md|\.markdown)$/iu, ' - copy$1')
+    anchor.href = href
+    document.body.append(anchor)
+    anchor.click()
+    return true
+  } catch { return false }
+  finally {
+    anchor?.remove()
+    if (href) window.setTimeout(() => URL.revokeObjectURL(href), 1000)
+  }
+}
+
+function denNoteWorkspaceMode(record, canRead, canStat, hasWorkspaceScope) {
+  // Native I/O does not itself grant scoped workspace access. A verified
+  // matching original may continue to use permission already granted by DSH.
+  return canRead && canStat && hasWorkspaceScope ? 'linked' : (record.boundLocalPath || canRead) ? 'note' : 'hidden'
 }
 
 function denSheetCommandRegistration(registry, sheetId) {
@@ -13833,7 +14285,7 @@ function createDenFileView(React, { runtime, quoteRouter, sessionList, actions, 
   const emptySnapshot = () => empty
   const btn = (label, content, onClick, disabled, options) => h('button', { type: 'button', className: 'kden-btn', title: label, 'aria-label': label, onClick, disabled, ...options }, content)
 
-  function WorkspaceBinding({ board, visible, useSessionAccess }) {
+  function WorkspaceBinding({ board, visible, request, useSessionAccess }) {
     const source = board.file.source
     const allowed = useSessionAccess(source.sessionId, 'workspaceFiles/readBytes')
     const [activated, setActivated] = useState(visible)
@@ -13846,27 +14298,30 @@ function createDenFileView(React, { runtime, quoteRouter, sessionList, actions, 
       if (view?.getSnapshot()?.opened) return
       void runtime.bind(board, { reader })
       return () => { controller.abort(); runtime.releaseWorkspace(board.id, reader) }
-    }, [allowed, activated, source.sessionId, source.path])
+    }, [allowed, activated, request, source.sessionId, source.path])
     return null
   }
   function LinkedNote({ source, ...props }) {
     const lease = useRef(null)
     useLayoutEffect(() => {
+      if (!props.visible) return
       const controller = new AbortController(); lease.current = controller
       return () => { controller.abort(); lease.current = null }
-    }, [])
+    }, [props.visible])
     return h(Note, { ...props,
-      loadEmbed: ({ target }, signal) => lease.current && denLoadNoteRaster(workspaceFiles, source, target,
+      loadEmbed: ({ target }, signal) => props.visible && lease.current && denLoadNoteRaster(workspaceFiles, source, target,
         signal ? AbortSignal.any([signal, lease.current.signal]) : lease.current.signal),
       onOpenLink: link => {
         const signal = lease.current?.signal
-        if (!signal) return false
+        if (!signal || !props.visible) return false
         if (link.kind === 'https') return props.onOpenLink(link)
+        const live = props.owner()
         void denVerifyNoteLink(workspaceFiles, source, link.target, link.kind !== 'local', signal).then(target => {
-          if (!target || signal.aborted) return
+          if (!live() || signal.aborted) return
+          if (!target) { props.onLinkFailure(); return }
           const name = target.path.split('/').at(-1)
-          actions.openFile({ name, type: denFileType(name), source: target })
-        }).catch(() => {})
+          if (!actions.openFile({ name, type: denFileType(name), source: target })) props.onLinkFailure()
+        }).catch(() => { if (live() && !signal.aborted) props.onLinkFailure() })
         return true
       },
     })
@@ -13876,10 +14331,12 @@ function createDenFileView(React, { runtime, quoteRouter, sessionList, actions, 
     const canStat = useSessionAccess(source.sessionId, 'workspaceFiles/stat')
     // Revoke the note projection and any cached embeds before the reader's
     // passive cleanup. A separately picked original grants only its own bytes.
-    const mode = denNoteWorkspaceMode(props.record, canRead, canStat, workspaceFiles && source.root)
+    const nativePath = props.record.boundLocalPath
+    const scoped = workspaceFiles && denNoteWorkspaceScope(source, nativePath)
+    const mode = denNoteWorkspaceMode(props.record, canRead, canStat, scoped)
     if (mode === 'hidden') return h('div', { className: 'kden-file-placeholder' }, props.t('fileUnavailable'))
     return mode === 'linked'
-      ? h(LinkedNote, { key: JSON.stringify([source.sessionId, source.path, source.root]), source, ...props }) : h(Note, props)
+      ? h(LinkedNote, { key: JSON.stringify([source.sessionId, source.path, source.root, nativePath]), source: { ...source, nativePath }, ...props }) : h(Note, props)
   }
   return function DenFileView({ board, ownerBoardId = board.id, visible, t, useSessionAccess, render }) {
     const view = runtime.view(board)
@@ -13892,25 +14349,31 @@ function createDenFileView(React, { runtime, quoteRouter, sessionList, actions, 
     // Keep the outer header and its focused select in place. A sheet switch
     // replaces only its document view and clears quote/picker UI from the old one.
     const sheetId = board.id
+    const viewTicket = useRef(null)
+    useLayoutEffect(() => {
+      const ticket = {}
+      viewTicket.current = visible ? ticket : null
+      return () => { if (viewTicket.current === ticket) viewTicket.current = null }
+    }, [sheetId, visible, readCurrent])
+    const owner = () => { const ticket = viewTicket.current; return () => !!ticket && viewTicket.current === ticket }
     const current = transient.id === sheetId ? transient : { id: sheetId }
     if (current !== transient) setTransient(current)
-    const { selection, failure, noteState, destination = '', choosing = false } = current
+    const { selection, failure, noteState, destination, choosing = false, retryRead = 0 } = current
     const liveNote = noteState?.read === readCurrent && noteState.live() ? noteState : null
-    const share = current.share?.live() && (board.file.type !== 'note' || liveNote) ? current.share : null
+    const share = current.share?.live() ? current.share : null
     // A raw preview cannot edit. A draft already owned by the file runtime
     // still needs its normal save/re-authorization actions after an editor error.
     const canWriteNote = () => {
-      const latest = readCurrent()
-      return latest === record && liveNote?.live() && latest.dirty && !latest.readOnly && !latest.conflict
+      return visible && record === readCurrent() && record.dirty && record.writeReady && !record.loading && !record.saving
     }
     const setField = (key, value) => setTransient(old => old.id === sheetId && old[key] !== value ? { ...old, [key]: value } : old)
-    const setSelection = (value, expected) => setField('selection', value && denCaptureNoteQuote(board.file, value, expected, readCurrent))
+    const setSelection = (value, expected) => setField('selection', value && denCaptureNoteQuote(board.file, value, expected, readCurrent, owner()))
     const setShare = value => setField('share', value)
     const setFailure = value => setField('failure', value)
     const setDestination = value => setField('destination', value)
     const setChoosing = value => setField('choosing', value)
     const onNoteState = state => setTransient(old => old.id === sheetId
-      ? { ...old, noteState: state && { ...state, read: readCurrent }, selection: null, share: null } : old)
+      ? { ...old, noteState: state && { ...state, read: readCurrent }, ...(!state && { selection: null, share: null }) } : old)
     const boardPicker = useRef(null)
     const reopenButton = useRef(null), restorePickerFocus = useRef(false)
     useLayoutEffect(() => () => {
@@ -13921,15 +14384,15 @@ function createDenFileView(React, { runtime, quoteRouter, sessionList, actions, 
     const ids = useSyncExternalStore(quoteRouter.available.subscribe, quoteRouter.available.getSnapshot)
     const catalog = useSyncExternalStore(fn => sessionList.subscribe(fn), () => sessionList.getSnapshot())
     const selectable = ids.filter(id => catalog.byId?.[id])
-    const quote = liveNote && selection?.live() ? selection : null
+    const quote = visible && liveNote && selection?.live() ? selection : null
     const cancelPicker = () => { boardPicker.current?.abort(); boardPicker.current = null; restorePickerFocus.current = true; setChoosing(false) }
     const choose = async (editOriginal = false) => {
       if (boardPicker.current) return
-      const expected = readCurrent()
+      const expected = readCurrent(), liveOwner = owner()
       const pending = new AbortController(); boardPicker.current = pending; setChoosing(true); setFailure(null)
       try {
         const grant = await chooseLocalFile(input.current, { signal: pending.signal, type: board.file.type, editOriginal })
-        if (pending.signal.aborted || expected !== readCurrent() || (editOriginal && !liveNote?.live())) { void grant?.release?.(); return }
+        if (pending.signal.aborted || !liveOwner() || expected !== readCurrent() || (editOriginal && !liveNote?.live())) { void grant?.release?.(); return }
         if (!grant) { restorePickerFocus.current = true; return }
         // The selection is committed. Stop advertising picker cancellation while reading it.
         setChoosing(false)
@@ -13937,7 +14400,7 @@ function createDenFileView(React, { runtime, quoteRouter, sessionList, actions, 
         // Once selected, the transaction belongs to this exact Sheet; changing
         // the visible Sheet while the read is pending must not redirect it.
         const ok = await actions.rebindPickedFile(ownerBoardId, sheetId, grant, editOriginal)
-        if (!ok && !pending.signal.aborted) setFailure(runtime.view(board)?.getSnapshot()?.error ?? 'fileReadFailed')
+        if (!ok && !pending.signal.aborted) setFailure(readCurrent()?.error ?? 'fileReadFailed')
       } catch (error) {
         if (!pending.signal.aborted) { restorePickerFocus.current = true; setFailure(error?.code ?? 'fileReadFailed') }
       }
@@ -13949,7 +14412,7 @@ function createDenFileView(React, { runtime, quoteRouter, sessionList, actions, 
         reopenButton.current?.focus({ preventScroll: true })
       }
     }, [choosing, visible])
-    useEffect(() => { setSelection(null); setShare(null) }, [record.bytes, record.opened])
+    useEffect(() => { setSelection(null); setShare(null) }, [record.bytes, record.opened, visible])
     useEffect(() => {
       const node = shareDialog.current
       if (!share || !node) return
@@ -13957,22 +14420,35 @@ function createDenFileView(React, { runtime, quoteRouter, sessionList, actions, 
       return () => { if (node.open) node.close() }
     }, [share])
     const offer = (value = quote) => {
-      if (!value?.live() || !selectable.length || (board.file.type === 'note' && !liveNote?.live())) return
+      if (!value?.live() || !visible || (board.file.type === 'note' && !liveNote?.live())) return
+      if (value.tooLong) { setFailure('fileQuoteTooLong'); return }
+      if (!selectable.length) return
       setFailure(null)
-      setDestination(selectable.includes(actions.hostSelected()) ? actions.hostSelected() : selectable[0])
+      setDestination(quoteRouter.target(selectable.includes(actions.hostSelected()) ? actions.hostSelected() : selectable[0]))
       setShare(value)
     }
     const send = event => {
       event.preventDefault()
-      if (!share?.live() || (board.file.type === 'note' && !liveNote?.live()) || !selectable.includes(destination) || !quoteRouter.insert(destination, share.quote)) { setFailure('fileSendFailed'); return }
-      setShare(null); setFailure(null); actions.routeSession(destination)
+      if (!visible || !share?.live() || (board.file.type === 'note' && !liveNote?.live()) || !selectable.includes(destination?.id) || !quoteRouter.insert(destination.id, share.quote, destination)) { setFailure('fileSendFailed'); return }
+      setShare(null); setFailure(null); actions.routeSession(destination.id)
     }
     const port = useMemo(() => denNoteDocumentPort(runtime, sheetId, readCurrent), [sheetId, readCurrent])
     const registerCommands = useMemo(() => denSheetCommandRegistration(noteCommands, sheetId), [sheetId])
     const noteProps = { ...port, record, t, visible, showStatus: false, onState: onNoteState, onSelection: setSelection,
       ...denNotePreferenceProps(board.file, prefs),
       notePositions, registerCommands, maxBytes: DEN_NOTE_LIMIT, onLimit: () => setFailure('fileSize'), onBlocked: () => setFailure('noteEditBlocked'),
-      onOpenLink: link => link.kind === 'https' && /^https?:\/\//iu.test(link.target) && Boolean(actions.openWeb(link.target)),
+      owner, onLinkFailure: () => setFailure('fileLinkUnavailable'),
+      onOpenLink: link => {
+        if (!owner()() || record !== readCurrent()) return false
+        if (link.kind === 'https') return /^https?:\/\//iu.test(link.target) && Boolean(actions.openWeb(link.target))
+        // Only explicit modifier-click reaches native I/O; embeds use the
+        // scoped workspace provider, even on editable native originals.
+        const path = denLocalNoteLinkPath(record.boundLocalPath, link.target, link.kind !== 'local')
+        if (!path || !nativeDocument) return false
+        const name = path.split('/').at(-1), grant = nativeDocument.restore({ name, type: denFileType(name), path })
+        if (!grant || !actions.openPickedFile(grant, ownerBoardId)) { setFailure('fileLinkUnavailable'); return false }
+        return true
+      },
       onChange: (text, expected) => { const ok = port.onChange(text, expected); if (ok) setFailure(null); return ok },
     }
     const openedNote = record.opened && record.type === 'note'
@@ -13981,34 +14457,50 @@ function createDenFileView(React, { runtime, quoteRouter, sessionList, actions, 
       const document = nativeDocument?.restore(board.file)
       if (document) { setFailure(null); void runtime.bind(board, document) }
     }
-    const error = record.error || failure || liveNote?.reason
+    const reload = () => {
+      setFailure(null)
+      if (record.refreshable) return runtime.reload(board.id)
+      if (savedOriginal) return openSavedOriginal()
+      if (board.file.source) return setField('retryRead', retryRead + 1)
+      return choose()
+    }
+    const saveCopy = event => {
+      if (!visible) return
+      const draft = runtime.captureDraft(sheetId, record)
+      setFailure(denOfferDraftDownload(event.currentTarget?.ownerDocument, draft) ? null : 'fileCopyFailed')
+    }
+    const error = failure || record.error || liveNote?.reason
     const status = error || (record.saving ? 'fileSaving' : record.dirty ? 'fileDirty' : record.loading || (openedNote && !liveNote) ? 'loading' : openedNote && record.readOnly ? 'fileReadOnly' : null)
     const controls = h('div', { className: 'kden-file-head-actions' },
       status ? h('span', { role: error ? 'alert' : 'status', className: 'kden-file-head-status' + (error ? ' kden-file-head-error' : ''), title: t(status) }, t(status)) : null,
       choosing && record.opened ? btn(t('cancel'), t('cancel'), cancelPicker) : null,
-      savedOriginal && record.opened && record.recoveryPending
+      savedOriginal && record.opened && (record.recoveryPending || (record.dirty && record.readOnly))
         ? btn(t('fileReload'), t('fileReload'), openSavedOriginal, record.loading, { ref: reopenButton }) : null,
-      !board.file.path && liveNote && (liveNote.mode === 'editor' || record.dirty) && record.readOnly
-        ? record.canAuthorize ? btn(t('fileAuthorize'), t('fileAuthorize'), () => { if (liveNote.live()) void runtime.authorize(board.id) }, record.loading)
-          : nativeDocument ? btn(t('fileEditLocal'), t('fileEditLocal'), () => { if (liveNote.live()) void choose(true) }, record.loading || choosing,
-            { ref: reopenButton }) : null : null,
-      liveNote && !record.readOnly && record.dirty && !record.saving && !record.conflict
-        && (liveNote.mode === 'raw' || !record.writeReady || record.error === 'fileWriteDenied' || record.error === 'fileBusy')
-        ? btn(t('fileSave'), t('fileSave'), () => { if (canWriteNote()) void runtime.save(board.id) }) : null,
+      !board.file.path && liveNote && (liveNote.mode === 'editor' || record.dirty) && record.readOnly && nativeDocument
+        ? btn(t('fileEditLocal'), t('fileEditLocal'), () => { if (liveNote.live()) void choose(true) }, record.loading || choosing,
+          { ref: reopenButton }) : null,
+      record.dirty && !record.saving && !record.loading && (record.error || record.conflict || record.readOnly)
+        ? btn(t('fileSaveCopy'), t('fileSaveCopy'), saveCopy) : null,
+      record.dirty && !record.readOnly && !record.saving && !record.loading
+        && (record.error || record.conflict || liveNote?.mode === 'raw')
+        ? btn(t(record.error || record.conflict ? 'fileRetrySave' : 'fileSave'), t(record.error || record.conflict ? 'fileRetrySave' : 'fileSave'),
+          () => { if (canWriteNote()) { setFailure(null); void runtime.save(board.id) } }) : null,
+      record.opened && record.type === 'note' && record.error && !record.dirty && !record.loading && (record.refreshable || savedOriginal)
+        ? btn(t('fileReload'), '↻', reload) : null,
       record.conflict && record.dirty && !record.recoveryPending && !record.loading ? btn(t('fileDiscardReload'), '↻', () => actions.openBoardDialog('reloadFile', ownerBoardId, sheetId), record.saving) : null,
       record.type === 'note' && record.opened ? btn(t('fileSend'), '❝', () => offer(), !quote || !selectable.length,
         { onMouseDown: event => { if (event.button === 0) event.preventDefault() } }) : null,
       h('input', { ref: input, hidden: true, type: 'file', accept: board.file.type === 'pdf' ? '.pdf,application/pdf' : '.md,.markdown' }))
     const body = h('div', { className: 'kden-file-body' }, h('style', null, DEN_FILE_STYLE),
-      workspaceReader && board.file.source && typeof useSessionAccess === 'function' ? h(WorkspaceBinding, { key: 'reader:' + sheetId, board, visible, useSessionAccess }) : null,
+      workspaceReader && board.file.source && !board.file.path && typeof useSessionAccess === 'function' ? h(WorkspaceBinding, { key: 'reader:' + sheetId, board, visible, request: retryRead, useSessionAccess }) : null,
       !record.opened ? h('div', { className: 'kden-file-placeholder' }, choosing ? btn(t('cancel'), t('cancel'), cancelPicker)
         : record.loading ? h('span', { role: 'status' }, t('loading'))
-           : board.file.source || board.file.documentId || (board.file.path && !nativeDocument) ? t('fileUnavailable')
+           : board.file.documentId || (board.file.path && !nativeDocument) || (board.file.source && !savedOriginal && (!workspaceReader || !useSessionAccess)) ? t('fileUnavailable')
              : h('button', { ref: reopenButton, type: 'button', className: 'kden-btn',
-               onClick: savedOriginal ? openSavedOriginal : () => void choose() }, t(savedOriginal ? 'fileReload' : 'reopenFile') + ' · ' + board.file.name))
+               onClick: reload }, t(savedOriginal || board.file.source ? 'fileReload' : 'reopenFile') + ' · ' + board.file.name))
         : record.type === 'pdf' ? h(Pdf, { key: board.id, record: { ...record, page: board.file.page, zoom: board.file.zoom }, visible, t,
-          onPosition: position => actions.updateFilePosition(ownerBoardId, position, sheetId), onReload: () => record.refreshable ? runtime.reload(board.id) : savedOriginal ? openSavedOriginal() : choose(),
-          onSelection: value => offer(denCaptureNoteQuote(board.file, value, record, readCurrent)) })
+          onPosition: position => actions.updateFilePosition(ownerBoardId, position, sheetId), onReload: reload,
+          onSelection: value => offer(denCaptureNoteQuote(board.file, value, record, readCurrent, owner())) })
          : board.file.source && typeof useSessionAccess === 'function'
            ? h(WorkspaceNote, { key: sheetId, ...noteProps, source: { ...board.file.source, root: catalog.byId?.[board.file.source.sessionId]?.cwd }, useSessionAccess })
            : !board.file.source || record.boundLocalPath ? h(Note, { key: sheetId, ...noteProps })
@@ -14016,11 +14508,11 @@ function createDenFileView(React, { runtime, quoteRouter, sessionList, actions, 
       share ? h('dialog', { ref: shareDialog, className: 'kden-dialog', role: 'dialog', 'aria-modal': true, 'aria-label': t('fileSend'),
         onCancel: event => { event.preventDefault(); setShare(null) } },
         h('h2', null, t('fileSend')), h('form', { onSubmit: send },
-          h('label', null, t('fileSession'), h('select', { value: destination, onChange: event => setDestination(event.target.value) },
+          h('label', null, t('fileSession'), h('select', { value: destination?.id ?? '', onChange: event => setDestination(quoteRouter.target(event.target.value)) },
             selectable.map(id => h('option', { key: id, value: id }, catalog.byId[id]?.displayTitle || catalog.byId[id]?.title || t('untitled'))))),
           failure ? h('span', { role: 'alert' }, t(failure)) : null,
           h('div', { className: 'kden-dialog-actions' }, btn(t('cancel'), t('cancel'), () => setShare(null)),
-            h('button', { type: 'submit', disabled: !selectable.includes(destination), className: 'kden-btn kden-primary' }, t('fileSend'))))) : null)
+            h('button', { type: 'submit', disabled: !selectable.includes(destination?.id) || !destination?.live(), className: 'kden-btn kden-primary' }, t('fileSend'))))) : null)
     return render({ controls, body })
   }
 }
@@ -14033,30 +14525,54 @@ function denNativeDirectoryUnavailable(error) {
     error?.message === 'directory picker failed: directoryPicker.pick needs the native capability; the composed picker serves "browse"'
 }
 
+// The native dialog and a submitted Host write may not support cancellation.
+// Stop waiting for their UI result on abort; still observe late rejections.
+function denAwaitDirectoryResult(start, signal) {
+  if (!signal) return start()
+  if (signal.aborted) return null
+  return new Promise((resolve, reject) => {
+    const end = (finish, result) => {
+      signal.removeEventListener('abort', abort)
+      finish(result)
+    }
+    const abort = () => end(resolve, null)
+    signal.addEventListener('abort', abort, { once: true })
+    try {
+      Promise.resolve(start()).then(value => end(resolve, value), error => end(reject, error))
+    } catch (error) { end(reject, error) }
+  })
+}
+
 // supportsNative enables a native attempt; method presence alone is not a
-// capability check. pickFallback({ signal }) resolves to a Host path or null.
+// capability check. A fallback can either return a path, or own the commit UI
+// itself so its Cancel/Escape remains available during workspace creation.
 async function denPickWorkspaceDirectory({
-  uiWorkspace, createWorkspace, supportsNative, pickFallback, guard = () => true, signal,
+  uiWorkspace, createWorkspace, supportsNative, pickFallback, commitFallback, guard = () => true, signal,
 }) {
   const current = () => !signal?.aborted && guard()
   if (!current()) return null
+  const commit = async (path, ownerSignal = signal) => {
+    if (!current() || ownerSignal?.aborted || typeof path !== 'string' || !path) return null
+    // The Workspace create API does not take a caller signal. After submission,
+    // only its UI result can be retired, not the committed Host write.
+    const workspace = await denAwaitDirectoryResult(() => createWorkspace({ path }), ownerSignal)
+    return current() && !ownerSignal?.aborted ? workspace : null
+  }
+  const fallback = async () => {
+    if (!current()) return null
+    if (commitFallback) return denAwaitDirectoryResult(() => commitFallback({ signal, commit }), signal)
+    return pickFallback ? commit(await denAwaitDirectoryResult(() => pickFallback({ signal }), signal)) : null
+  }
 
   try {
+    if (!supportsNative) return await fallback()
     let path
-    if (supportsNative) {
-      try { path = await uiWorkspace.pickDirectory() }
-      catch (error) {
-        if (!pickFallback || !denNativeDirectoryUnavailable(error)) throw error
-        if (!current()) return null
-        path = await pickFallback({ signal })
-      }
-    } else path = await pickFallback?.({ signal })
-    if (!current() || typeof path !== 'string' || !path) return null
-
-    // The native chooser and Workspace create API do not take a caller signal.
-    // Once creation starts, only its UI result can be discarded, not the write.
-    const workspace = await createWorkspace({ path })
-    return current() ? workspace : null
+    try { path = await denAwaitDirectoryResult(() => uiWorkspace.pickDirectory(), signal) }
+    catch (error) {
+      if ((!pickFallback && !commitFallback) || !denNativeDirectoryUnavailable(error)) throw error
+      return await fallback()
+    }
+    return await commit(path)
   } catch (error) {
     if (!current()) return null
     throw error
@@ -14138,7 +14654,7 @@ const isAbsolutePath = path => /^(?:\/|[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/u
 function createDenDirectoryView(React) {
   const { createElement: h, useLayoutEffect, useRef, useState } = React
   const button = (text, props) => h('button', { type: 'button', className: 'kden-btn', ...props }, text)
-  return function DirectoryView({ request: { signal, onPick }, listDirectory, createDirectory, t }) {
+  return function DirectoryView({ request: { signal, onPick, onCommit }, listDirectory, createDirectory, focusFence, t }) {
     const dialog = useRef(null)
     const cancelButton = useRef(null)
     const folderInput = useRef(null)
@@ -14152,19 +14668,20 @@ function createDenDirectoryView(React) {
     const [hidden, setHidden] = useState(false)
     const [folder, setFolder] = useState(null)
     const [creating, setCreating] = useState(false)
+    const [committing, setCommitting] = useState(false)
     const [createError, setCreateError] = useState(null)
     const [pathOnly, setPathOnly] = useState(false)
     const listing = view.child ?? view.level
     const shownLevel = view.scan?.base ?? view.level
     const shownChild = view.scan?.base ? null : view.child
     const path = draft ?? listing?.path ?? ''
-    const pickable = pathOnly ? isAbsolutePath(path) : Boolean(listing && draft === null && !view.scan)
+    const pickable = !committing && (pathOnly ? isAbsolutePath(path) : Boolean(listing && draft === null && !view.scan))
 
-    useLayoutEffect(() => { api.current = { onPick, listDirectory, createDirectory } })
+    useLayoutEffect(() => { api.current = { onPick, onCommit, listDirectory, createDirectory } })
 
     function browse(path, base = null) {
       const life = lifeRef.current
-      if (!life?.tasks.active() || life.creating) return
+      if (!life?.tasks.active() || life.creating || life.committing) return
       setView(previous => ({ ...previous, scan: { path, base }, error: null }))
       void life.tasks.run(async scanSignal => {
         const result = await api.current.listDirectory(path, scanSignal)
@@ -14186,7 +14703,7 @@ function createDenDirectoryView(React) {
       const node = dialog.current
       if (!node || signal.aborted) return
       const tasks = createDenDirectoryTasks(signal)
-      const life = { tasks, creating: false, finish(value) {
+      const life = { tasks, creating: false, committing: false, finish(value) {
         if (!tasks.active()) return
         dispose()
         setEnded(signal)
@@ -14196,13 +14713,17 @@ function createDenDirectoryView(React) {
         tasks.close()
         signal.removeEventListener('abort', onAbort)
         if (lifeRef.current === life) lifeRef.current = null
-        if (node.open) node.close()
+        if (node.open) {
+          const restoring = focusFence?.restoring
+          if (focusFence) focusFence.restoring = true
+          try { node.close() } finally { if (focusFence) focusFence.restoring = restoring }
+        }
       }
       const onAbort = () => { dispose(); setEnded(signal) }
       signal.addEventListener('abort', onAbort, { once: true })
       lifeRef.current = life
       composing.current = false
-      setView(emptyView); setDraft(null); setHidden(false); setFolder(null); setCreating(false); setCreateError(null); setPathOnly(false)
+      setView(emptyView); setDraft(null); setHidden(false); setFolder(null); setCreating(false); setCommitting(false); setCreateError(null); setPathOnly(false)
       try { node.showModal() } catch { life.finish(null); return }
       browse()
       return dispose
@@ -14216,14 +14737,29 @@ function createDenDirectoryView(React) {
     }, [listing?.path, folder === null])
 
     function pick() {
-      if (folder === null && pickable) lifeRef.current?.finish(pathOnly ? path : listing.path)
+      const life = lifeRef.current
+      if (!life?.tasks.active() || folder !== null || !pickable || life.committing) return
+      const selected = pathOnly ? path : listing.path
+      const commit = api.current.onCommit
+      if (typeof commit !== 'function') { life.finish(selected); return }
+      life.committing = true
+      setCommitting(true); setCreateError(null)
+      void life.tasks.run(commitSignal => commit(selected, commitSignal), result => life.finish(result), () => {
+        life.committing = false
+        setCommitting(false)
+        setCreateError('failed')
+      })
     }
     function cancel() {
-      if (folder === null) lifeRef.current?.finish(null)
-      else if (!lifeRef.current?.creating) { setFolder(null); setCreateError(null) }
+      const life = lifeRef.current
+      if (folder === null || life?.creating) life?.finish(null)
+      else { setFolder(null); setCreateError(null) }
     }
     function changePath(event) {
-      lifeRef.current?.tasks.cancel()
+      const life = lifeRef.current
+      if (!life?.tasks.active() || life.committing) return
+      life.tasks.cancel()
+      setCreateError(null)
       setView(previous => ({ ...previous, scan: null, error: pathOnly ? previous.error : null }))
       const value = event.target.value
       setDraft(value === listing?.path ? null : value)
@@ -14269,7 +14805,7 @@ function createDenDirectoryView(React) {
       const rows = level.entries.filter(row => hidden || !row.hidden || row.path === activePath)
       return h('ul', { className: 'kden-directory-level', 'aria-label': level.path }, rows.length ? rows.map(row =>
         h('li', { key: row.path }, button([h('span', { key: 'name', dir: 'auto' }, row.name), h('span', { key: 'arrow', 'aria-hidden': true }, '›')], {
-          title: row.path, 'aria-current': row.path === activePath ? 'location' : undefined, onClick: () => selectRow(row, level),
+          title: row.path, 'aria-current': row.path === activePath ? 'location' : undefined, disabled: committing, onClick: () => selectRow(row, level),
         }))) : h('li', { className: 'kden-directory-status' }, t('directoryEmpty')))
     }
     const goTo = destination => { setDraft(null); browse(destination) }
@@ -14282,26 +14818,27 @@ function createDenDirectoryView(React) {
         ? listing.crumbs.map((crumb, index) => h(React.Fragment, { key: crumb.path },
           index > 0 ? h('span', { 'aria-hidden': true }, '›') : null,
           button(crumb.path === listing.home ? t('directoryHome') : crumb.name, {
-            title: crumb.path, 'aria-current': crumb.path === listing.path ? 'location' : undefined, onClick: () => goTo(crumb.path),
-          }))) : button(t('directoryHome'), { onClick: () => goTo(undefined) })) : null,
+            title: crumb.path, 'aria-current': crumb.path === listing.path ? 'location' : undefined, disabled: committing, onClick: () => goTo(crumb.path),
+          }))) : button(t('directoryHome'), { disabled: committing, onClick: () => goTo(undefined) })) : null,
       h('form', { className: 'kden-directory-path', onSubmit: submitPath },
-        h('input', { ...inputEvents, className: 'kden-dialog-input', type: 'text', spellCheck: false, 'aria-label': t('directoryPath'), value: path, onChange: changePath }),
-        !pathOnly ? button(t('directoryGo'), { type: 'submit', disabled: path.trim() === '' }) : null),
+        h('input', { ...inputEvents, className: 'kden-dialog-input', type: 'text', spellCheck: false, 'aria-label': t('directoryPath'), value: path, readOnly: committing, onChange: changePath }),
+        !pathOnly ? button(t('directoryGo'), { type: 'submit', disabled: committing || path.trim() === '' }) : null),
       !pathOnly && shownLevel ? h('div', { className: 'kden-directory-columns', 'aria-busy': Boolean(view.scan) },
         column(shownLevel, view.scan?.base ? view.scan.path : shownChild?.path), shownChild ? column(shownChild) : null) : null,
-      view.scan ? status('loading') : null,
+      view.scan || committing ? status('loading') : null,
       !pathOnly && (shownLevel?.truncated || shownChild?.truncated) ? status('directoryTruncated') : null,
       view.error ? status(view.error, 'alert') : null,
+      folder === null && createError ? status(createError, 'alert') : null,
       folder === null ? h('div', { className: 'kden-directory-footer' },
         typeof createDirectory === 'function' && !pathOnly ? button(t('directoryNew'), { disabled: !pickable, onClick: () => { setCreateError(null); setFolder('') } }) : null,
-        !pathOnly ? button(t('directoryHidden'), { 'aria-pressed': hidden, onClick: () => setHidden(!hidden) }) : null,
+        !pathOnly ? button(t('directoryHidden'), { 'aria-pressed': hidden, disabled: committing, onClick: () => setHidden(!hidden) }) : null,
         h('div', { className: 'kden-dialog-actions' }, button(t('cancel'), { ref: cancelButton, autoFocus: true, onClick: cancel }),
           button(t('open'), { className: 'kden-btn kden-primary', disabled: !pickable, onClick: pick }))) : null),
     folder !== null ? h('form', { className: 'kden-directory-create', onSubmit: submitFolder },
       h('label', null, t('directoryName'), h('input', { ...inputEvents, ref: folderInput, autoFocus: true, className: 'kden-dialog-input', value: folder,
         disabled: creating, onChange: event => { setFolder(event.target.value); setCreateError(null) } })),
       createError ? status(createError, 'alert') : null,
-      h('div', { className: 'kden-dialog-actions' }, button(t('cancel'), { onClick: cancel, disabled: creating }),
+      h('div', { className: 'kden-dialog-actions' }, button(t('cancel'), { onClick: cancel }),
         button(t('directoryCreate'), { className: 'kden-btn kden-primary', type: 'submit', disabled: creating || !safeName(folder) }))) : null)
   }
 }
@@ -14316,9 +14853,9 @@ const DEN_ZH = {
   sidebar: '左侧栏', rightbar: '右侧栏', strip: '栏', width: '栏宽', tools: '工具', preset: '预设', sessionMore: '更多操作', subagentOne: ' 个子智能体', subagentMany: ' 个子智能体',
   session: '会话', web: '网页', terminal: '终端', untitled: '未命名会话', workspace: '工作区', newSession: '新建会话', findSession: '查找会话',
   sessionUnavailable: '会话不可用', loading: '加载中', retry: '重试', failed: '操作失败', storageFailed: '保存失败', invalidStorage: '桌面布局无效',
-  shortcutsFailed: '快捷键不可用', presetStandardName: '标准模式', presetPtcName: 'PTC 模式', presetMinimalName: '极简模式', presetCordisName: '创造模式',
+  retryPresets: '重新加载预设', shortcutsFailed: '快捷键不可用', presetStandardName: '标准模式', presetPtcName: 'PTC 模式', presetMinimalName: '极简模式', presetCordisName: '创造模式',
   workspaceAttachments: '含未发送附件，无法切换工作区', defaultWorkspace: '默认工作区', addWorkspace: '添加工作区…',
-  terminalUnavailable: '终端不可用', open: '打开', address: '网址或搜索',
+  terminalUnavailable: '终端不可用', removeTerminalBoard: '仅移除栏（不结束终端）', open: '打开', address: '网址或搜索',
   'quick.title': '查找会话', 'quick.query': '搜索会话', 'quick.close': '关闭', 'quick.loading': '加载中', 'quick.empty': '没有会话',
   'quick.failed': '打开失败', 'quick.untitled': '未命名会话', 'quick.search': '查找会话', 'quick.current': '当前会话',
   'quick.noMatch': '没有匹配的会话', dropUnavailable: '暂不支持拖放附件', view: '会话视图', chat: '聊天',
@@ -14331,9 +14868,9 @@ const DEN_EN = {
   sidebar: 'Left sidebar', rightbar: 'Right sidebar', strip: 'Boards', width: 'Board width', tools: 'Tools', preset: 'Preset', sessionMore: 'More actions', subagentOne: ' subagent', subagentMany: ' subagents',
   session: 'Session', web: 'Web', terminal: 'Terminal', untitled: 'Untitled session', workspace: 'Workspace', newSession: 'New session', findSession: 'Find session',
   sessionUnavailable: 'Session unavailable', loading: 'Loading', retry: 'Retry', failed: 'Operation failed', storageFailed: 'Could not save', invalidStorage: 'Invalid desk layout',
-  shortcutsFailed: 'Shortcuts unavailable', presetStandardName: 'Standard mode', presetPtcName: 'PTC mode', presetMinimalName: 'Minimal mode', presetCordisName: 'Creator mode',
+  retryPresets: 'Retry loading presets', shortcutsFailed: 'Shortcuts unavailable', presetStandardName: 'Standard mode', presetPtcName: 'PTC mode', presetMinimalName: 'Minimal mode', presetCordisName: 'Creator mode',
   workspaceAttachments: 'Remove attachments first', defaultWorkspace: 'Default workspace', addWorkspace: 'Add workspace…',
-  terminalUnavailable: 'Terminal unavailable', open: 'Open', address: 'Address or search',
+  terminalUnavailable: 'Terminal unavailable', removeTerminalBoard: 'Remove board without stopping terminal', open: 'Open', address: 'Address or search',
   'quick.title': 'Find session', 'quick.query': 'Search sessions', 'quick.close': 'Close', 'quick.loading': 'Loading', 'quick.empty': 'No sessions',
   'quick.failed': 'Could not open session', 'quick.untitled': 'Untitled session', 'quick.search': 'Find sessions', 'quick.current': 'Current session',
   'quick.noMatch': 'No matching sessions', dropUnavailable: 'File drop unavailable', view: 'Session view', chat: 'Chat',
@@ -14498,6 +15035,7 @@ function createDenUI(React, deps) {
   const { createElement: h, useState, useEffect, useLayoutEffect, useRef, memo, Component } = React
   const { store, actions, workspaceOrder, WebBoard, TerminalBody, refreshGeometry, sessionList, workspaceList, retainSession, createPortal, rightbar, toggleSidebar, locale } = deps
   const useSignal = createDenSignalHook(React)
+  const rightbarSession = rightbar?.mounted ?? { getSnapshot: () => undefined, subscribe: () => () => {} }
   const launcherFocus = { restoring: false }
   const noteCommands = new Map()
   const FileView = deps.fileRuntime ? createDenFileView(React, { runtime: deps.fileRuntime, quoteRouter: deps.fileQuotes,
@@ -14777,9 +15315,11 @@ function createDenUI(React, deps) {
     return h(BlankSessionControls, { ...props, pane, key: props.sessionId })
   }
 
-  function BlankSessionControls({ pane, sessionId, session, input, useProjection, useConversation, useRemoteAccess, t }) {
+  function BlankSessionControls({ pane, sessionId, session, input, useProjection, useConversation, useRemoteAccess, useAccess, t }) {
     const workspaces = useSignal(workspaceList)
-    const presets = useSignal(deps.presets)
+    const { phase: presetPhase, options: presets } = useSignal(deps.presets)
+    const mayListPresets = useRemoteAccess('agentPresets/list')
+    const maySelectPreset = useAccess('agentPresets/select')
     const showCodingTools = useSignal(codingTools)
     const canUseNativeDirectory = useRemoteAccess('directoryPicker/pick')
     const canBrowseDirectory = useRemoteAccess('directoryPicker/list')
@@ -14797,7 +15337,9 @@ function createDenUI(React, deps) {
     const workspace = workspaces.items.find(item => item.sessionIds.includes(sessionId))
     const canPickWorkspace = live && !attachments && workspaces.phase === 'ready'
     const options = presets.filter(option => option.broken === undefined && (showCodingTools || option.name !== undefined || (option.id !== 'ptc' && option.id !== 'minimal')))
-    const canPickPreset = live && options.length > 0
+    const loadForBlank = live && mayListPresets
+    useEffect(() => { if (loadForBlank) void deps.readPresets() }, [loadForBlank, sessionId])
+    const canPickPreset = loadForBlank && maySelectPreset && (presetPhase !== 'ready' || options.length > 0)
     const menuId = React.useId()
     const [request, setRequest] = useState(null)
     const [directoryRequest, setDirectoryRequest] = useState(null)
@@ -14805,7 +15347,7 @@ function createDenUI(React, deps) {
     const pending = useRef(false)
     const latest = useRef(null)
     const workspaceOpen = canPickWorkspace && !busy && request?.kind === 'workspace'
-    const presetOpen = canPickPreset && !busy && request?.kind === 'preset'
+    const presetOpen = canPickPreset && !busy && options.length > 0 && request?.kind === 'preset'
     // A native directory flow can finish after this board lost and regained
     // focus. Retire old callbacks as well as already in-flight Desk actions.
     const eligibility = React.useMemo(() => ({ canPickWorkspace, canPickPreset }),
@@ -14818,7 +15360,10 @@ function createDenUI(React, deps) {
         if (latest.current?.lifetime === lifetime) latest.current = null
       }
     }, [eligibility])
-    useLayoutEffect(() => { setRequest(null) }, [eligibility, showCodingTools, options.length])
+    useLayoutEffect(() => { setRequest(null) }, [eligibility, showCodingTools])
+    useLayoutEffect(() => {
+      if (presetPhase === 'error') setRequest(current => current?.kind === 'preset' ? null : current)
+    }, [presetPhase])
 
     async function pick(kind, id, adding = false) {
       const operation = latest.current
@@ -14833,16 +15378,18 @@ function createDenUI(React, deps) {
         if (adding) {
           if (!canAddWorkspace) return
           const added = await deps.chooseWorkspace({ guard: permitted, signal, supportsNative: canUseNativeDirectory,
-            pickFallback: DirectoryView && canBrowseDirectory ? ({ signal }) => new Promise(resolve => {
-            if (signal.aborted) { resolve(null); return }
-            const abort = () => resolve(null)
-            signal.addEventListener('abort', abort, { once: true })
-            setDirectoryRequest({ signal, onPick: path => {
-              signal.removeEventListener('abort', abort)
-              if (permitted()) setDirectoryRequest(null)
-              resolve(path)
-            } })
-          }) : undefined })
+            commitFallback: DirectoryView && canBrowseDirectory ? ({ signal, commit }) => new Promise(resolve => {
+              if (signal.aborted) { resolve(null); return }
+              const finish = result => {
+                signal.removeEventListener('abort', abort)
+                setDirectoryRequest(current => current === request ? null : current)
+                resolve(result)
+              }
+              const abort = () => finish(null)
+              const request = { signal, onPick: finish, onCommit: commit }
+              signal.addEventListener('abort', abort, { once: true })
+              setDirectoryRequest(request)
+            }) : undefined })
           if (!permitted() || !added?.workspaceId || added.workspaceId === workspace?.workspaceId) return
           id = added.workspaceId
         }
@@ -14859,11 +15406,15 @@ function createDenUI(React, deps) {
     const chip = (kind, name, glyphName, canPick, open, hint) => {
       const label = t(kind)
       const title = name ? label + ': ' + name : label
+      const waiting = kind === 'preset' && request?.kind === kind && presetPhase === 'loading'
       return button(h(React.Fragment, null, icon(icons[glyphName], 15), h('span', null, name ?? label), icon(icons.down, 12)),
         title, event => {
           if (!canPick || pending.current) return
-          setRequest(open ? null : { kind, trigger: event.currentTarget })
+          if (!open && !waiting && kind === 'preset') void deps.readPresets()
+          setRequest(open || waiting ? null : { kind, trigger: event.currentTarget })
         }, { title: hint ?? title, className: 'kden-btn', disabled: !canPick && !hint,
+          'aria-busy': waiting || undefined, onBlur: waiting ? () => setRequest(null) : undefined,
+          onKeyDown: waiting ? event => { if (event.key === 'Escape') setRequest(null) } : undefined,
           'aria-disabled': (busy || !canPick && Boolean(hint)) || undefined,
           'aria-label': hint ? title + ' · ' + hint : title, 'aria-haspopup': canPick ? 'menu' : undefined,
           'aria-expanded': canPick ? open : undefined, 'aria-controls': open ? menuId : undefined })
@@ -14893,11 +15444,12 @@ function createDenUI(React, deps) {
     return h('div', { className: 'kden-blank-controls-inset' },
       h('div', { className: 'kden-blank-controls', 'aria-busy': busy || undefined },
         chip('workspace', workspaceTitle(workspace), 'folder', canPickWorkspace, workspaceOpen, enabled && attachments ? t('workspaceAttachments') : undefined),
-        presetId != null || presets.length ? chip('preset', actualPresetName, 'preset', canPickPreset, presetOpen) : null,
+        presetId != null || canPickPreset || options.length ? chip('preset',
+          presetPhase === 'error' && canPickPreset ? t('retryPresets') : actualPresetName, 'preset', canPickPreset, presetOpen) : null,
         menuKind ? h(DeskContextMenu, { id: menuId, label: t(menuKind), request, variant: 'choice',
           dismiss: () => setRequest(current => current === request ? null : current), items }) : null),
       DirectoryView && directoryRequest && !directoryRequest.signal.aborted ? h(DirectoryView, {
-        request: directoryRequest, t, listDirectory: deps.listDirectory, createDirectory: canMakeDirectory ? deps.createDirectory : undefined,
+        request: directoryRequest, t, focusFence: launcherFocus, listDirectory: deps.listDirectory, createDirectory: canMakeDirectory ? deps.createDirectory : undefined,
       }) : null)
   }
 
@@ -14996,7 +15548,7 @@ function createDenUI(React, deps) {
       } catch { setBad(true) }
     }
     const labeled = (label, node) => h('label', null, t(label), node)
-    const grid = fileDialog ? null : ['addDesk', 'renameDesk'].includes(detail.kind) ? labeled('name', h('input', { autoFocus: true, className: 'kden-dialog-input', value: name, maxLength: 100, onChange: e => setName(e.target.value) }))
+    const grid = fileDialog ? null : ['addDesk', 'renameDesk'].includes(detail.kind) ? labeled('name', h('input', { autoFocus: true, className: 'kden-dialog-input', value: name, onChange: e => setName(e.target.value) }))
       : (detail.kind !== 'deleteDesk' || original?.boards.length) ? labeled('destination', h('select', { value: destination, onChange: e => setDestination(e.target.value) },
         otherDesks.map(desk => h('option', { key: desk.id, value: desk.id }, desk.name)))) : null
     const disabled = (detail.kind === 'moveBoard' && !destination) || (detail.kind === 'deleteDesk' && (state.desks.length <= 1 || original?.boards.length && !destination))
@@ -15055,8 +15607,9 @@ function createDenUI(React, deps) {
       h(WebBoard, { board, stripRef, t, visible: onDesk && !fileSheet, selected: active, onFocus: focusOnContent }))) : null
     let body = null
     if ((warmed || active) && board.kind === 'terminal') body = TerminalBody
-      ? h(TerminalBody, { board, visible: onDesk && visible, language: locale(), onRetryTerminal: actions.retryTerminal })
-      : h('div', { className: 'kden-empty', role: 'alert' }, t('terminalUnavailable'))
+      ? h(TerminalBody, { board, visible: onDesk && visible, language: locale(), onRetryTerminal: actions.retryTerminal, onOpenLink: actions.openTerminalLink, onRemoveTerminal: actions.removeUnavailableTerminal })
+      : h('div', { className: 'kden-empty', role: 'alert' }, t('terminalUnavailable'),
+        button(t('removeTerminalBoard'), t('removeTerminalBoard'), () => actions.removeUnavailableTerminal(board.id)))
     const menuProps = denNativeSessionMenu(board, sessionSummary, onDesk, t('sessionMore'))
     const sessionMenu = menuProps ? renderFactorySlot?.('contextMenu.button', menuProps) : null
     if (board.kind === 'session' && (warmed || active)) body = h(SessionBoard, { SessionProvider, renderSlot, t, view,
@@ -15120,10 +15673,12 @@ function createDenUI(React, deps) {
     const mainSessionId = useSessions(denMainSession)
     const archivedSessions = useSignal(workspaceList).archivedSessionIds ?? []
     const projections = useSessions(snapshot => snapshot.projectionsBySession)
-    const presetOptions = useSignal(deps.presets)
+    const { options: presetOptions } = useSignal(deps.presets)
     const layoutPanel = usePanelInfo(info => info.activePanelId)
     const { desk, board } = denActive(state)
     const strip = useRef(null)
+    const [railNode, setRailNode] = useState(null)
+    const attachRail = React.useCallback(node => { strip.current = node; setRailNode(node) }, [])
     const nodes = useRef(new Map())
     const stableIds = useRef([])
     const overlayMeasure = useRef(null)
@@ -15131,8 +15686,9 @@ function createDenUI(React, deps) {
       refreshGeometry?.()
       overlayMeasure.current?.()
     }, [])
-    const inlineTools = Boolean(rightbar && window.CSS?.supports('left', 'anchor(--den-content left)'))
-    const [observedExpanded, setObservedExpanded] = useState(null)
+    const mountedSession = useSignal(rightbarSession)
+    const anchorTools = Boolean(rightbar && window.CSS?.supports?.('(left:anchor(--den-content left)) and (anchor-name:--den-content)'))
+    const [toolsPanel, setToolsPanel] = useState(null)
     const rail = React.useMemo(() => createDenRail({
       getRail: () => strip.current,
       getBoards: () => (denActive(store.getSnapshot()).desk?.boards ?? []).map(item => ({ id: item.id, node: nodes.current.get(item.id) })),
@@ -15151,24 +15707,14 @@ function createDenUI(React, deps) {
     const elementObserver = useRef(null)
     const scrollTimer = useRef(0)
     const lastDesk = useRef(null)
-    useEffect(() => { if (Object.values(rows ?? {}).some(row => typeof row.projectionValues?.agentPreset === 'string')) deps.readPresets() }, [rows])
+    const hasPresetBadges = React.useMemo(() => Object.values(rows ?? {}).some(row => typeof row.projectionValues?.agentPreset === 'string'), [rows])
+    useEffect(() => { if (hasPresetBadges) void deps.readPresets() }, [hasPresetBadges])
     useLayoutEffect(() => {
       if (!board?.id) return
       setWarmed(prev => prev.has(board.id) ? prev : new Set([...prev, board.id]))
     }, [board?.id])
-    useLayoutEffect(() => {
-      if (!inlineTools) return
-      const host = strip.current?.closest(':has(> [data-rightbar-col])')?.querySelector(':scope > [data-rightbar-col]')
-      if (!host) return
-      const update = () => {
-        const open = host.querySelector('[data-sidebar-right-session]:not([hidden]) [data-sidebar-right-open]')
-        setObservedExpanded(open?.closest('[data-sidebar-right-session]')?.getAttribute('data-sidebar-right-session') ?? null)
-      }
-      update()
-      const observer = new MutationObserver(update)
-      observer.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'data-sidebar-right-open'] })
-      return () => observer.disconnect()
-    }, [inlineTools, layoutPanel])
+    useLayoutEffect(() => observeDenTools(anchorTools ? railNode : null, setToolsPanel), [anchorTools, railNode])
+    const toolsOwnerId = denInlineToolsOwner(board, visibleIds.has(board?.id), mainSessionId, mountedSession, toolsPanel)
     useLayoutEffect(() => () => rail.cancel(), [rail])
     const register = React.useCallback((id, node) => {
       const previous = nodes.current.get(id)
@@ -15177,22 +15723,20 @@ function createDenUI(React, deps) {
       else nodes.current.delete(id)
     }, [])
     useLayoutEffect(() => {
-      const el = strip.current
-      if (!el) return
-      const measure = () => { setViewport(el.clientWidth); deps.denRailWidth?.set(el.clientWidth); refreshPlacements() }
-      const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
-      resize?.observe(el); measure()
-      if (typeof IntersectionObserver === 'function') {
-        const observer = new IntersectionObserver(entries => {
-          const next = entries.map(entry => [entry.target.dataset.boardId, entry.isIntersecting && entry.intersectionRatio > 0])
-          setVisibleIds(prev => { const copy = new Set(prev); for (const [id, visible] of next) visible ? copy.add(id) : copy.delete(id); return copy })
-          setWarmed(prev => { const copy = new Set(prev); let changed = false; for (const [id, visible] of next) if (visible && !copy.has(id)) { copy.add(id); changed = true }; return changed ? copy : prev })
-        }, { root: el })
-        elementObserver.current = observer
-        for (const node of nodes.current.values()) observer.observe(node)
+      if (!railNode) return
+      const observers = observeDenRailViewport(railNode, nodes.current.values(), width => {
+        setViewport(width); deps.denRailWidth?.set(width); refreshPlacements()
+      }, entries => {
+        const next = entries.map(entry => [entry.target.dataset.boardId, entry.isIntersecting && entry.intersectionRatio > 0])
+        setVisibleIds(prev => { const copy = new Set(prev); for (const [id, visible] of next) visible ? copy.add(id) : copy.delete(id); return copy })
+        setWarmed(prev => { const copy = new Set(prev); let changed = false; for (const [id, visible] of next) if (visible && !copy.has(id)) { copy.add(id); changed = true }; return changed ? copy : prev })
+      })
+      elementObserver.current = observers.intersection
+      return () => {
+        observers.disconnect(); elementObserver.current = null; clearTimeout(scrollTimer.current)
+        setVisibleIds(new Set()); setViewport(0); deps.denRailWidth?.set(0); lastDesk.current = null
       }
-      return () => { deps.denRailWidth?.set(0); resize?.disconnect(); elementObserver.current?.disconnect(); elementObserver.current = null; clearTimeout(scrollTimer.current) }
-    }, [])
+    }, [railNode, refreshPlacements])
     useLayoutEffect(() => {
       const el = strip.current
       if (!el || viewport <= 0) return
@@ -15248,11 +15792,12 @@ function createDenUI(React, deps) {
         state.desks.length ? h(DeskTabs, { desks: state.desks, selected: state.activeDeskId, t }) : null,
         glyph('plus', t('addDesk'), () => actions.openBoardDialog('addDesk'), { className: 'kden-btn kden-desk-add', disabled: !state.ready, 'aria-haspopup': 'dialog' })),
       h('span', { className: 'kden-top-fill' }),
-      state.storageError || notice || shortcutError ? h('span', { role: 'status', className: 'kden-status' }, t(state.storageError || notice || 'shortcutsFailed')) : null,
-      !inlineTools && rightbar && mainSessionId ? h('div', { className: 'kden-top-group kden-top-actions' },
-        glyph('rightbar', t('rightbar'), () => { try { rightbar.toggleExpanded() } catch { actions.reportError() } })) : null)
+      state.storageError || notice || shortcutError ? h('span', { role: 'status', className: 'kden-status' }, t(state.storageError || notice || 'shortcutsFailed'),
+        state.storageError === 'storageFailed' ? button(t('retry'), t('retry'), store.retryStorage) : null) : null,
+      !toolsOwnerId && mountedSession ? h('div', { className: 'kden-top-group kden-top-actions' },
+        glyph('rightbar', t('rightbar'), () => { try { if (rightbarSession.getSnapshot() === mountedSession) rightbar.toggleExpanded() } catch { actions.reportError() } })) : null)
     const boards = orderedRows.map(({ item, pane, index }) => {
-      const toolsOwner = inlineTools && pane.kind === 'session' && pane.id === board?.id && mainSessionId === pane.sessionId
+      const toolsOwner = pane.id === toolsOwnerId
       return h(Pane, {
         key: pane.id, board: pane, title: titleOf(pane), webTabs: pane.kind === 'web' ? webTabs : undefined, width: denPaneWidth(viewport, pane.width), viewport,
         active: pane.id === board?.id, onDesk: item.id === desk?.id, visible: visibleIds.has(pane.id), warmed: warmed.has(pane.id) || pane.id === board?.id,
@@ -15260,11 +15805,11 @@ function createDenUI(React, deps) {
         sessionSummary: pane.kind === 'session' ? rows?.[pane.sessionId] : null, mainSessionId,
         archived: pane.kind === 'session' && archivedSessions.includes(pane.sessionId),
         badges: pane.kind === 'session' ? denSessionBadges(rows?.[pane.sessionId], projections?.[pane.sessionId], presetOptions) : null,
-        toolsOwner, toolsOpen: toolsOwner && observedExpanded === pane.sessionId, useSessionAccess,
+        toolsOwner, toolsOpen: toolsOwner && toolsPanel.expanded, useSessionAccess,
       })
     })
-    return h('main', { className: 'kden', 'data-den-tools': inlineTools || undefined, 'aria-label': t('desk') }, h('style', null, DEN_STYLE + DEN_TOOLS_STYLE + DEN_DIRECTORY_STYLE), top,
-      h('div', { className: 'kden-strip', ref: strip, onScroll: scroll, tabIndex: 0, role: 'region', 'aria-label': t('strip') }, boards,
+    return h('main', { className: 'kden', 'data-den-tools': toolsOwnerId || undefined, 'aria-label': t('desk') }, h('style', null, DEN_STYLE + DEN_TOOLS_STYLE + DEN_DIRECTORY_STYLE), top,
+      h('div', { className: 'kden-strip', ref: attachRail, onScroll: scroll, tabIndex: 0, role: 'region', 'aria-label': t('strip') }, boards,
         !desk?.boards.length ? h('div', { className: 'kden-empty' }, state.ready ? button(t('addBoard'), t('addBoard'), () => actions.openLauncher(), { className: 'kden-btn kden-primary' }) : t('loading')) : null),
       popup ? h(PaneBoundary, { key: popup.kind + ':' + (popup.id ?? '') + ':' + (popup.sheetId ?? ''), t,
         onFailure: () => { actions.dismiss(); actions.reportError() } }, popup.kind === 'launcher' ? h(Launcher, { detail: popup, state, t, useSessionAccess })
@@ -15325,17 +15870,23 @@ function registerDenPromptInspect(ctx, list) {
 
 function startDenLocalPathMigration(store, nativeDocument, recovery) {
   if (!nativeDocument?.legacyPaths || !nativeDocument.clearLegacyPaths) return () => {}
-  let live = true, started = false
+  let live = true, running = false, finished = false, paths
   const attempt = () => {
-    if (!live || started || !store.getSnapshot().ready) return
-    started = true
+    const state = store.getSnapshot()
+    if (!live || running || finished || !state.ready || state.storageError !== null) return
+    running = true
     void (async () => {
       try {
-        const paths = await nativeDocument.legacyPaths()
-        if (!live || !paths.size) return
+        paths ??= await nativeDocument.legacyPaths()
+        if (!live) return
+        if (!paths.size) { finished = true; return }
         const result = store.migrateLocalPaths(paths, recovery)
+        // A storage failure leaves the map intact and retries only after a
+        // later successful layout save, not in a retry loop.
         if (live && result.saved && result.complete) await nativeDocument.clearLegacyPaths()
-      } catch { /* Leave legacy layout and registry in place on parse or I/O failure. */ }
+        finished = result.saved || store.getSnapshot().storageError === null
+      } catch { /* Retry on a later successful layout activity, never in a loop. */ }
+      finally { running = false }
     })()
   }
   const stop = store.subscribe(attempt)
@@ -15369,7 +15920,7 @@ function startDenClient(ctx, life) {
   try { forbidden.push(new URL(window.__DSH_TRANSPORT__?.streamBaseUrl).origin) } catch {}
   const nativeDocument = denNativeDocumentClient(window)
   const store = createDenState({ storage, mint: () => globalThis.crypto.randomUUID(), validateUrl: url => normalizeWebUrl(url, forbidden),
-    defaultDeskName: t('defaultDesk'), preserveLegacyPaths: !nativeDocument?.legacyPaths })
+    defaultDeskName: t('defaultDesk') })
   // The gateway exposes terminal as a separate dotted Cordis Service. Looking
   // it up through remote.terminal invokes a strict accessor, not a plain field.
   const remote = ctx.get('remote')
@@ -15392,7 +15943,7 @@ function startDenClient(ctx, life) {
   const Pdf = createDenPdfView(React, loadDenPdfEngine)
   let actions
   const chooseLocalFile = (input, options) => denPickLocalDocument(nativeDocument,
-    signal => denChooseFile(window, input, { signal, useHandle: false }), options)
+    signal => denChooseFile(window, input, { signal }), options)
   const pickFile = async (input, { detail, deskId, fileBoardId, signal } = {}) => {
     try {
       const grant = await chooseLocalFile(input, { signal })
@@ -15492,16 +16043,8 @@ function startDenClient(ctx, life) {
   const promptSources = createDenPromptSources(ctx, React, { Scope: DropScope, locale })
   const PromptButton = createDenPromptPicker(React, { client: promptClient, sources: promptSources, Scope: DropScope, locale, createPortal, workspaceFiles })
   ctx.slots.inject('conversation.input.right', () => ctx.slots.register({ name: 'conversation.input.right', id: 'koishi-den-prompts', order: 10 }, PromptButton))
-  const presets = createDenSignal([])
-  let rosterRequested = false
-  const readPresets = () => {
-    const service = ctx.get('remote.agentPresets')
-    if (rosterRequested || !service) return
-    rosterRequested = true
-    void Promise.resolve().then(() => service.list()).then(result => {
-      if (result?.ok && Array.isArray(result.value?.presets)) presets.set(result.value.presets)
-    }).catch(() => {})
-  }
+  const presets = createDenSignal({ phase: 'idle', options: [] })
+  const readPresets = createDenPresetReader(presets, () => ctx.get('remote.agentPresets')?.list())
   const { Workspace, EmbeddedSession, BlankSessionDock } = createDenUI(React, { store, actions, web, views, sessionList, workspaceList, uiWorkspace, dropRouter, DropScope,
     codingTools: developerViews,
     chooseWorkspace: opts => denPickWorkspaceDirectory({ ...opts, uiWorkspace, createWorkspace: input => ctx.workspaces.create(input) }),
@@ -15528,9 +16071,7 @@ function startDenClient(ctx, life) {
   ctx.slots.inject('koishi.den.session', () => ctx.slots.register({ name: 'koishi.den.session', locale: DEN_LOCALE }, EmbeddedSession))
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock',
     id: 'koishi-den-blank-session-controls', order: -20, locale: DEN_LOCALE }, BlankSessionDock))
-  const offDropSlot = installDenNativeDropSlot(React, ctx.slots, {
-    router: dropRouter, scope: DropScope, version: window.__DSH_BOOT__?.release?.version,
-  })
+  const offDropSlot = installDenNativeDropSlot(React, ctx.slots, { router: dropRouter, scope: DropScope })
   ctx.slots.inject('shell.overlay', () => [
     ctx.slots.register({ name: 'shell.overlay', id: 'koishi-den-web', order: -90, locale: DEN_LOCALE }, WebLayer),
     ctx.slots.register({ name: 'shell.overlay', id: 'koishi-session-quick-open', order: 30, locale: DEN_LOCALE }, QuickOpen),
@@ -15573,7 +16114,7 @@ const DEN_WEB_MESSAGES = Object.freeze({
 })
 
     return {
-      name: 'koishi-desk@0.27.0-public.1',
+      name: 'koishi-desk@0.28.0-public.1',
       inject: ['slots', 'locale', 'layout', 'sessions', 'uiWorkspace', 'workspaces', 'shortcuts'],
       apply: applyDen,
     }

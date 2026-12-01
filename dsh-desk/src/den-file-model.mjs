@@ -4,10 +4,9 @@ import { createDenDocumentEngine } from './den-document-engine.mjs'
 // browser snapshots are separate; the layout never contains a file handle.
 export const DEN_NOTE_LIMIT = 4 * 1024 * 1024
 export const DEN_PDF_LIMIT = 100 * 1024 * 1024
-export const DEN_FILE_FILTERS = [
-  { description: 'Markdown', accept: { 'text/plain': ['.md', '.markdown'] } },
-  { description: 'PDF', accept: { 'application/pdf': ['.pdf'] } },
-]
+export const DEN_RASTER_LIMIT = 2 * 1024 * 1024
+export const DEN_FILE_QUOTE_LIMIT = 16_000
+export const denFileByteLimit = type => type === 'pdf' ? DEN_PDF_LIMIT : DEN_NOTE_LIMIT
 
 export function denFileType(name) {
   if (typeof name !== 'string' || !name || name.length > 255 || /[\\/\u0000-\u001f\u007f]/u.test(name)) return null
@@ -41,7 +40,9 @@ export function denFileMeta(value) {
     result.source = { kind: 'workspace', sessionId: source.sessionId, path: source.path }
   }
   if (source && !result.source) return null // Never reinterpret an invalid workspace ref as a local file.
-  if (!source && value.path !== undefined) {
+  // A picked native original may retain its workspace reference for scoped
+  // links only. The local path still owns the document bytes and save target.
+  if (value.path !== undefined) {
     if (!denLocalFilePath(value.path) || value.path.split('/').at(-1) !== value.name) return null
     result.path = value.path
   }
@@ -54,7 +55,7 @@ function denFileIssue(code) {
   return Object.assign(new Error(code), { code })
 }
 async function denReadSelectedFile(file, type) {
-  if (!file || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > (type === 'pdf' ? DEN_PDF_LIMIT : DEN_NOTE_LIMIT)) throw denFileIssue('fileSize')
+  if (!file || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > denFileByteLimit(type)) throw denFileIssue('fileSize')
   const bytes = new Uint8Array(await file.arrayBuffer())
   if (bytes.length !== file.size) throw denFileIssue('fileChanged')
   if (type === 'pdf') {
@@ -72,7 +73,7 @@ export function createDenFileRuntime(options) {
 }
 
 export function denFileQuote({ name, type }, selection) {
-  if (!selection || typeof selection.text !== 'string' || !selection.text.trim() || selection.text.length > 16000 || !denFileType(name)) return null
+  if (!selection || typeof selection.text !== 'string' || !selection.text.trim() || selection.text.length > DEN_FILE_QUOTE_LIMIT || denFileType(name) !== type) return null
   const page = type === 'pdf' && Number.isSafeInteger(selection.page) && selection.page > 0 ? selection.page : null
   return { text: selection.text, source: page ? `${name} · ${page}` : name }
 }

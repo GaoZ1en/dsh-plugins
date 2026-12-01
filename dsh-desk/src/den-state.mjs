@@ -5,7 +5,6 @@ import { denConvertRecoveredPaths } from './den-document-engine.mjs'
 // workspace, and terminal references still use their separate Host controls.
 export const DEN_STORAGE_KEY = 'koishi.web.desks.v1'
 export const DEN_DEFAULT_BOARD_WIDTH = 0.5
-const DEN_FILE_SHEET_LIMIT = 32
 const DEN_DEFAULT_DESK_ID = 'den:desk'
 const DEN_LEGACY_SESSIONS = 'dsh.tab.view.v2'
 const DEN_LEGACY_OLDER_SESSIONS = 'dsh.tab.openSessions.v1'
@@ -24,7 +23,7 @@ function denStateCarrierKey(sheet) {
   return sheet.pinId ?? sheet.carrierId ?? `web:sheet:${sheet.id}`
 }
 function denName(value) {
-  return typeof value === 'string' ? value.trim().replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120) : ''
+  return typeof value === 'string' ? value.trim().replace(/[\u0000-\u001f\u007f]/g, ' ').trim() : ''
 }
 function denShellPath(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(value) ? value : undefined
@@ -118,15 +117,15 @@ function denDropBoard(desk, index) {
  * `mint` returns a fresh ID, `validateUrl` returns a normalized explicit source
  * URL or throws. URL patches are supplied only after explicit user navigation.
  */
-export function createDenState({ storage, mint, validateUrl, defaultDeskName = 'Desk', preserveLegacyPaths = false } = {}) {
+export function createDenState({ storage, mint, validateUrl, defaultDeskName = 'Desk' } = {}) {
   const fallbackName = denName(defaultDeskName) || 'Desk'
   const blank = () => ({ version: 1, activeDeskId: DEN_DEFAULT_DESK_ID, desks: [denBlankDesk(DEN_DEFAULT_DESK_ID, fallbackName)] })
   let layout = blank()
   let ready = false
   let storageError = null
-  let readBlocked = false
+  let readBlocked = false, provisional = null
   let futureSchema = false
-  let legacyPathsProtected = false
+  let migrationSourceKnown = false
   let lastStored = null
   let allowedSessions = new Set()
   let snapshot = denFreeze({ ...layout, ready, storageError })
@@ -172,7 +171,6 @@ export function createDenState({ storage, mint, validateUrl, defaultDeskName = '
   }
   function persist(next) {
     if (futureSchema) return 'invalidStorage'
-    if (legacyPathsProtected) return 'storageFailed'
     try {
       if (readBlocked) {
         // A read failure is not evidence the key was absent. Only write after we
@@ -278,7 +276,6 @@ export function createDenState({ storage, mint, validateUrl, defaultDeskName = '
       if (file.documentId) documentIds.add(file.documentId)
       files.push({ id: rawSheet.id, file })
       ids.add(rawSheet.id)
-      if (files.length === DEN_FILE_SHEET_LIMIT) break
     }
     return files
   }
@@ -457,18 +454,54 @@ export function createDenState({ storage, mint, validateUrl, defaultDeskName = '
           const parsed = JSON.parse(raw)
           if (denRecord(parsed) && Number.isInteger(parsed.version) && parsed.version > 1) futureSchema = true
           if (!denRecord(parsed) || parsed.version !== 1 || !Array.isArray(parsed.desks)) throw Error('invalidStorage')
-          if (preserveLegacyPaths) legacyPathsProtected = parsed.desks.some(desk => denArray(desk?.boards).some(board =>
-            board?.file?.documentId || denArray(board?.files).some(sheet => sheet?.file?.documentId)))
+          // Unresolved legacy IDs survive ordinary saves as inert file sheets.
+          // A missing Desktop bridge must not make the whole Desk read-only.
           next = restore(parsed, input.confirmedPinIds)
         } catch { error = 'invalidStorage' }
       }
+      // Do not retire the bridge's only registry based on an unreadable or
+      // unrecognized layout, even after a later deliberate layout repair.
+      migrationSourceKnown = error === null
       next ??= migrate(input)
+      if (readBlocked) {
+        // A temporary Desk is not the possibly existing default Desk. Distinct
+        // identity lets us keep work done here when the stored layout returns.
+        const id = nextId(idsIn(next))
+        if (id) next = { ...next, activeDeskId: id, desks: [{ ...next.desks[0], id }] }
+        provisional = next
+      }
       ready = true
       // Avoid overwriting malformed/unknown data during initialization. A later
       // deliberate action can repair corrupt v1, but never a newer schema.
       if (error === null && JSON.stringify(next) !== raw) error = persist(next)
       publish(next, error)
       return true
+    },
+    retryStorage() {
+      if (!ready || futureSchema) return false
+      let next = layout
+      if (readBlocked) {
+        try {
+          const raw = readKey(DEN_STORAGE_KEY)
+          if (raw != null) {
+            const saved = JSON.parse(raw)
+            if (saved?.version !== 1 || !Array.isArray(saved.desks)) return false
+            const disk = restore(saved)
+            const workspace = layout.desks.filter(desk => !provisional?.desks.includes(desk))
+            if (!workspace.length) next = disk
+            else {
+              // Never resolve a real ID collision by dropping a live file/draft.
+              const occupied = idsIn(disk)
+              if ([...idsIn({ desks: workspace })].some(id => occupied.has(id))) return false
+              next = restore({ ...disk, desks: [...disk.desks, ...workspace], activeDeskId: workspace.some(d => d.id === layout.activeDeskId) ? layout.activeDeskId : disk.activeDeskId })
+            }
+          }
+          readBlocked = false; migrationSourceKnown = true; provisional = null
+        } catch { return false }
+      }
+      const error = persist(next)
+      publish(next, error)
+      return !error
     },
     reconcile(input) {
       if (!ready) return api.init(input)
@@ -582,7 +615,7 @@ export function createDenState({ storage, mint, validateUrl, defaultDeskName = '
         board.sheetId = board.sheets[Math.max(0, selected)].id
       } else return null
       const next = replaceDesk({ ...desk, boards: denInsert(desk.boards, board, index), activeBoardId: id, anchorId: id })
-      return transact(next, id) || null
+      return (board.kind === 'file' && board.file.path ? transactDurable : transact)(next, id) || null
     },
     replaceSessionBoard(boardId, expectedSessionId, nextSessionId) {
       if (!ready || expectedSessionId === nextSessionId
@@ -735,10 +768,9 @@ export function createDenState({ storage, mint, validateUrl, defaultDeskName = '
       const files = denFileSheets(board)
       const existing = file.path && files.find(sheet => sheet.file.path === file.path)
       if (existing) return api.selectFileSheet(boardId, existing.id) ? existing.id : null
-      if (files.length >= DEN_FILE_SHEET_LIMIT) return null
       const id = nextId(idsIn(layout))
       if (!id) return null
-      return transact(replaceBoard(location, denWithFileSheets(board, [...files, { id, file }], id, true)), id) || null
+      return (file.path ? transactDurable : transact)(replaceBoard(location, denWithFileSheets(board, [...files, { id, file }], id, true)), id) || null
     },
     selectFileSheet(boardId, sheetId) {
       const location = locate(boardId)
@@ -777,7 +809,7 @@ export function createDenState({ storage, mint, validateUrl, defaultDeskName = '
       return transact(replaceBoard(location, denWithFileSheets(board, next, board.fileId)))
     },
     migrateLocalPaths(paths, recovery) {
-      if (!ready || readBlocked || futureSchema || storageError !== null || !(paths instanceof Map)) return { complete: false, saved: false }
+      if (!ready || !migrationSourceKnown || readBlocked || futureSchema || !(paths instanceof Map)) return { complete: false, saved: false }
       let changed = false, unresolved = false
       const desks = layout.desks.map(desk => ({ ...desk, boards: desk.boards.map(board => {
         const files = denFileSheets(board)
@@ -816,14 +848,14 @@ export function createDenState({ storage, mint, validateUrl, defaultDeskName = '
       const index = files.findIndex(sheet => sheet.id === (sheetId === undefined ? board.fileId : sheetId))
       const previous = files[index]?.file
       if (!previous || previous.name !== expectedName || previous.type !== expectedType
-        || previous.source || previous.documentId || typeof path !== 'string') return false
+        || previous.documentId || typeof path !== 'string') return false
       const file = denFileMeta({ ...previous, path })
       if (file?.path !== path) return false
-      if (path === previous.path) return transact(layout)
+      if (path === previous.path) return true
       if (previous.path || files.some(sheet => sheet.file.path === path)) return false
       const next = files.slice()
       next[index] = { id: files[index].id, file }
-      return transact(replaceBoard(location, denWithFileSheets(board, next, board.fileId)))
+      return transactDurable(replaceBoard(location, denWithFileSheets(board, next, board.fileId)))
     },
     reserveTerminalAttempt(boardId, sessionId, attemptId) {
       const location = locate(boardId)

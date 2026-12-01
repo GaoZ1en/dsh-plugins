@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createDenNotePrefs, denMergeNoteSettingsProfiles, denNoteSettingsRows, denNoteToggleDefault, denReadNoteSettingsImport } from '../src/den-note-settings.mjs'
+import { createDenNotePrefs, denMergeNoteSettingsProfiles, denRebaseNoteSettings, denNoteSettingsRows, denNoteToggleDefault, denReadNoteSettingsImport } from '../src/den-note-settings.mjs'
 
 test('invalid snippet settings never overwrite the last usable rules', () => {
   const entries = new Map()
@@ -102,4 +102,47 @@ test('import reads only the explicit bounded file and never mutates preferences'
   assert.equal(obsidian.name, 'fixture.json')
   assert.equal(selected, 2)
   assert.equal(imported, 1)
+})
+
+test('settings subscribe to other windows, preserve a stale draft for merge, and unregister the event', () => {
+  const data = new Map(), events = new EventTarget(), notices = []
+  const storage = { getItem: key => data.get(key) ?? null, setItem: (key, val) => data.set(key, val) }
+  const one = createDenNotePrefs(storage, events), two = createDenNotePrefs(storage, events)
+  const initial = two.getSnapshot()
+  assert.equal(initial.pristine, true)
+  const dispose = two.subscribe(() => notices.push(two.getSnapshot()))
+  const changed = (key, area = storage) => Object.assign(new Event('storage'), { key, storageArea: area })
+  const remote = '[{id:"next",trigger:"x",replacement:"x"}]'
+  assert.equal(one.set(remote, { mathPreviewEnabled: false }).error, null)
+  events.dispatchEvent(changed('unrelated'))
+  events.dispatchEvent(changed('koishi.desk.noteProfile.v1', {}))
+  assert.deepEqual(notices, [])
+  events.dispatchEvent(changed('koishi.desk.noteProfile.v1'))
+  assert.equal(notices.length, 1)
+  assert.equal(two.getSnapshot().source, remote)
+  assert.equal(two.getSnapshot().pristine, false)
+  assert.equal(two.set('[]', undefined, { expected: initial }).error.message, 'noteSettingsChangedElsewhere')
+  const rebased = denRebaseNoteSettings(initial, { source: '', math: { ...initial.math, concealEnabled: true } }, two.getSnapshot())
+  assert.equal(rebased.source, remote)
+  assert.equal(rebased.math.mathPreviewEnabled, false)
+  assert.equal(rebased.math.concealEnabled, true)
+  assert.equal(rebased.conflicts, 0)
+  assert.equal(two.set(rebased.source, rebased.math, { expected: two.getSnapshot() }).error, null)
+  dispose()
+  events.dispatchEvent(changed(null)); assert.equal(notices.length, 2)
+})
+
+test('three-way editing merges keyed sources and removals and keeps a conflicting draft for review', () => {
+  const initial = createDenNotePrefs({ getItem: () => null }).getSnapshot()
+  const source = (...rows) => JSON.stringify(rows.map(([id, replacement]) => ({ id, trigger: id, replacement })))
+  const base = { ...initial, source: source(['a', 'old a'], ['b', 'old b'], ['c', 'old c']) }
+  const mine = { ...base, source: source(['a', 'mine a'], ['b', 'old b'], ['mine', 'local addition']), math: { ...base.math, autofractionSymbol: 'local' } }
+  const saved = { ...base, source: source(['a', 'latest a'], ['b', 'latest b'], ['c', 'old c'], ['new', 'remote addition']), math: { ...base.math, autofractionSymbol: 'remote' } }
+  const merged = denRebaseNoteSettings(base, mine, saved)
+  assert.equal(merged.conflicts, 2)
+  assert.deepEqual(JSON.parse(merged.source).rules.map(rule => [rule.id, rule.replacement]), [['a', 'mine a'], ['b', 'latest b'], ['new', 'remote addition'], ['mine', 'local addition']])
+  assert.equal(merged.math.autofractionSymbol, 'local')
+  const invalid = denRebaseNoteSettings(base, { ...mine, source: 'incomplete draft' }, saved)
+  assert.equal(invalid.source, 'incomplete draft')
+  assert.ok(invalid.conflicts > 0)
 })

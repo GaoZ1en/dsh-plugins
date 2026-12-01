@@ -1,4 +1,4 @@
-import { createDenNoteSource } from './den-note-source.mjs'
+import { createDenNoteSource, denCmSourceFormat } from './den-note-source.mjs'
 import { denNoteScan, denNoteSnippetAt, denNoteTypedSnippet, denNoteVisualSnippet } from './den-note-engine.mjs'
 import { DEN_NOTE_MATH_CSS, denPlanNoteMath, denRenderNoteMath } from './den-note-math-render.mjs'
 import { createDenNoteMathInput, denNoteFieldStack } from './den-note-math-input.mjs'
@@ -17,6 +17,7 @@ const DEN_NOTE_CSS = `
 .kden-note-path{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kden-note-status{flex:none;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kden-note-status[role=alert]{color:var(--dsw-alias-state-error-primary)}
+.kden-note-normalize{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap;padding:3px 13px;border-top:1px solid var(--dsw-alias-border-l1)}
 .kden-note-editor[hidden]{display:none}
 .kden-note-raw{overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:20px;flex:1;min-height:0;user-select:text}
 `
@@ -24,19 +25,28 @@ const DEN_NOTE_CSS = `
 const DEN_NOTE_VIEW_TEXT = {
   noteEditor: ['Markdown 笔记', 'Markdown note'], noteUnavailable: ['编辑器不可用', 'Editor unavailable'],
   noteSaving: ['正在保存', 'Saving'], noteDirty: ['未保存', 'Unsaved'], noteReadOnly: ['只读', 'Read only'],
+  noteMixedEndings: ['行尾格式混用', 'Mixed line endings'], noteNormalize: ['统一为 LF', 'Normalize to LF'],
+  noteConfirmNormalize: ['统一为 LF 并开始编辑', 'Normalize to LF and edit'], cancel: ['取消', 'Cancel'],
   noteConflict: ['文件在磁盘上已更改', 'File changed on disk'], noteError: ['文件操作失败', 'File operation failed'],
   noteCompletionPending: ['正在生成补全', 'Generating completion'], noteCompletionShown: ['补全可用', 'Completion available'],
   noteCompletionEmpty: ['没有补全建议', 'No completion'], noteCompletionError: ['补全失败', 'Completion failed'],
   noteCompletionNotConfigured: ['尚未选择补全模型', 'No completion model selected'],
-  noteCompletionBlocked: ['请在可编辑正文中续写', 'Completion is available in editable prose'],
+  noteCompletionBlocked: ['请将光标移至可编辑位置', 'Place the caret in editable text'],
   noteCompletionNoContext: ['光标前没有正文', 'No text before the caret'],
-  noteCompletionBusy: ['续写暂不可用 · 请求过于频繁', 'Completion busy · try again shortly'],
+  noteCompletionBusy: ['已有续写在生成', 'A completion is already running'],
+  noteCompletionProviderRateLimited: ['模型暂时限流 · 稍后再试', 'Model rate limit · try again later'],
+  noteCompletionProviderQuota: ['模型额度不足', 'Model quota exhausted'],
   noteCompletionTimeout: ['续写超时', 'Completion timed out'],
   noteCompletionNoTextBudget: ['模型用完额度，未返回正文', 'Model reached its output limit without text'],
   noteCompletionAccept: ['Tab 接受', 'Tab to accept'],
+  noteCompletionShownLimited: ['已达输出上限 · Tab 接受', 'Output limit · Tab to accept'],
+  noteCompletionAdapterStalled: ['模型未结束旧请求 · 等待或重启 DSH', 'Model requests are still stuck · wait or restart DSH'],
+  noteCompletionContextLimit: ['模型上下文太短', 'Model context is too small'],
 }
 const COMPLETION_STATUS = { pending: 'noteCompletionPending', shown: 'noteCompletionShown', empty: 'noteCompletionEmpty',
   error: 'noteCompletionError', notConfigured: 'noteCompletionNotConfigured', blocked: 'noteCompletionBlocked',
+  shownLimited: 'noteCompletionShownLimited', adapterStalled: 'noteCompletionAdapterStalled', contextLimit: 'noteCompletionContextLimit',
+  providerRateLimited: 'noteCompletionProviderRateLimited', providerQuota: 'noteCompletionProviderQuota',
   noContext: 'noteCompletionNoContext', busy: 'noteCompletionBusy', timeout: 'noteCompletionTimeout', noTextBudget: 'noteCompletionNoTextBudget' }
 
 // A literal auto-pair with no explicit stops places the cursor inside the
@@ -309,13 +319,7 @@ export function denNoteEditing(a, preview, current, source) {
     if (handled) math.enlarge(editor)
     return handled
   })
-  const completionBlocked = (state, at, scan, text) => {
-    if (state.field(customStops.fields, false)?.length) return true
-    const { snippetRules: rules, snippetPath, record } = current.current
-    const opts = { rules, path: snippetPath ?? record?.path }
-    return Boolean(denNoteSnippetAt(text, at, scan, opts) || denNoteSnippetAt(text, at, scan, { ...opts, mode: 'key', key: 'Tab' }))
-  }
-  return { math, completionBlocked, extensions: [key, extraKeys, autoSnippets, ...math.extensions, customStops.fields] }
+  return { math, extensions: [key, extraKeys, autoSnippets, ...math.extensions, customStops.fields] }
 }
 
 function denNoteEditorTheme(EditorView) {
@@ -344,7 +348,7 @@ function denNoteFallbackSelection(root, source) {
   if (!node || node !== root.lastChild || node.nodeType !== 3 || node.data !== raw) return null
   const offset = (container, index) => container === node ? index : container === root ? index ? raw.length : 0 : -1
   const from = offset(r.startContainer, r.startOffset), to = offset(r.endContainer, r.endOffset)
-  return from >= 0 && to <= raw.length && to > from && to - from <= 16000 ? { text: raw.slice(from, to), from, to } : null
+  return from >= 0 && to <= raw.length && to > from ? { text: raw.slice(from, to), from, to } : null
 }
 
 // The file provider owns permissions, conflicts, save policy and all durable
@@ -370,12 +374,14 @@ export function createDenNoteView(React, { loadEditor, requestCompletion: defaul
   return function DenNoteView({ record, readCurrent, onState, onBlocked, snippetPath, visible = true, t, onChange, onSave, onSelection, onLimit, onOpenLink, loadEmbed, registerCommands, snippetRules, mathSettings, notePositions, maxBytes = Infinity, showStatus = true,
     requestCompletion = defaultRequest, completionReady = defaultReady, completionKey = defaultKey, onCompletionStatus }) {
     const mount = useRef(null), rawNode = useRef(null), completionStatusNode = useRef(null), completionHintNode = useRef(null), retryMount = useRef(false), adapter = useRef(null), current = useRef(null)
+    const [normalization, setNormalization] = useState(null)
     const [ready, setReady] = useState(null), [failed, setFailed] = useState(false)
     const css = useMemo(() => DEN_NOTE_CSS + (ready ?? '') + DEN_NOTE_MATH_CSS, [ready])
     const [attempt, retry] = useState(0)
     const soft = (key, fallback) => {
-      const value = t?.(key)
-      return typeof value === 'string' && value !== key ? value : DEN_NOTE_VIEW_TEXT[key]?.[fallback] ?? key
+      const value = /^noteCompletion(?:Blocked|Busy)$/u.test(key) ? undefined : t?.(key)
+      const locale = t?.('cancel') === '取消' ? 0 : fallback
+      return typeof value === 'string' && value !== key ? value : DEN_NOTE_VIEW_TEXT[key]?.[locale] ?? key
     }
     const label = soft('noteEditor', 1)
     useLayoutEffect(() => { current.current = { record, readCurrent, onState, onBlocked, snippetPath, visible, label, onSelection, onSave, onChange, onLimit, onOpenLink, loadEmbed, mathSettings, maxBytes, snippetRules,
@@ -458,8 +464,14 @@ export function createDenNoteView(React, { loadEditor, requestCompletion: defaul
         const emitSelection = model.emitSelection = () => {
           current.current.onSelection?.(source.selection(view.state.selection.main), source.snapshot)
         }
-        model.report = () => current.current.onState?.({ mode: source.mixed ? 'raw' : 'editor', live: source.live,
-          reason: source.mixed ? 'noteUnsupported' : undefined })
+        model.report = () => current.current.onState?.({ mode: source.mixed ? 'raw' : 'editor', live: source.live })
+        model.normalize = expected => {
+          if (source.snapshot !== expected || !source.normalize()) return false
+          model.readOnly = !source.editable()
+          view.dispatch({ effects: [external.of(true), sync.reconfigure(readOnly.of(model.readOnly))] })
+          model.report(); model.emitSelection(); view.focus()
+          return true
+        }
         const editing = denNoteEditing(a, preview, current, source)
         const math = model.math = editing.math
         const completion = model.completion = createDenNoteCompletion(a, {
@@ -470,19 +482,19 @@ export function createDenNoteView(React, { loadEditor, requestCompletion: defaul
             return { request: props.requestCompletion, key: props.completionKey?.(), owner: source }
           },
           getScan: state => state.field(preview.preview, false)?.scan,
-          blocked: editing.completionBlocked,
           invalidated: tr => tr.effects.some(effect => effect.is(external) && effect.value === true),
           onStatus: (phase, suggestion) => {
+            const shown = phase === 'shown' || phase === 'shownLimited'
             const node = completionStatusNode.current
             if (node) {
               const status = phase ? current.current.completionText(COMPLETION_STATUS[phase]) : ''
-              node.textContent = phase === 'shown' ? `${status}: ${suggestion}` : status
-              node.toggleAttribute('data-visible', Boolean(phase && phase !== 'shown'))
+              node.textContent = shown ? `${status}: ${suggestion}` : status
+              node.toggleAttribute('data-visible', Boolean(phase && !shown))
             }
             const hint = completionHintNode.current
             if (hint) {
-              hint.textContent = phase === 'shown' ? current.current.completionText('noteCompletionAccept') : ''
-              hint.toggleAttribute('data-visible', phase === 'shown')
+              hint.textContent = shown ? current.current.completionText(phase === 'shownLimited' ? 'noteCompletionShownLimited' : 'noteCompletionAccept') : ''
+              hint.toggleAttribute('data-visible', shown)
             }
             current.current.onCompletionStatus?.(phase)
           },
@@ -568,7 +580,7 @@ export function createDenNoteView(React, { loadEditor, requestCompletion: defaul
         } else view?.destroy()
         source.dispose()
       }
-    }, [record?.id, record?.opened, record?.bindingGeneration, record?.boundDocumentId, readCurrent, attempt])
+    }, [record?.id, record?.opened, record?.bindingGeneration, readCurrent, attempt])
     useLayoutEffect(() => {
       const model = adapter.current
       if (!model && retryMount.current && readCurrent() === record) { retryMount.current = false; retry(n => n + 1); return }
@@ -625,8 +637,19 @@ export function createDenNoteView(React, { loadEditor, requestCompletion: defaul
     const statusKey = record?.conflict ? 'noteConflict' : record?.error ? 'noteError' : record?.saving ? 'noteSaving'
       : record?.readOnly ? 'noteReadOnly' : record?.dirty ? 'noteDirty' : null
     const failedStatus = statusKey === 'noteConflict' || statusKey === 'noteError'
+    const mixed = useMemo(() => typeof record?.text === 'string' && denCmSourceFormat(record.text).mixed, [record?.text])
+    const normalizationAvailable = visible && mixed && ready !== null && !failed && record.opened && record.readOnly === false && !record.loading && !record.conflict && !record.saving
+    const confirmingNormalization = normalizationAvailable && normalization === record
     return h('section', { className: 'kden-note', 'aria-label': label }, h('style', null, css),
       h('div', { className: 'kden-note-editor', ref: mount, hidden: failed }), failed && record === readCurrent() ? h('pre', { ref: rawNode, className: 'kden-note-raw', tabIndex: 0, 'aria-label': soft('noteRaw', 1) }, record.text) : null,
+      normalizationAvailable ? h('div', { className: 'kden-note-normalize', onKeyDown: event => {
+        if (event.key === 'Escape' && confirmingNormalization) { event.stopPropagation(); setNormalization(null) }
+      } }, h('span', { className: 'kden-note-status' }, soft('noteMixedEndings', 1)),
+        confirmingNormalization ? h('button', { type: 'button', className: 'kden-btn', onClick: () => setNormalization(null) }, soft('cancel', 1)) : null,
+        h('button', { type: 'button', className: 'kden-btn', onClick: () => {
+          if (!confirmingNormalization) { setNormalization(record); return }
+          setNormalization(null); adapter.current?.normalize?.(record)
+        } }, soft(confirmingNormalization ? 'noteConfirmNormalize' : 'noteNormalize', 1))) : null,
       h('span', { ref: completionStatusNode, className: 'kden-note-completion-status', role: 'status', 'aria-atomic': 'true' }),
       h('span', { ref: completionHintNode, className: 'kden-note-completion-status', 'aria-hidden': 'true' }),
       showStatus && (record?.path || statusKey) ? h('div', { className: 'kden-note-footer' },

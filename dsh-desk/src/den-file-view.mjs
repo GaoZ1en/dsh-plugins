@@ -1,10 +1,12 @@
-import { DEN_NOTE_LIMIT, denFileQuote, denFileType } from './den-file-model.mjs'
-import { denLoadNoteRaster, denVerifyNoteLink } from './den-note-links.mjs'
+import { DEN_FILE_QUOTE_LIMIT, DEN_NOTE_LIMIT, denFileQuote, denFileType } from './den-file-model.mjs'
+import { denLoadNoteRaster, denLocalNoteLinkPath, denNoteWorkspaceScope, denVerifyNoteLink } from './den-note-links.mjs'
 import { denMatchesPickedDocument } from './den-native-document-client.mjs'
 
 export const DEN_FILE_ZH = {
   fileMissing: '找不到文件', file: '文件', fileBrowse: '本机文件…', fileBrowsePdf: '打开 PDF…', fileBrowseNote: '打开 Markdown…', fileEditLocal: '选取本机原件编辑', openWorkspaceFile: '打开工作区文件', fileParent: '上一级', openFile: '打开本地文件', reopenFile: '重新选择文件', fileReload: '重新读取', fileSave: '保存',
-  fileDirty: '未保存', fileSaving: '保存中', fileReadOnly: '只读预览', fileAuthorize: '允许编辑', fileUnavailable: '文件未打开',
+  fileRetrySave: '重试保存', fileSaveCopy: '保存副本…', fileCopyFailed: '无法导出副本，草稿仍保留', filePathNotStored: '未能保存文件位置',
+  fileQuoteTooLong: '选区过长，请缩小范围后再引用', fileLinkUnavailable: '无法打开此链接', noteMdImageTooLarge: '图片超过 2 MiB',
+  fileDirty: '未保存', fileSaving: '保存中', fileReadOnly: '只读预览', fileUnavailable: '文件未打开',
   fileSystem: '本机', fileWorkspace: '工作区预览', fileChoosePreview: '预览本机文件…', filePickerUnavailable: '此窗口不支持本机文件授权',
   fileSize: '文件过大', fileChanged: '文件已变化', fileFormat: '文件格式不支持', fileMismatch: '请选择原文件',
   fileConflict: '磁盘文件已修改', fileBusy: '文件正忙，尚未保存', fileReadFailed: '无法读取文件', fileWriteDenied: '无法写入原文件',
@@ -18,7 +20,9 @@ export const DEN_FILE_ZH = {
 }
 export const DEN_FILE_EN = {
   fileMissing: 'File not found', file: 'File', fileBrowse: 'Browse files…', fileBrowsePdf: 'Open PDF…', fileBrowseNote: 'Open Markdown…', fileEditLocal: 'Choose local original to edit', openWorkspaceFile: 'Open workspace file', fileParent: 'Parent directory', openFile: 'Open local file', reopenFile: 'Choose file again', fileReload: 'Reload file', fileSave: 'Save',
-  fileDirty: 'Unsaved', fileSaving: 'Saving', fileReadOnly: 'Read-only preview', fileAuthorize: 'Allow editing', fileUnavailable: 'File not open',
+  fileRetrySave: 'Retry save', fileSaveCopy: 'Save a copy…', fileCopyFailed: 'Could not export a copy; your draft is still here', filePathNotStored: 'Could not store the file location',
+  fileQuoteTooLong: 'Selection is too long; select less text and try again', fileLinkUnavailable: 'Could not open this link', noteMdImageTooLarge: 'Image exceeds 2 MiB',
+  fileDirty: 'Unsaved', fileSaving: 'Saving', fileReadOnly: 'Read-only preview', fileUnavailable: 'File not open',
   fileSystem: 'On this device', fileWorkspace: 'Workspace preview', fileChoosePreview: 'Preview a local file…', filePickerUnavailable: 'This window cannot grant local file access',
   fileSize: 'File is too large', fileChanged: 'File changed', fileFormat: 'Unsupported file format', fileMismatch: 'Choose the original file',
   fileConflict: 'File changed on disk', fileBusy: 'File busy; not saved', fileReadFailed: 'Could not read file', fileWriteDenied: 'Could not write the original file',
@@ -42,15 +46,44 @@ const DEN_FILE_STYLE = `
 
 // A quote, like an edit, belongs to the precise draft the editor displayed.
 // Recheck its owner and revision at submission, not just while rendering a button.
-export function denCaptureNoteQuote(file, value, expected, read) {
+export function denCaptureNoteQuote(file, value, expected, read, owner = () => true) {
   if (!expected?.opened || expected !== read()) return null
+  const live = () => {
+    const now = read()
+    // Status transitions publish a new object, not a new selection. PDFs
+    // instead belong to the precise rendered frame supplied by the reader.
+    return owner() && (value?.live?.() ?? true) && (now === expected || (file.type === 'note' && now?.opened &&
+      now.id === expected.id && now.bindingGeneration === expected.bindingGeneration && now.contentRevision === expected.contentRevision && now.text === expected.text && now.readOnly === expected.readOnly))
+  }
+  if (!live() || typeof value?.text !== 'string' || !value.text.trim()) return null
+  if (value.text.length > DEN_FILE_QUOTE_LIMIT) return { tooLong: true, live }
   const quote = denFileQuote(file, value)
-  return quote && { quote, live: () => expected === read() }
+  return quote && { quote, live }
 }
 
-export function denNoteWorkspaceMode(record, canRead, canStat, hasWorkspaceRoot) {
-  if (record.boundLocalPath) return 'note' // Native grant covers only this file.
-  return !canRead ? 'hidden' : canStat && hasWorkspaceRoot ? 'linked' : 'note'
+export function denOfferDraftDownload(document, draft) {
+  const window = document?.defaultView, URL = window?.URL
+  if (!draft || denFileType(draft.name) !== 'note' || typeof draft.text !== 'string' || !URL?.createObjectURL) return false
+  let href, anchor
+  try {
+    href = URL.createObjectURL(new window.Blob([draft.text], { type: 'text/markdown' }))
+    anchor = document.createElement('a')
+    anchor.download = draft.name.replace(/(\.md|\.markdown)$/iu, ' - copy$1')
+    anchor.href = href
+    document.body.append(anchor)
+    anchor.click()
+    return true
+  } catch { return false }
+  finally {
+    anchor?.remove()
+    if (href) window.setTimeout(() => URL.revokeObjectURL(href), 1000)
+  }
+}
+
+export function denNoteWorkspaceMode(record, canRead, canStat, hasWorkspaceScope) {
+  // Native I/O does not itself grant scoped workspace access. A verified
+  // matching original may continue to use permission already granted by DSH.
+  return canRead && canStat && hasWorkspaceScope ? 'linked' : (record.boundLocalPath || canRead) ? 'note' : 'hidden'
 }
 
 export function denSheetCommandRegistration(registry, sheetId) {
@@ -79,7 +112,7 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
   const emptySnapshot = () => empty
   const btn = (label, content, onClick, disabled, options) => h('button', { type: 'button', className: 'kden-btn', title: label, 'aria-label': label, onClick, disabled, ...options }, content)
 
-  function WorkspaceBinding({ board, visible, useSessionAccess }) {
+  function WorkspaceBinding({ board, visible, request, useSessionAccess }) {
     const source = board.file.source
     const allowed = useSessionAccess(source.sessionId, 'workspaceFiles/readBytes')
     const [activated, setActivated] = useState(visible)
@@ -92,27 +125,30 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
       if (view?.getSnapshot()?.opened) return
       void runtime.bind(board, { reader })
       return () => { controller.abort(); runtime.releaseWorkspace(board.id, reader) }
-    }, [allowed, activated, source.sessionId, source.path])
+    }, [allowed, activated, request, source.sessionId, source.path])
     return null
   }
   function LinkedNote({ source, ...props }) {
     const lease = useRef(null)
     useLayoutEffect(() => {
+      if (!props.visible) return
       const controller = new AbortController(); lease.current = controller
       return () => { controller.abort(); lease.current = null }
-    }, [])
+    }, [props.visible])
     return h(Note, { ...props,
-      loadEmbed: ({ target }, signal) => lease.current && denLoadNoteRaster(workspaceFiles, source, target,
+      loadEmbed: ({ target }, signal) => props.visible && lease.current && denLoadNoteRaster(workspaceFiles, source, target,
         signal ? AbortSignal.any([signal, lease.current.signal]) : lease.current.signal),
       onOpenLink: link => {
         const signal = lease.current?.signal
-        if (!signal) return false
+        if (!signal || !props.visible) return false
         if (link.kind === 'https') return props.onOpenLink(link)
+        const live = props.owner()
         void denVerifyNoteLink(workspaceFiles, source, link.target, link.kind !== 'local', signal).then(target => {
-          if (!target || signal.aborted) return
+          if (!live() || signal.aborted) return
+          if (!target) { props.onLinkFailure(); return }
           const name = target.path.split('/').at(-1)
-          actions.openFile({ name, type: denFileType(name), source: target })
-        }).catch(() => {})
+          if (!actions.openFile({ name, type: denFileType(name), source: target })) props.onLinkFailure()
+        }).catch(() => { if (live() && !signal.aborted) props.onLinkFailure() })
         return true
       },
     })
@@ -122,10 +158,12 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
     const canStat = useSessionAccess(source.sessionId, 'workspaceFiles/stat')
     // Revoke the note projection and any cached embeds before the reader's
     // passive cleanup. A separately picked original grants only its own bytes.
-    const mode = denNoteWorkspaceMode(props.record, canRead, canStat, workspaceFiles && source.root)
+    const nativePath = props.record.boundLocalPath
+    const scoped = workspaceFiles && denNoteWorkspaceScope(source, nativePath)
+    const mode = denNoteWorkspaceMode(props.record, canRead, canStat, scoped)
     if (mode === 'hidden') return h('div', { className: 'kden-file-placeholder' }, props.t('fileUnavailable'))
     return mode === 'linked'
-      ? h(LinkedNote, { key: JSON.stringify([source.sessionId, source.path, source.root]), source, ...props }) : h(Note, props)
+      ? h(LinkedNote, { key: JSON.stringify([source.sessionId, source.path, source.root, nativePath]), source: { ...source, nativePath }, ...props }) : h(Note, props)
   }
   return function DenFileView({ board, ownerBoardId = board.id, visible, t, useSessionAccess, render }) {
     const view = runtime.view(board)
@@ -138,25 +176,31 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
     // Keep the outer header and its focused select in place. A sheet switch
     // replaces only its document view and clears quote/picker UI from the old one.
     const sheetId = board.id
+    const viewTicket = useRef(null)
+    useLayoutEffect(() => {
+      const ticket = {}
+      viewTicket.current = visible ? ticket : null
+      return () => { if (viewTicket.current === ticket) viewTicket.current = null }
+    }, [sheetId, visible, readCurrent])
+    const owner = () => { const ticket = viewTicket.current; return () => !!ticket && viewTicket.current === ticket }
     const current = transient.id === sheetId ? transient : { id: sheetId }
     if (current !== transient) setTransient(current)
-    const { selection, failure, noteState, destination = '', choosing = false } = current
+    const { selection, failure, noteState, destination, choosing = false, retryRead = 0 } = current
     const liveNote = noteState?.read === readCurrent && noteState.live() ? noteState : null
-    const share = current.share?.live() && (board.file.type !== 'note' || liveNote) ? current.share : null
+    const share = current.share?.live() ? current.share : null
     // A raw preview cannot edit. A draft already owned by the file runtime
     // still needs its normal save/re-authorization actions after an editor error.
     const canWriteNote = () => {
-      const latest = readCurrent()
-      return latest === record && liveNote?.live() && latest.dirty && !latest.readOnly && !latest.conflict
+      return visible && record === readCurrent() && record.dirty && record.writeReady && !record.loading && !record.saving
     }
     const setField = (key, value) => setTransient(old => old.id === sheetId && old[key] !== value ? { ...old, [key]: value } : old)
-    const setSelection = (value, expected) => setField('selection', value && denCaptureNoteQuote(board.file, value, expected, readCurrent))
+    const setSelection = (value, expected) => setField('selection', value && denCaptureNoteQuote(board.file, value, expected, readCurrent, owner()))
     const setShare = value => setField('share', value)
     const setFailure = value => setField('failure', value)
     const setDestination = value => setField('destination', value)
     const setChoosing = value => setField('choosing', value)
     const onNoteState = state => setTransient(old => old.id === sheetId
-      ? { ...old, noteState: state && { ...state, read: readCurrent }, selection: null, share: null } : old)
+      ? { ...old, noteState: state && { ...state, read: readCurrent }, ...(!state && { selection: null, share: null }) } : old)
     const boardPicker = useRef(null)
     const reopenButton = useRef(null), restorePickerFocus = useRef(false)
     useLayoutEffect(() => () => {
@@ -167,15 +211,15 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
     const ids = useSyncExternalStore(quoteRouter.available.subscribe, quoteRouter.available.getSnapshot)
     const catalog = useSyncExternalStore(fn => sessionList.subscribe(fn), () => sessionList.getSnapshot())
     const selectable = ids.filter(id => catalog.byId?.[id])
-    const quote = liveNote && selection?.live() ? selection : null
+    const quote = visible && liveNote && selection?.live() ? selection : null
     const cancelPicker = () => { boardPicker.current?.abort(); boardPicker.current = null; restorePickerFocus.current = true; setChoosing(false) }
     const choose = async (editOriginal = false) => {
       if (boardPicker.current) return
-      const expected = readCurrent()
+      const expected = readCurrent(), liveOwner = owner()
       const pending = new AbortController(); boardPicker.current = pending; setChoosing(true); setFailure(null)
       try {
         const grant = await chooseLocalFile(input.current, { signal: pending.signal, type: board.file.type, editOriginal })
-        if (pending.signal.aborted || expected !== readCurrent() || (editOriginal && !liveNote?.live())) { void grant?.release?.(); return }
+        if (pending.signal.aborted || !liveOwner() || expected !== readCurrent() || (editOriginal && !liveNote?.live())) { void grant?.release?.(); return }
         if (!grant) { restorePickerFocus.current = true; return }
         // The selection is committed. Stop advertising picker cancellation while reading it.
         setChoosing(false)
@@ -183,7 +227,7 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
         // Once selected, the transaction belongs to this exact Sheet; changing
         // the visible Sheet while the read is pending must not redirect it.
         const ok = await actions.rebindPickedFile(ownerBoardId, sheetId, grant, editOriginal)
-        if (!ok && !pending.signal.aborted) setFailure(runtime.view(board)?.getSnapshot()?.error ?? 'fileReadFailed')
+        if (!ok && !pending.signal.aborted) setFailure(readCurrent()?.error ?? 'fileReadFailed')
       } catch (error) {
         if (!pending.signal.aborted) { restorePickerFocus.current = true; setFailure(error?.code ?? 'fileReadFailed') }
       }
@@ -195,7 +239,7 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
         reopenButton.current?.focus({ preventScroll: true })
       }
     }, [choosing, visible])
-    useEffect(() => { setSelection(null); setShare(null) }, [record.bytes, record.opened])
+    useEffect(() => { setSelection(null); setShare(null) }, [record.bytes, record.opened, visible])
     useEffect(() => {
       const node = shareDialog.current
       if (!share || !node) return
@@ -203,22 +247,35 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
       return () => { if (node.open) node.close() }
     }, [share])
     const offer = (value = quote) => {
-      if (!value?.live() || !selectable.length || (board.file.type === 'note' && !liveNote?.live())) return
+      if (!value?.live() || !visible || (board.file.type === 'note' && !liveNote?.live())) return
+      if (value.tooLong) { setFailure('fileQuoteTooLong'); return }
+      if (!selectable.length) return
       setFailure(null)
-      setDestination(selectable.includes(actions.hostSelected()) ? actions.hostSelected() : selectable[0])
+      setDestination(quoteRouter.target(selectable.includes(actions.hostSelected()) ? actions.hostSelected() : selectable[0]))
       setShare(value)
     }
     const send = event => {
       event.preventDefault()
-      if (!share?.live() || (board.file.type === 'note' && !liveNote?.live()) || !selectable.includes(destination) || !quoteRouter.insert(destination, share.quote)) { setFailure('fileSendFailed'); return }
-      setShare(null); setFailure(null); actions.routeSession(destination)
+      if (!visible || !share?.live() || (board.file.type === 'note' && !liveNote?.live()) || !selectable.includes(destination?.id) || !quoteRouter.insert(destination.id, share.quote, destination)) { setFailure('fileSendFailed'); return }
+      setShare(null); setFailure(null); actions.routeSession(destination.id)
     }
     const port = useMemo(() => denNoteDocumentPort(runtime, sheetId, readCurrent), [sheetId, readCurrent])
     const registerCommands = useMemo(() => denSheetCommandRegistration(noteCommands, sheetId), [sheetId])
     const noteProps = { ...port, record, t, visible, showStatus: false, onState: onNoteState, onSelection: setSelection,
       ...denNotePreferenceProps(board.file, prefs),
       notePositions, registerCommands, maxBytes: DEN_NOTE_LIMIT, onLimit: () => setFailure('fileSize'), onBlocked: () => setFailure('noteEditBlocked'),
-      onOpenLink: link => link.kind === 'https' && /^https?:\/\//iu.test(link.target) && Boolean(actions.openWeb(link.target)),
+      owner, onLinkFailure: () => setFailure('fileLinkUnavailable'),
+      onOpenLink: link => {
+        if (!owner()() || record !== readCurrent()) return false
+        if (link.kind === 'https') return /^https?:\/\//iu.test(link.target) && Boolean(actions.openWeb(link.target))
+        // Only explicit modifier-click reaches native I/O; embeds use the
+        // scoped workspace provider, even on editable native originals.
+        const path = denLocalNoteLinkPath(record.boundLocalPath, link.target, link.kind !== 'local')
+        if (!path || !nativeDocument) return false
+        const name = path.split('/').at(-1), grant = nativeDocument.restore({ name, type: denFileType(name), path })
+        if (!grant || !actions.openPickedFile(grant, ownerBoardId)) { setFailure('fileLinkUnavailable'); return false }
+        return true
+      },
       onChange: (text, expected) => { const ok = port.onChange(text, expected); if (ok) setFailure(null); return ok },
     }
     const openedNote = record.opened && record.type === 'note'
@@ -227,34 +284,50 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
       const document = nativeDocument?.restore(board.file)
       if (document) { setFailure(null); void runtime.bind(board, document) }
     }
-    const error = record.error || failure || liveNote?.reason
+    const reload = () => {
+      setFailure(null)
+      if (record.refreshable) return runtime.reload(board.id)
+      if (savedOriginal) return openSavedOriginal()
+      if (board.file.source) return setField('retryRead', retryRead + 1)
+      return choose()
+    }
+    const saveCopy = event => {
+      if (!visible) return
+      const draft = runtime.captureDraft(sheetId, record)
+      setFailure(denOfferDraftDownload(event.currentTarget?.ownerDocument, draft) ? null : 'fileCopyFailed')
+    }
+    const error = failure || record.error || liveNote?.reason
     const status = error || (record.saving ? 'fileSaving' : record.dirty ? 'fileDirty' : record.loading || (openedNote && !liveNote) ? 'loading' : openedNote && record.readOnly ? 'fileReadOnly' : null)
     const controls = h('div', { className: 'kden-file-head-actions' },
       status ? h('span', { role: error ? 'alert' : 'status', className: 'kden-file-head-status' + (error ? ' kden-file-head-error' : ''), title: t(status) }, t(status)) : null,
       choosing && record.opened ? btn(t('cancel'), t('cancel'), cancelPicker) : null,
-      savedOriginal && record.opened && record.recoveryPending
+      savedOriginal && record.opened && (record.recoveryPending || (record.dirty && record.readOnly))
         ? btn(t('fileReload'), t('fileReload'), openSavedOriginal, record.loading, { ref: reopenButton }) : null,
-      !board.file.path && liveNote && (liveNote.mode === 'editor' || record.dirty) && record.readOnly
-        ? record.canAuthorize ? btn(t('fileAuthorize'), t('fileAuthorize'), () => { if (liveNote.live()) void runtime.authorize(board.id) }, record.loading)
-          : nativeDocument ? btn(t('fileEditLocal'), t('fileEditLocal'), () => { if (liveNote.live()) void choose(true) }, record.loading || choosing,
-            { ref: reopenButton }) : null : null,
-      liveNote && !record.readOnly && record.dirty && !record.saving && !record.conflict
-        && (liveNote.mode === 'raw' || !record.writeReady || record.error === 'fileWriteDenied' || record.error === 'fileBusy')
-        ? btn(t('fileSave'), t('fileSave'), () => { if (canWriteNote()) void runtime.save(board.id) }) : null,
+      !board.file.path && liveNote && (liveNote.mode === 'editor' || record.dirty) && record.readOnly && nativeDocument
+        ? btn(t('fileEditLocal'), t('fileEditLocal'), () => { if (liveNote.live()) void choose(true) }, record.loading || choosing,
+          { ref: reopenButton }) : null,
+      record.dirty && !record.saving && !record.loading && (record.error || record.conflict || record.readOnly)
+        ? btn(t('fileSaveCopy'), t('fileSaveCopy'), saveCopy) : null,
+      record.dirty && !record.readOnly && !record.saving && !record.loading
+        && (record.error || record.conflict || liveNote?.mode === 'raw')
+        ? btn(t(record.error || record.conflict ? 'fileRetrySave' : 'fileSave'), t(record.error || record.conflict ? 'fileRetrySave' : 'fileSave'),
+          () => { if (canWriteNote()) { setFailure(null); void runtime.save(board.id) } }) : null,
+      record.opened && record.type === 'note' && record.error && !record.dirty && !record.loading && (record.refreshable || savedOriginal)
+        ? btn(t('fileReload'), '↻', reload) : null,
       record.conflict && record.dirty && !record.recoveryPending && !record.loading ? btn(t('fileDiscardReload'), '↻', () => actions.openBoardDialog('reloadFile', ownerBoardId, sheetId), record.saving) : null,
       record.type === 'note' && record.opened ? btn(t('fileSend'), '❝', () => offer(), !quote || !selectable.length,
         { onMouseDown: event => { if (event.button === 0) event.preventDefault() } }) : null,
       h('input', { ref: input, hidden: true, type: 'file', accept: board.file.type === 'pdf' ? '.pdf,application/pdf' : '.md,.markdown' }))
     const body = h('div', { className: 'kden-file-body' }, h('style', null, DEN_FILE_STYLE),
-      workspaceReader && board.file.source && typeof useSessionAccess === 'function' ? h(WorkspaceBinding, { key: 'reader:' + sheetId, board, visible, useSessionAccess }) : null,
+      workspaceReader && board.file.source && !board.file.path && typeof useSessionAccess === 'function' ? h(WorkspaceBinding, { key: 'reader:' + sheetId, board, visible, request: retryRead, useSessionAccess }) : null,
       !record.opened ? h('div', { className: 'kden-file-placeholder' }, choosing ? btn(t('cancel'), t('cancel'), cancelPicker)
         : record.loading ? h('span', { role: 'status' }, t('loading'))
-           : board.file.source || board.file.documentId || (board.file.path && !nativeDocument) ? t('fileUnavailable')
+           : board.file.documentId || (board.file.path && !nativeDocument) || (board.file.source && !savedOriginal && (!workspaceReader || !useSessionAccess)) ? t('fileUnavailable')
              : h('button', { ref: reopenButton, type: 'button', className: 'kden-btn',
-               onClick: savedOriginal ? openSavedOriginal : () => void choose() }, t(savedOriginal ? 'fileReload' : 'reopenFile') + ' · ' + board.file.name))
+               onClick: reload }, t(savedOriginal || board.file.source ? 'fileReload' : 'reopenFile') + ' · ' + board.file.name))
         : record.type === 'pdf' ? h(Pdf, { key: board.id, record: { ...record, page: board.file.page, zoom: board.file.zoom }, visible, t,
-          onPosition: position => actions.updateFilePosition(ownerBoardId, position, sheetId), onReload: () => record.refreshable ? runtime.reload(board.id) : savedOriginal ? openSavedOriginal() : choose(),
-          onSelection: value => offer(denCaptureNoteQuote(board.file, value, record, readCurrent)) })
+          onPosition: position => actions.updateFilePosition(ownerBoardId, position, sheetId), onReload: reload,
+          onSelection: value => offer(denCaptureNoteQuote(board.file, value, record, readCurrent, owner())) })
          : board.file.source && typeof useSessionAccess === 'function'
            ? h(WorkspaceNote, { key: sheetId, ...noteProps, source: { ...board.file.source, root: catalog.byId?.[board.file.source.sessionId]?.cwd }, useSessionAccess })
            : !board.file.source || record.boundLocalPath ? h(Note, { key: sheetId, ...noteProps })
@@ -262,11 +335,11 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
       share ? h('dialog', { ref: shareDialog, className: 'kden-dialog', role: 'dialog', 'aria-modal': true, 'aria-label': t('fileSend'),
         onCancel: event => { event.preventDefault(); setShare(null) } },
         h('h2', null, t('fileSend')), h('form', { onSubmit: send },
-          h('label', null, t('fileSession'), h('select', { value: destination, onChange: event => setDestination(event.target.value) },
+          h('label', null, t('fileSession'), h('select', { value: destination?.id ?? '', onChange: event => setDestination(quoteRouter.target(event.target.value)) },
             selectable.map(id => h('option', { key: id, value: id }, catalog.byId[id]?.displayTitle || catalog.byId[id]?.title || t('untitled'))))),
           failure ? h('span', { role: 'alert' }, t(failure)) : null,
           h('div', { className: 'kden-dialog-actions' }, btn(t('cancel'), t('cancel'), () => setShare(null)),
-            h('button', { type: 'submit', disabled: !selectable.includes(destination), className: 'kden-btn kden-primary' }, t('fileSend'))))) : null)
+            h('button', { type: 'submit', disabled: !selectable.includes(destination?.id) || !destination?.live(), className: 'kden-btn kden-primary' }, t('fileSend'))))) : null)
     return render({ controls, body })
   }
 }

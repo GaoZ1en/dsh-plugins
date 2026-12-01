@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { apply as applyDesk, DEN_PDF_ASSET_BASE } from '../index.js'
 import { DEN_PROMPT_ROUTE, mountDenPromptLibrary } from '../src/den-host-prompt-route.mjs'
 import { createDenPromptClient } from '../src/den-prompt-client.mjs'
+import { runAtLoopback as withLocalDeskRequest } from './support/loopback.mjs'
 const origin = 'http://127.0.0.1:51347'
 const row = { id: 'demo', title: '独立笔记', workspaceId: 'workspace-demo', body: '原样保留\n', fields: [], pinned: true, rev: 0, lastUsedAt: 0 }
 function fixture(t, { remote = false, listener = origin } = {}) {
@@ -17,10 +18,12 @@ function fixture(t, { remote = false, listener = origin } = {}) {
   }, fetch: { register(value) { registrations++; routes.push(value); return () => { registrations-- } } } }
   const dispose = mountDenPromptLibrary({ connection, webServer: { getOrigin: () => listener } }, { profileDir })
   if (dispose) t.after(dispose)
-  function request({ method = 'GET', path = method === 'POST' ? DEN_PROMPT_ROUTE+'/mutate' : DEN_PROMPT_ROUTE, body, headers: extra = {} } = {}) {
+  function request({ method = 'GET', path = method === 'POST' ? DEN_PROMPT_ROUTE+'/mutate' : DEN_PROMPT_ROUTE, body, headers: extra = {}, native = true } = {}) {
     const headers = { host: new URL(origin).host, 'x-test-cookie': 'signed', 'x-koishi-desk-prompts': '1', origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json', ...extra }
     for (const name of Object.keys(headers)) if (headers[name] === null) delete headers[name]
-    return routes.find(r=>r.methods.includes(method)).fetch(new Request('http://dsh.internal' + path, { method, headers, body, duplex: 'half' }))
+    const req = new Request('http://dsh.internal' + path, { method, headers, body, duplex: 'half' })
+    const target = routes.find(r=>r.methods.includes(method)).fetch
+    return native ? withLocalDeskRequest(req, target) : target(req)
   }
   return { request, profileDir, dispose, connection, registered: () => registrations, routes }
 }
@@ -45,14 +48,14 @@ test('Host mounts library from profileContext.dir without relying on the environ
   const request = new Request('http://dsh.internal' + DEN_PROMPT_ROUTE+'/mutate', { method: 'POST', body: JSON.stringify({ op: 'save', item: row }), headers: {
     host: new URL(origin).host, origin, 'x-test-cookie': 'signed', 'content-type': 'application/json', 'x-koishi-desk-prompts': '1',
   } })
-  assert.equal((await fetchRoutes[1].fetch(request)).status, 204)
+  assert.equal((await withLocalDeskRequest(request, fetchRoutes[1].fetch)).status, 204)
   assert.deepEqual(readdirSync(decoy.profileDir), []); assert.deepEqual(readdirSync(f.profileDir), ['koishi-desk-prompts'])
 })
 
 test('only an authenticated local browser owner may access both the read and write carrier', async t => {
-  assert.equal(fixture(t, { remote: true }).registered(), 0)
   assert.equal(fixture(t, { listener: 'http://192.0.2.1:51347' }).registered(), 0)
-  const f = fixture(t)
+  const f = fixture(t, { remote: true }) // configured remote authority does not disqualify a proven local owner
+  assert.equal(await f.request({ native: false }).then(res => res.status), 403)
   assert.deepEqual(f.routes.map(r=>[r.methods,r.requestBody]), [[['GET'],'buffered'],[['POST'],'streaming']])
   for (const method of ['GET', 'POST']) {
     for (const [headers, code] of [[{ 'x-test-cookie': '' }, 401], [{ 'x-test-cookie': 'api' }, 403], [{ host: '192.0.2.1:51347' }, 403], [{ host: '127.0.0.1:1' }, 403],
@@ -64,7 +67,8 @@ test('only an authenticated local browser owner may access both the read and wri
   assert.deepEqual(readdirSync(f.profileDir), [])
   const desktop = await f.request({ headers: { origin: null, 'sec-fetch-site': null } }); assert.equal(desktop.status, 200)
   assert.equal(desktop.headers.get('cache-control'), 'no-store'); assert.deepEqual(await desktop.json(), [])
-  f.connection.allowsRemoteAuthorities = true; assert.equal((await f.request()).status, 404)
+  assert.equal((await f.request({ headers: { forwarded: 'for=127.0.0.1' } })).status, 403)
+  assert.equal((await f.request({ headers: { 'x-forwarded-for': '127.0.0.1' } })).status, 403)
 })
 
 test('bounded input and generic failures leave no files or mutation on failure; no query-supplied locations', async t => {

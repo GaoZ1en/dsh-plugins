@@ -22,24 +22,28 @@ export function denNoteCompletionPrefix(doc, at) {
   return prefix.trim() && prefix.isWellFormed() ? prefix : ''
 }
 
-function proseAt(assets, state, at, scan, text) {
-  if (scan.math.some(({ from, to, kind }) => from <= at && (at < to || at === to && kind.startsWith('open')))) return false
-  if (scan.protectedSpans.some(({ from, to, kind, inline }) => (kind === 'yaml' || kind === 'code') && from <= at && (inline ? at < to : at <= to))) return false
-  if (denMathEquationAt(text, at, scan)) return false
-  const through = Math.min(state.doc.length, state.doc.lineAt(at).to + 1)
-  const tree = assets.syntaxTreeAvailable(state, through) ? assets.syntaxTree(state) : assets.ensureSyntaxTree(state, through, 25)
-  if (!tree) return false // an unparsed nested fence/indented block is not safe to guess
+// Supply only a fixed syntax category, never the suffix or document identity.
+// If the Markdown parser has not reached the caret, use the local scan instead
+// of blocking an intentional completion (e.g. inside a long fenced code block).
+function syntaxAt(assets, state, at, scan, text) {
+  const protectedSpan = scan.protectedSpans.find(({ from, to, kind, inline }) =>
+    (kind === 'yaml' || kind === 'code') && from <= at && (inline ? at < to : at <= to))
+  if (protectedSpan) return protectedSpan.kind === 'yaml' ? 'yaml' : protectedSpan.inline ? 'inline-code' : 'code'
+  const math = scan.math.find(({ from, to, kind }) => from <= at && (at < to || at === to && kind.startsWith('open')))
+  if (math) return ['block', 'openBlock'].includes(math.kind) ? 'block-math' : 'inline-math'
+  const equation = denMathEquationAt(text, at, scan)
+  if (equation) return equation.kind === 'block' ? 'block-math' : 'inline-math'
   for (const side of [-1, 0, 1]) {
-    for (let node = tree.resolveInner(at, side); node; node = node.parent) {
-      if (CODE_NODES.has(node.name) && (node.name !== 'InlineCode' || at < node.to)) return false
+    for (let node = assets.syntaxTree(state).resolveInner(at, side); node; node = node.parent) {
+      if (CODE_NODES.has(node.name) && (node.name !== 'InlineCode' || at < node.to)) return node.name === 'InlineCode' ? 'inline-code' : 'code'
     }
   }
-  return true
+  return 'prose'
 }
 
 // The field is the only owner of the active request and rendered ghost. A
 // transaction's effects are pure: previewing a transaction can't abort work.
-export function createDenNoteCompletion(a, { scope, getScan, blocked, onStatus, invalidated } = {}) {
+export function createDenNoteCompletion(a, { scope, getScan, onStatus, invalidated } = {}) {
   const { Decoration, EditorView, StateEffect, StateField, ViewPlugin, WidgetType } = a
   const set = StateEffect.define()
   class Ghost extends WidgetType {
@@ -102,9 +106,9 @@ export function createDenNoteCompletion(a, { scope, getScan, blocked, onStatus, 
       const owner = binding()
       return typeof owner?.request === 'function' ? { ...owner, state: current, at: main.head } : null
     }
-    function permits({ state, at }) {
+    function syntax({ state, at }) {
       const text = state.doc.toString(), scan = getScan?.(state) ?? denNoteScan(text)
-      return proseAt(a, state, at, scan, text) && !blocked?.(state, at, scan, text)
+      return syntaxAt(a, state, at, scan, text)
     }
     function matches(request, current = context()) {
       return !!current && request.at === current.at && request.doc === current.state.doc && request.send === current.request
@@ -114,12 +118,12 @@ export function createDenNoteCompletion(a, { scope, getScan, blocked, onStatus, 
       const old = active()
       if (!old?.request) return
       const now = context()
-      if (!matches(old.request, now) || !permits(now)) dismiss()
+      if (!matches(old.request, now)) dismiss()
     }
     function request() {
       const current = context()
       if (disposed) return false
-      if (!current || !permits(current)) { write({ effects: set.of({ phase: 'blocked' }) }); return true }
+      if (!current) { write({ effects: set.of({ phase: 'blocked' }) }); return true }
       const { state, at } = current
       const prefix = denNoteCompletionPrefix(state.doc, at)
       if (!prefix) { write({ effects: set.of({ phase: 'noContext' }) }); return true }
@@ -130,27 +134,28 @@ export function createDenNoteCompletion(a, { scope, getScan, blocked, onStatus, 
       function finish(value, failure) {
         if (disposed || req.abort.signal.aborted || active()?.request !== req) return
         const now = context()
-        if (!matches(req, now) || !permits(now) || failure?.name === 'AbortError') { dismiss(); return }
-        const valid = typeof value === 'string' && value.isWellFormed() && !value.includes('\0')
-        const text = !failure && valid && value.trim() ? value.replace(/\r\n?/gu, '\n') : ''
-        const phase = ['notConfigured', 'busy', 'timeout', 'noTextBudget'].includes(failure?.code) ? failure.code
-          : failure?.name === 'TimeoutError' ? 'timeout' : failure || !valid ? 'error' : text ? 'shown' : 'empty'
+        if (!matches(req, now) || failure?.name === 'AbortError') { dismiss(); return }
+        const raw = typeof value === 'string' ? value : value?.text
+        const valid = typeof raw === 'string' && raw.isWellFormed() && !raw.includes('\0')
+        const text = !failure && valid && raw.trim() ? raw.replace(/\r\n?/gu, '\n') : ''
+        const phase = ['notConfigured', 'busy', 'timeout', 'noTextBudget', 'adapterStalled', 'contextLimit', 'providerRateLimited', 'providerQuota'].includes(failure?.code) ? failure.code
+          : failure?.name === 'TimeoutError' ? 'timeout' : failure || !valid ? 'error' : text ? value?.limited ? 'shownLimited' : 'shown' : 'empty'
         const decorations = text ? Decoration.set([Decoration.widget({ widget: new Ghost(text), side: 1 }).range(at)]) : Decoration.none
-        write({ effects: set.of({ request: req, phase, text, decorations }), scrollIntoView: phase === 'shown' })
+        write({ effects: set.of({ request: req, phase, text, decorations }), scrollIntoView: Boolean(text) })
       }
       if (!disposed && active()?.request === req && matches(req)) {
         // Never pass the selection, filename, suffix, or live editor to the transport.
         const reject = error => finish(null, error)
-        try { Promise.resolve(req.send(prefix, req.abort.signal)).then(value => finish(value), reject) }
+        try { Promise.resolve(req.send(prefix, req.abort.signal, syntax(current))).then(value => finish(value), reject) }
         catch (error) { reject(error) }
       } else if (active()?.request === req) dismiss()
       return true
     }
     function accept() {
       const old = active()
-      if (old?.phase !== 'shown') return false
+      if (!old?.text || !['shown', 'shownLimited'].includes(old.phase)) return false
       const now = context()
-      if (!matches(old.request, now) || !permits(now)) { dismiss(); return false }
+      if (!matches(old.request, now)) { dismiss(); return false }
       const { at } = now, { text } = old
       write({ changes: { from: at, insert: text }, selection: { anchor: at + text.length },
         scrollIntoView: true, userEvent: 'input.complete', annotations: a.isolateHistory.of('full') })
@@ -190,17 +195,18 @@ export function createDenNoteCompletion(a, { scope, getScan, blocked, onStatus, 
     blur: (_event, view) => { controller(view)?.dismiss() },
     compositionstart: (_event, view) => { controller(view)?.dismiss() },
   })
-  const trigger = a.Prec.high(EditorView.domEventHandlers({
+  const trigger = a.Prec.highest(EditorView.domEventHandlers({
     keydown(event, view) {
       const action = denNoteCompletionKeydown(event, view.dom.ownerDocument.defaultView?.navigator)
       return action === 'repeat' || (action === 'request' && (controller(view)?.request() ?? false))
     },
   }))
-  // Math and snippet Tab/Escape use Prec.high and remain authoritative.
-  const shortcut = a.keymap.of([
+  // An explicitly requested ghost gets first Tab/Escape while it is present.
+  // With no completion these handlers return false for the normal note keys.
+  const shortcut = a.Prec.highest(a.keymap.of([
     { key: 'Tab', run: view => controller(view)?.accept() ?? false },
     { key: 'Escape', run: view => controller(view)?.dismiss() ?? false },
-  ])
+  ]))
   return { connect, field, extensions: [field, theme, plugin, events, trigger, shortcut],
     refresh: view => controller(view)?.refresh() }
 }

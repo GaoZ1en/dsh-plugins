@@ -1,4 +1,4 @@
-import { constants as F, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { constants as F, closeSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, join } from 'node:path'
 import { validateDenPromptItem } from './den-prompt-model.mjs'
@@ -7,9 +7,16 @@ export const DEN_PROMPT_LIBRARY_LIMIT = 4 * 1024 * 1024
 const MAX_ITEMS = 2048
 const error = code => Object.assign(Error(code), { code })
 const nat = n => Number.isSafeInteger(n) && n >= 0
-function checkPrivate(stat, directory) {
-  if ((directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1) || (stat.mode & 0o077) !== 0 ||
-      (typeof process.getuid === 'function' && stat.uid !== process.getuid())) throw error('unavailable')
+const exists = path => {
+  try { return lstatSync(path) } catch (err) { if (err.code !== 'ENOENT') throw err }
+}
+const processOwns = info => typeof process.geteuid !== 'function' || info.uid === process.geteuid()
+const sameEntry = (a, b) => a?.dev === b?.dev && a?.ino === b?.ino
+function checkControlDirectory(info) {
+  if (!info.isDirectory() || !processOwns(info) || (info.mode & 0o022) !== 0) throw error('read-only')
+}
+function checkPrivateLock(info) {
+  if (!info.isFile() || !processOwns(info) || info.nlink !== 1 || (info.mode & 0o077) !== 0) throw error('unavailable')
 }
 function checked(item) {
   try { return validateDenPromptItem(item) } catch { throw error('invalid') }
@@ -21,47 +28,85 @@ function checked(item) {
 export function createDenPromptStore(profileDir) {
   if (typeof profileDir !== 'string' || !isAbsolute(profileDir)) throw error('unavailable')
   const dir = join(profileDir, 'koishi-desk-prompts'), path = join(dir, 'library.json'), lock = join(dir, 'writer.sqlite')
-  function directory(create) {
-    if (!lstatSync(profileDir).isDirectory()) throw error('unavailable')
-    if (create) { try { mkdirSync(dir, { mode: 0o700 }) } catch (err) { if (err.code !== 'EEXIST') throw err } }
-    try { checkPrivate(lstatSync(dir), true); return true } catch (err) { if (err.code === 'ENOENT' && !create) return false; throw err }
+  function directory(write) {
+    // The profile path is deployment configuration, not a per-request path.
+    // An owner may choose a symlinked profile; a symlink replacing the library's
+    // own control directory, however, is not a destination for Host writes.
+    const profile = statSync(profileDir)
+    if (!profile.isDirectory()) throw error('unavailable')
+    if (write) {
+      checkControlDirectory(profile)
+      try { mkdirSync(dir, { mode: 0o700 }) } catch (err) { if (err.code !== 'EEXIST') throw err }
+      checkControlDirectory(lstatSync(dir))
+      return true
+    }
+    if (!exists(dir)) return false
+    if (!statSync(dir).isDirectory()) throw error('unavailable')
+    return true
   }
-  function read() {
-    let fd
-    try { fd = openSync(path, F.O_RDONLY | F.O_NONBLOCK | F.O_NOFOLLOW) }
-    catch (err) { if (err.code === 'ENOENT') return { version: 1, seq: 0, items: [] }; throw err }
+  function read(entry = exists(path), write = false) {
+    if (!entry) return { version: 1, seq: 0, items: [] }
+    if (write && entry.isSymbolicLink()) throw error('read-only')
+    const fd = openSync(path, (write ? F.O_RDWR | F.O_NOFOLLOW : F.O_RDONLY) | F.O_NONBLOCK)
     try {
-      const stat = fstatSync(fd); checkPrivate(stat, false)
-      if (!stat.size || stat.size > DEN_PROMPT_LIBRARY_LIMIT) throw error('unavailable')
+      const stat = fstatSync(fd)
+      if (write && !sameEntry(stat, entry)) throw error('conflict')
+      if (!stat.isFile() || !stat.size || stat.size > DEN_PROMPT_LIBRARY_LIMIT) throw error('unavailable')
       const bytes = Buffer.alloc(stat.size)
       let offset = 0
       while (offset < bytes.length) {
         const n = readSync(fd, bytes, offset, bytes.length - offset, null)
         if (!n) throw error('unavailable'); offset += n
       }
-      const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
-      if (data?.version !== 1 || !nat(data.seq) || !Array.isArray(data.items) || data.items.length > MAX_ITEMS) throw error('unavailable')
-      const ids = new Set()
-      const items = data.items.map(raw => {
-        const item = validateDenPromptItem(raw)
-        if (item.rev < 1 || item.rev > data.seq || ids.has(item.id)) throw error('unavailable')
-        ids.add(item.id)
-        return item
-      })
-      return { version: 1, seq: data.seq, items }
-    } catch { throw error('unavailable') } finally { closeSync(fd) }
+      try {
+        const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+        if (data?.version !== 1 || !nat(data.seq) || !Array.isArray(data.items) || data.items.length > MAX_ITEMS) throw error('unavailable')
+        return data
+      } catch { throw error('unavailable') }
+    } finally { closeSync(fd) }
   }
-  function commit(state) {
+  function indexRows(state) {
+    const indexes = new Map(), valid = []
+    for (const [i, raw] of state.items.entries()) {
+      // Reserve even a malformed row's recognizable ID. An otherwise valid
+      // duplicate is also quarantined rather than mutating an ambiguous item.
+      if (typeof raw?.id === 'string' && raw.id.trim()) {
+        const id = raw.id.trim()
+        indexes.set(id, indexes.has(id) ? -1 : i)
+      }
+    }
+    for (const raw of state.items) {
+      try {
+        const item = checked(raw)
+        if (item.rev > 0 && item.rev <= state.seq && indexes.get(item.id) !== -1) valid.push(item)
+      } catch {}
+    }
+    return { indexes, items: valid, skipped: state.items.length - valid.length }
+  }
+  function commit(state, before, signal) {
     const text = JSON.stringify(state)
     if (Buffer.byteLength(text) > DEN_PROMPT_LIBRARY_LIMIT || state.items.length > MAX_ITEMS) throw error('capacity')
     const temp = join(dir, `.${randomUUID()}.tmp`)
     const fd = openSync(temp, 'wx', 0o600)
     let installed = false
     try {
-      try { writeFileSync(fd, text); fsyncSync(fd) } finally { closeSync(fd) }
-      renameSync(temp, path); installed = true
+      try {
+        writeFileSync(fd, text)
+        // Preserve ordinary read bits (e.g. 0644) without creating a mutable
+        // staging inode for other users or copying executable/special bits.
+        if (before) fchmodSync(fd, 0o600 | (before.mode & 0o044))
+        fsyncSync(fd)
+      } finally { closeSync(fd) }
+      signal?.throwIfAborted()
+      const current = exists(path)
+      if (current?.isSymbolicLink()) throw error('read-only')
+      if (!sameEntry(before, current) || before?.size !== current?.size || before?.mtimeMs !== current?.mtimeMs || before?.ctimeMs !== current?.ctimeMs) throw error('conflict')
       const parent = openSync(dir, F.O_RDONLY | F.O_DIRECTORY | F.O_NOFOLLOW)
-      try { fsyncSync(parent) } finally { closeSync(parent) }
+      try {
+        checkControlDirectory(fstatSync(parent))
+        renameSync(temp, path); installed = true
+        fsyncSync(parent)
+      } finally { closeSync(parent) }
     } finally { if (!installed) try { unlinkSync(temp) } catch {} }
   }
   function mutation(op, arg) {
@@ -70,27 +115,35 @@ export function createDenPromptStore(profileDir) {
         typeof arg.id !== 'string' || !arg.id.trim() || arg.id.length > 160 || !nat(arg.rev) || arg.rev === 0) throw error('invalid')
     return { id: arg.id, rev: arg.rev }
   }
+  function snapshot() {
+    const result = directory(false) ? indexRows(read()) : { items: [], skipped: 0 }
+    return { items: result.items, skipped: result.skipped }
+  }
   return {
-    list() { return directory(false) ? read().items : [] },
+    snapshot,
+    list() { return snapshot().items },
     async mutate(op, payload, signal) {
       const arg = mutation(op, payload)
       const { DatabaseSync } = await import('node:sqlite')
       signal?.throwIfAborted()
       directory(true)
+      if (exists(path)?.isSymbolicLink()) throw error('read-only')
       const fd = openSync(lock, F.O_RDWR | F.O_CREAT | F.O_NOFOLLOW | F.O_NONBLOCK, 0o600)
-      try { checkPrivate(fstatSync(fd), false) } finally { closeSync(fd) }
+      try { checkPrivateLock(fstatSync(fd)) } finally { closeSync(fd) }
       const db = new DatabaseSync(lock)
       try {
         db.exec('PRAGMA busy_timeout=500; BEGIN IMMEDIATE')
-        const state = read(), index = state.items.findIndex(row => row.id === arg.id), previous = state.items[index]
-        if ((previous?.rev ?? 0) !== arg.rev || (!previous && op !== 'save')) throw error('conflict')
+        const before = exists(path), state = read(before, true)
+        const { indexes, items } = indexRows(state)
+        const index = indexes.get(arg.id), previous = items.find(row => row.id === arg.id)
+        if ((index !== undefined && !previous) || (previous?.rev ?? 0) !== arg.rev || (!previous && op !== 'save')) throw error('conflict')
         if (op === 'save') {
           if (!nat(state.seq + 1)) throw error('capacity')
           const item = { ...arg, rev: ++state.seq, lastUsedAt: previous?.lastUsedAt ?? 0 }
           if (previous) state.items[index] = item; else state.items.push(item)
         } else if (op === 'remove') state.items.splice(index, 1)
-        else previous.lastUsedAt = Math.max(previous.lastUsedAt, Date.now()) // usage is not a content edit
-        commit(state)
+        else state.items[index].lastUsedAt = Math.max(previous.lastUsedAt, Date.now()) // usage is not a content edit
+        commit(state, before, signal)
       } finally { db.close() } // rollback the empty lock transaction, releasing the OS lock
     },
   }

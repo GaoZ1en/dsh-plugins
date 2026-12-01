@@ -3,10 +3,12 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
-  DEN_PDF_MAX_BYTES, DEN_PDF_SEARCH_PAGE_LIMIT, DEN_PDF_SELECTION_LIMIT,
+  DEN_PDF_MAX_BYTES,
   denPdfBytes, denPdfCountMatches, denPdfDocumentOptions, denPdfFeedback, denPdfFitWidth, denPdfOutline, denPdfOutlinePage, denPdfPage,
   denPdfPageInput, denPdfPixelRatio, denPdfSameFrame, denPdfSearch, denPdfSelectedText, denPdfText, denPdfWorkerUrl, denPdfZoom,
 } from '../src/den-pdf-model.mjs'
+import { DEN_FILE_QUOTE_LIMIT, DEN_PDF_LIMIT, denFileQuote } from '../src/den-file-model.mjs'
+import { denCaptureNoteQuote } from '../src/den-file-view.mjs'
 import { createDenPdfView, DEN_PDF_I18N } from '../src/den-pdf-view.mjs'
 
 test('vendored PDF.js distribution artifacts and license are unmodified', async () => {
@@ -99,22 +101,32 @@ test('HiDPI page render remains within canvas pixel and axis limits', () => {
   assert.equal(denPdfPixelRatio(0, 100, 1), 0)
 })
 
-test('search uses selectable PDF text across runs/lines, with a page cap and cancellation', async () => {
+test('search uses selectable PDF text across runs/lines, on all pages with cancellation', async () => {
   const body = denPdfText([{ str: 'con' }, { str: 'straint', hasEOL: true }, { str: 'ALgebra' }])
   assert.equal(denPdfCountMatches(body, 'Constraint algebra'), 1)
   assert.equal(denPdfCountMatches('ﬁeld FIeld', 'ﬁeld'), 2)
   assert.equal(denPdfCountMatches('literal a+b', 'a+b'), 1)
   let loaded = 0
-  const doc = { numPages: DEN_PDF_SEARCH_PAGE_LIMIT + 50, async getPage(page) {
+  const doc = { numPages: 1050, async getPage(page) {
     assert.equal(page, ++loaded)
-    return { async getTextContent() { return { items: [{ str: page === 2 ? 'constraint algebra plus constraint algebra' : '' }] } } }
+    return { async getTextContent() { return { items: [{ str: page === 2 ? 'constraint algebra plus constraint algebra' : page === 1049 ? 'algebra' : '' }] } } }
   } }
-  assert.deepEqual(await denPdfSearch(doc, 'algebra'), { matches: [{ page: 2, count: 2 }], partial: true })
-  assert.equal(loaded, DEN_PDF_SEARCH_PAGE_LIMIT)
+  assert.deepEqual(await denPdfSearch(doc, 'algebra'), { matches: [{ page: 2, count: 2 }, { page: 1049, count: 1 }], partial: false })
+  assert.equal(loaded, 1050)
+  assert.equal(denPdfCountMatches('a'.repeat(256) + 'y', 'a'.repeat(256) + 'x'), 0)
   const abort = new AbortController()
   loaded = 0
   await assert.rejects(denPdfSearch(doc, 'algebra', { signal: abort.signal, onProgress: () => abort.abort() }), { name: 'AbortError' })
   assert.equal(loaded, 20)
+})
+
+test('a long or deeply nested outline keeps its final destination and complete title', () => {
+  const finalTitle = 'Long chapter '.repeat(30).trim(), leaf = { title: finalTitle, dest: [700] }
+  let branch = leaf
+  for (let i = 0; i < 17; i++) branch = { title: `Part ${i}`, items: [branch] }
+  const rows = denPdfOutline([...Array.from({ length: 501 }, (_, i) => ({ title: `Appendix ${i}` })), branch])
+  assert.equal(rows.length, 519)
+  assert.deepEqual(rows.at(-1), { title: finalTitle, depth: 17, destination: [700] })
 })
 
 test('outline contents yield safe internal destinations only', async () => {
@@ -131,12 +143,19 @@ test('outline contents yield safe internal destinations only', async () => {
   assert.equal(await denPdfOutlinePage(fixture, { action: 'launch', url: 'file:///etc/passwd' }), null)
 })
 
-test('selection must be wholly in the current PDF page and is bounded', () => {
+test('PDF quote preserves all selected text, including beyond the former 8192 cap', () => {
+  assert.equal(DEN_PDF_MAX_BYTES, DEN_PDF_LIMIT)
   const outside = {}, a = {}, b = {}
   const layer = { contains: node => node === a || node === b }
   const range = { startContainer: a, endContainer: b }
-  const selection = { isCollapsed: false, rangeCount: 1, getRangeAt: () => range, toString: () => '  ' + 'T'.repeat(DEN_PDF_SELECTION_LIMIT + 500) }
-  assert.equal(denPdfSelectedText(selection, layer).length, DEN_PDF_SELECTION_LIMIT)
+  let text = '  ' + 'T'.repeat(9_000) + '𝕏\n'
+  const selection = { isCollapsed: false, rangeCount: 1, getRangeAt: () => range, toString: () => text }
+  const file = { name: 'quote.pdf', type: 'pdf' }, snapshot = { opened: true }
+  assert.equal(denPdfSelectedText(selection, layer), text)
+  assert.deepEqual(denFileQuote(file, { text, page: 4 }), { text, source: 'quote.pdf · 4' })
+  text = 'T'.repeat(DEN_FILE_QUOTE_LIMIT + 1)
+  assert.equal(denPdfSelectedText(selection, layer), text)
+  assert.equal(denCaptureNoteQuote(file, { text, page: 4 }, snapshot, () => snapshot).tooLong, true)
   range.endContainer = outside
   assert.equal(denPdfSelectedText(selection, layer), '')
 })

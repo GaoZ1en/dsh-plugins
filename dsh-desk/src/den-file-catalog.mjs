@@ -28,7 +28,7 @@ function denSameIds(a, b) {
 
 export function createDenFileCoordinator({ runtime, nativeDocument, positions }) {
   let live = true, hydrated = false, scheduled = false
-  let members = new Set(), memberTargets = new Map(), notes = new Set(), active = new Set(), pending = []
+  let members = new Set(), memberTargets = new Map(), notes = new Set(), active = new Set(), pending = [], prunePending = false
   const attempted = new Map(), inFlight = new Set()
   function schedule() {
     if (!live || scheduled || !pending.length) return
@@ -68,11 +68,14 @@ export function createDenFileCoordinator({ runtime, nativeDocument, positions })
         members = ids
         memberTargets = targets
         notes = new Set(files.filter(row => row.file.type === 'note').map(row => row.id))
-        positions?.prune(notes)
+        prunePending = true
         for (const id of attempted.keys()) if (!members.has(id)) attempted.delete(id)
       }
+      // A failed layout read cannot establish that any previous note was closed.
+      if (prunePending && !state.storageError) { positions?.prune(notes); prunePending = false }
       const next = new Set(selected.map(row => row.id))
       if (!hydrated || !denSameIds(next, active)) {
+        for (const id of active) if (!next.has(id)) attempted.delete(id)
         active = next
         runtime.setActiveSheets?.(active)
       }

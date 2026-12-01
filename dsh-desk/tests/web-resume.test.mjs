@@ -29,18 +29,20 @@ test('both types of sheet restore only their last observed address, passively an
   assert.equal(db.has(WEB_RESUME_KEY), false)
   const pin = await open(a, pinId)
   const draft = await open(a, draftId)
-  pin.onCommitted(secondPage + '?q=not-a-ledger-value#hidden')
+  const exact = secondPage + '?q=notes%20and+spaces&tag=b&tag=a#chapter%2f2'
+  pin.onCommitted(exact)
   draft.onCommitted('https://example.test/another')
   pin.onState({ url: 'https://example.test/pending' })
   await a.dispose()
   const b = make()
   b.restoreSheet(draftId, homepage)
   assert.equal(b.getSnapshot().tabs.every(tab => !tab.requested), true)
-  assert.equal((await open(b, pinId)).initialUrl, secondPage)
+  assert.equal((await open(b, pinId)).initialUrl, exact)
   assert.equal((await open(b, draftId)).initialUrl, 'https://example.test/another')
   assert.equal(b.getSnapshot().tabs.find(tab => tab.id === pinId).startUrl, homepage)
   assert.equal(JSON.parse(db.get(WEB_STORAGE_KEY)).pinnedPages[0].startUrl, homepage)
-  assert.doesNotMatch(db.get(WEB_RESUME_KEY), /not-a-ledger-value|hidden|pending/)
+  assert.equal(JSON.parse(db.get(WEB_RESUME_KEY)).pages.find(([id]) => id === pinId)[1], exact)
+  assert.doesNotMatch(db.get(WEB_RESUME_KEY), /pending/)
   await b.dispose()
 })
 
@@ -90,16 +92,62 @@ test('unpin keeps its address, closing one sheet removes only that sheet; retire
   await c.dispose()
 })
 
-test('resume excludes credentials, forbidden origins and probable auth redirects', () => {
+test('resume preserves ordinary address octets and excludes explicitly named auth routes and credential fields', () => {
   for (const url of ['about:blank', 'example.test/page', 'https://user:pass@example.test/page',
-    'https://private.test/path', 'https://auth.example.test/interactive', 'https://example.test/oauth/callback',
-    'https://example.test/users/%6Cogin', 'https://example.test/%256Cogin', 'https://example.test/home?access_token=secret',
-    'https://example.test/home?code=secret', 'https://example.test/home#id_token=secret',
-    'https://example.test/download?X-Amz-Signature=private', 'https://example.test/a/eyJfalkjaYZt.eyAB.aa',
-    'https://example.test/reset/abcdef1234567', 'https://example.test/invite/private', 'https://example.test/auth;return=abc']) {
+    'https://private.test/path', 'https://auth.example.test/login', 'https://example.test/oauth/callback',
+    'https://example.test/%256Cogin', 'https://example.test/home?access_token=secret',
+    'https://example.test/home?code=secret&redirect_uri=next', 'https://example.test/home#id_token=secret',
+    'https://example.test/download?X-Amz-Signature=private', 'https://example.test/#/sso/callback',
+    'https://example.test/#%2Fpath%3Fid%3D1%26refresh_token%3Dhidden', 'https://example.test/?%2569d_token=secret']) {
     assert.equal(resumableWebUrl(url, ['https://private.test']), null, url)
   }
-  assert.equal(resumableWebUrl(secondPage + '?form=secret#router-data'), secondPage)
+  for (const url of [secondPage + '?tokenizer=latex&sessionNotes=hello&opaque=%25#router-data',
+    'http://example.test/docs/Use%20this%20page/?q=cat%2fdog&q=a+b#heading%2F2',
+    'https://example.test/a/eyJfalkjaYZt.eyAB.aa', 'https://example.test/verylongid_abcdefghijklmnopqrstuvwxyz1234567890abcdefghijklmnopqrstuvwxyz',
+    'https://example.test/docs/auth#oauth-v2', 'https://example.test/?q=dogs%26token%3Dfriend#top',
+    'https://accounts.example.test/academic/pages?state=published&code=201#entity',
+    'https://auth.example.test/documentation?code=PX27#state=ready']) {
+    assert.equal(resumableWebUrl(url), url)
+  }
+})
+
+test('unsafe committed destinations clear only that Sheet and preserve explicit home and valid neighbors', async () => {
+  const { db, make, open } = setup()
+  const a = make()
+  const ordinary = 'https://example.test/page?literal=%2b#first'
+  a.restoreSheet(draftId, homepage)
+  const pin = await open(a, pinId)
+  const draft = await open(a, draftId)
+  pin.onCommitted(secondPage)
+  draft.onCommitted(ordinary)
+  pin.onState({ url: 'https://example.test/oauth/callback?code=provisional', loading: true })
+  pin.onState({ error: 'loadFailed', loading: false })
+  assert.deepEqual(JSON.parse(db.get(WEB_RESUME_KEY)).pages, [[pinId, secondPage], [draftId, ordinary]])
+  pin.onCommitted('https://example.test/oauth/callback?code=not-for-replay')
+  assert.deepEqual(JSON.parse(db.get(WEB_RESUME_KEY)).pages, [[draftId, ordinary]])
+  await a.dispose()
+  const b = make()
+  assert.equal(b.getSnapshot().tabs[0].startUrl, homepage)
+  assert.equal((await open(b, pinId)).initialUrl, homepage)
+  await b.dispose()
+})
+
+test('recognized ledger cleans unsafe entries without recovering a stale duplicate; future ledger remains unchanged', async () => {
+  const { db, make } = setup()
+  db.set(WEB_RESUME_KEY, JSON.stringify({ version: 1, pages: [
+    [pinId, secondPage], [draftId, 'https://example.test/?q=native#hash'], [pinId, 'https://private.test/oauth/callback'],
+    ['invalid-id', 'https://example.test/unused'], ['web:bad', null],
+  ] }))
+  const a = make()
+  assert.equal(a.getSnapshot().tabs[0].url, homepage)
+  assert.deepEqual(JSON.parse(db.get(WEB_RESUME_KEY)).pages, [[draftId, 'https://example.test/?q=native#hash']])
+  await a.dispose()
+  const future = JSON.stringify({ version: 2, pages: [[pinId, secondPage]] })
+  db.set(WEB_RESUME_KEY, future)
+  const b = make()
+  assert.equal(b.getSnapshot().tabs[0].url, homepage)
+  assert.equal(db.get(WEB_RESUME_KEY), future)
+  await b.dispose()
 })
 
 class Guest extends EventTarget {

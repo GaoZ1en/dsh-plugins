@@ -2,11 +2,11 @@ import { denPdfBytes, denPdfDocumentOptions, denPdfFeedback, denPdfFitWidth, den
 
 export const DEN_PDF_I18N = {
   zh: { pdfPrevious: '上一页', pdfNext: '下一页', pdfPage: '页码', pdfZoomOut: '缩小', pdfZoomIn: '放大', pdfFit: '适合宽度',
-    pdfOutline: '目录', pdfSearch: '查找', pdfFindInDocument: '搜索 PDF', pdfNoOutline: '此文件没有可用目录', pdfNoMatches: '未找到匹配项',
+    pdfOutline: '目录', pdfSearch: '查找', pdfFindInDocument: '搜索 PDF', pdfNoOutline: '此文件没有可用目录', pdfMore: '显示更多', pdfOutlineFailed: '目录读取失败', pdfNoMatches: '未找到匹配项',
     pdfSearchPartial: '只搜索了前 1000 页', pdfSearchFailed: '搜索失败', pdfReload: '重新读取', pdfSendSelection: '将选中文本加入会话',
     pdfLoading: '正在打开 PDF', pdfUnavailable: '无法预览 PDF', pdfProtected: '暂不支持带密码的 PDF', pdfPageUnavailable: '无法显示此页' },
   en: { pdfPrevious: 'Previous page', pdfNext: 'Next page', pdfPage: 'Page', pdfZoomOut: 'Zoom out', pdfZoomIn: 'Zoom in', pdfFit: 'Fit width',
-    pdfOutline: 'Outline', pdfSearch: 'Find', pdfFindInDocument: 'Search PDF', pdfNoOutline: 'No available outline', pdfNoMatches: 'No matches',
+    pdfOutline: 'Outline', pdfSearch: 'Find', pdfFindInDocument: 'Search PDF', pdfNoOutline: 'No available outline', pdfMore: 'Show more', pdfOutlineFailed: 'Could not read outline', pdfNoMatches: 'No matches',
     pdfSearchPartial: 'Search covered the first 1,000 pages only', pdfSearchFailed: 'Search failed', pdfReload: 'Reload file', pdfSendSelection: 'Add selected text to conversation',
     pdfLoading: 'Opening PDF', pdfUnavailable: 'Cannot preview PDF', pdfProtected: 'Password-protected PDF is not supported', pdfPageUnavailable: 'Cannot display this page' },
 }
@@ -47,13 +47,14 @@ export function createDenPdfView(React, loadPdfEngine) {
     const [opened, setOpened] = useState(null)
     const [activated, setActivated] = useState(visible)
     const [failure, setFailure] = useState(null)
+    const [retry, setRetry] = useState(0)
     const [position, setPosition] = useState(() => ({ page: denPdfPage(record.page), zoom: denPdfZoom(record.zoom) }))
     const [pageField, setPageField] = useState(() => String(denPdfPage(record.page)))
     const [viewWidth, setViewWidth] = useState(0)
     const [presented, setPresented] = useState(null)
     const [pageFailure, setPageFailure] = useState(null)
     const [panel, setPanel] = useState(null)
-    const [outline, setOutline] = useState(null)
+    const [outline, setOutline] = useState(null), [outlineCount, setOutlineCount] = useState(100)
     const [query, setQuery] = useState('')
     const [search, setSearch] = useState(null)
     const [snippet, setSnippet] = useState('')
@@ -125,9 +126,9 @@ export function createDenPdfView(React, loadPdfEngine) {
         setOpened({ bytes, engine, document, generation: current })
       })().catch(fail).finally(() => clearTimeout(timeout))
       return () => { active = false; clearTimeout(timeout); cleanup() }
-    }, [bytes, activated])
+    }, [bytes, activated, retry])
 
-    const loaded = opened?.bytes === bytes && failure?.bytes !== bytes ? opened : null
+    const loaded = opened?.bytes === bytes && failure?.bytes !== bytes && opened.generation === generation.current ? opened : null
     const doc = loaded?.document ?? null
     const page = denPdfPage(position.page, doc?.numPages)
     const zoom = position.zoom
@@ -222,13 +223,13 @@ export function createDenPdfView(React, loadPdfEngine) {
     }, [visible, Boolean(onSelection)])
 
     useEffect(() => {
-      setOutline(null); setSearch(null)
+      setOutline(null); setOutlineCount(100); setSearch(null)
       return () => searchAbort.current?.abort()
     }, [doc])
     useEffect(() => {
       if (!visible || !doc || panel !== 'outline') return
       let active = true
-      void doc.getOutline().then(items => { if (active) setOutline(denPdfOutline(items)) }, () => { if (active) setOutline([]) })
+      void doc.getOutline().then(items => { if (active) setOutline(denPdfOutline(items)) }, () => { if (active) setOutline(false) })
       return () => { active = false }
     }, [doc, panel, visible])
     useEffect(() => { if (!visible || panel !== 'search') searchAbort.current?.abort() }, [panel, visible])
@@ -274,18 +275,26 @@ export function createDenPdfView(React, loadPdfEngine) {
       divider(),
       button(translate('pdfOutline'), icon('M5 4h8M5 8h8M5 12h8M2.5 4h.1m-.1 4h.1m-.1 4h.1'), () => toggle('outline'), { disabled: !doc, 'aria-pressed': panel === 'outline' }),
       button(translate('pdfSearch'), icon('M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-1 3 3 3'), () => toggle('search'), { disabled: !doc, 'aria-pressed': panel === 'search' }),
-      typeof onReload === 'function' ? button(translate('pdfReload'), '↻', () => onReload(), { disabled: record.loading }) : null,
+      typeof onReload === 'function' ? button(translate('pdfReload'), '↻', () => {
+        const needsRetry = failure?.bytes === bytes || denPdfSameFrame(pageFailure, wanted)
+        const at = generation.current
+        void Promise.resolve(onReload()).then(ok => {
+          if (ok && needsRetry && generation.current === at) setRetry(value => value + 1)
+        }).catch(() => {})
+      }, { disabled: record.loading }) : null,
       sending ? button(translate('pdfSendSelection'), '↪', () => {
         const frame = frameRef.current
         if (!visible || !denPdfSameFrame(frame, wanted)) return
         const text = denPdfSelectedText(frame.text.ownerDocument.getSelection(), frame.text)
-        if (text) onSelection({ text, page: frame.page, name: record.name })
+        if (text) onSelection({ text, page: frame.page, name: record.name,
+          live: () => frameRef.current === frame && generation.current === frame.docGeneration
+            && positionRef.current.page === frame.page && positionRef.current.zoom === frame.zoom })
       }, { disabled: !snippet || !visible || !denPdfSameFrame(presented, wanted), onMouseDown: event => event.preventDefault() }) : null,
       feedback.toolbar ? h('span', { className: 'kden-pdf-status kden-pdf-feedback', role: 'alert' }, translate(feedback.toolbar)) : null)
     const status = (text, role = 'status') => h('div', { className: 'kden-pdf-status', role }, text)
     const searching = panel === 'search' && doc ? h(React.Fragment, null,
       h('form', { className: 'kden-pdf-find', onSubmit: submitSearch }, h('input', { className: 'kden-pdf-input', value: query,
-        'aria-label': translate('pdfFindInDocument'), maxLength: 256, spellCheck: false, onChange: event => { searchAbort.current?.abort(); setSearch(null); setQuery(event.target.value) } }),
+        'aria-label': translate('pdfFindInDocument'), spellCheck: false, onChange: event => { searchAbort.current?.abort(); setSearch(null); setQuery(event.target.value) } }),
       h('button', { type: 'submit', className: 'kden-pdf-btn', disabled: !query.trim() }, translate('pdfSearch'))),
       search ? h('div', { className: 'kden-pdf-results', 'aria-label': translate('pdfSearch') }, search.pending ? status(search.done ? `${search.done} / ${search.total}` : translate('pdfLoading'))
         : search.failed ? status(translate('pdfSearchFailed'), 'alert') : h(React.Fragment, null,
@@ -293,8 +302,9 @@ export function createDenPdfView(React, loadPdfEngine) {
             { key: row.page, className: 'kden-pdf-btn kden-pdf-item', 'aria-current': page === row.page ? 'page' : undefined })) : status(translate('pdfNoMatches')),
           search.partial ? status(translate('pdfSearchPartial')) : null)) : null) : null
     const contents = panel === 'outline' && doc ? h('div', { className: 'kden-pdf-results', 'aria-label': translate('pdfOutline') },
-      !outline ? status(translate('pdfLoading')) : !outline.length ? status(translate('pdfNoOutline')) : outline.map((row, index) => button(row.title, row.title,
-        () => goOutline(row.destination), { key: index, className: 'kden-pdf-btn kden-pdf-item', disabled: !row.destination, style: { '--kden-pdf-depth': row.depth } }))) : null
+      outline === false ? status(translate('pdfOutlineFailed'), 'alert') : !outline ? status(translate('pdfLoading')) : !outline.length ? status(translate('pdfNoOutline')) : outline.slice(0, outlineCount).map((row, index) => button(row.title, row.title,
+        () => goOutline(row.destination), { key: index, className: 'kden-pdf-btn kden-pdf-item', disabled: !row.destination, style: { '--kden-pdf-depth': row.depth } })),
+      outline?.length > outlineCount ? button(translate('pdfMore'), translate('pdfMore'), () => setOutlineCount(n => n + 100)) : null) : null
     return h('section', { className: 'kden-pdf', 'aria-label': record.name, 'aria-hidden': !visible || undefined, inert: !visible || undefined }, h('style', null, DEN_PDF_STYLE), tools,
       contents, searching,
       h('div', { ref: scroller, className: 'kden-pdf-scroll', tabIndex: visible ? 0 : -1 },

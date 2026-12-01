@@ -185,3 +185,18 @@ test('triggerAfter consumes only the matching suffix, visual stops preserve the 
   assert.equal(typeAt('a l▮s', rules), null)
   assert.deepEqual(edit('$a+b$', denNoteVisualSnippet('$a+b$', 1, 4, 'C')), { text: '$\\cancel{ a+b }$', selected: ['\\cancel{ a+b }'] })
 })
+
+test('replacement-only overrides reuse the fixed stock trigger and capture rules without trusting a supplied regex', () => {
+  const profile = row => denCompileNoteSnippets(JSON.stringify({ rules: [row] }))
+  const ok = profile({ id: 'suite-71', replacement: '[[1]]^{[[2]]}' })
+  assert.equal(ok.error, null)
+  const source = '$x2$', at = 3
+  const expanded = denNoteSnippetAt(source, at, denNoteScan(source), { rules: ok.rules, mode: 'auto' })
+  assert.equal(expanded.ruleId, 'suite-71')
+  assert.equal(expanded.text, 'x^{2}')
+  assert.notEqual(denNoteSnippetAt('$\\pu{x2}$', 7, undefined, { rules: ok.rules, mode: 'auto' })?.ruleId, 'suite-71')
+  assert.match(profile({ id: 'suite-71', trigger: { pattern: '(a+)+', flags: '' }, replacement: 'bad' }).error.message, /potentially expensive/u)
+  assert.match(profile({ id: 'suite-71', replacement: 'bad', options: 't' }).error.message, /cannot change/u)
+  assert.ok(profile({ id: 'unknown', replacement: 'bad' }).error)
+  assert.equal(profile({ id: 'suite-3', replacement: 'manual replacement' }).rules.find(row => row.id === 'suite-3').handler, undefined)
+})

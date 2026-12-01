@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { validateDenPromptItem, parseDenPromptBody, isDenPromptFieldName, renderDenPrompt, isDenPromptFilePath } from '../src/den-prompt-model.mjs'
+import { validateDenPromptItem, parseDenPromptBody, isDenPromptFieldName, renderDenPrompt, isDenPromptFilePath, isDenPromptPickerPath } from '../src/den-prompt-model.mjs'
 
 const field = (name, type = 'text', required = true, defaultValue = '') => ({ name, type, required, defaultValue })
 const item = (body, fields = []) => ({ id: 'a', title: ' T ', workspaceId: null, body, fields, pinned: false, rev: 0, lastUsedAt: 0 })
@@ -19,11 +19,16 @@ test('optional sections omit the whole clause; nested sections, literals, repeat
   assert.throws(() => renderDenPrompt(x, { 段落: '' }), { reason: 'required', field: '段落' })
 })
 
-test('file references are safe relative paths only and never read bytes', () => {
-  for (const path of ['a/你 好.pdf', '.config/n.md', 'référence (2).md']) assert.equal(isDenPromptFilePath(path), true)
-  for (const path of ['', 'a//b', 'a/../b', '../notes', 'a/./b', '/etc/note', 'C:\\one', 'C:/one', 'a\n.md', 'a"b', 'a/b/', 'x\\y']) assert.equal(isDenPromptFilePath(path), false)
-  const x = item('{{f}}', [field('f', 'file', true, 'a b.md')]); assert.equal(renderDenPrompt(x), '@"a b.md"')
-  assert.throws(() => renderDenPrompt(x, { f: '../outside' }), { reason: 'path' })
+test('typed file references preserve explicit POSIX/Windows path text and do not rescope picker paths', () => {
+  const x = item('{{f}}', [field('f', 'file', true, './a b.md')]); assert.equal(renderDenPrompt(x), '@"./a b.md"')
+  for (const path of ['a/你 好.pdf', '.config/n.md', 'référence (2).md', 'a//b', 'a/../b', '../notes', '/etc/note', 'C:\\one', 'C:/one', '\\\\server\\share\\a', '  ~/note  ', 'a/{{f}}.md']) {
+    assert.equal(isDenPromptFilePath(path), true, path)
+    assert.equal(renderDenPrompt(x, { f: path }), `@"${path}"`)
+  }
+  for (const path of ['', '  ', 'a\n.md', 'a\u0085b', 'a"b']) assert.equal(isDenPromptFilePath(path), false)
+  for (const path of ['a//b', 'a/../b', '../notes', 'a/./b', '/etc/note', 'C:\\one', 'C:/one', 'a/b/', 'x\\y']) assert.equal(isDenPromptPickerPath(path), false, path)
+  for (const path of ['a/你 好.pdf', '.config/n.md']) assert.equal(isDenPromptPickerPath(path), true)
+  assert.throws(() => renderDenPrompt(x, { f: 'a"b' }), { reason: 'path' })
   assert.throws(() => validateDenPromptItem(item('{{f}}', [field('f', 'file', false, 'a"b')])), { reason: 'path' })
 })
 

@@ -1,4 +1,4 @@
-import { denCompileNoteSnippets } from './den-note-engine.mjs'
+import { denCompileNoteSnippets, denNoteReplacementDefault, denReadNoteDeclarations } from './den-note-engine.mjs'
 import { DEN_SUITE_DEFAULTS } from './den-note-suite-defaults.mjs'
 import { DEN_NOTE_MATH_INPUT_DEFAULTS } from './den-note-math-input.mjs'
 
@@ -19,7 +19,7 @@ export const DEN_NOTE_SETTINGS_I18N = {
     noteRuleBuiltin: '内置动态规则', noteRuleNoMatches: '无匹配片段', noteRuleEmpty: '未选中片段',
     noteDefaultsEnabled: '启用 LaTeX Suite 默认片段', noteResetBehavior: '恢复默认行为',
     noteImport: '导入…', noteImportMerge: '合并', noteImportReplace: '替换', noteImportReview: '待导入', noteImportFailed: '无法导入此配置',
-    noteImported: '已加入草稿', noteSkipped: '未导入', noteChanged: '有未保存的修改', noteSaved: '已保存', noteSettingsChangedElsewhere: '配置已在别处修改。请先刷新此页面。',
+    noteImported: '已加入草稿', noteSkipped: '未导入', noteChanged: '有未保存的修改', noteSaved: '已保存', noteSettingsChangedElsewhere: '配置已在别处修改', noteMergeDraft: '合并草稿', noteReloadSaved: '载入已保存配置', noteRestoreDraft: '取回草稿', noteMerged: '已合并 · 请检查后保存', noteMergedConflicts: '冲突项保留草稿 · 请检查后保存',
     fileMath_autofractionSymbol: '自动分式命令', fileMath_autofractionBreakingChars: '分式断点',
     fileMath_matrixShortcutsEnvNames: '矩阵环境', fileMath_matrixShortcutsMacroNames: '矩阵宏',
     fileMath_taboutExitEquationOnlyOnEOL: '仅在行尾跳出公式', fileMath_taboutClosingSymbols: '跳转分隔符',
@@ -38,7 +38,7 @@ export const DEN_NOTE_SETTINGS_I18N = {
     noteRuleBuiltin: 'Built-in dynamic rule', noteRuleNoMatches: 'No matching snippets', noteRuleEmpty: 'No snippet selected',
     noteDefaultsEnabled: 'Use LaTeX Suite defaults', noteResetBehavior: 'Reset behavior',
     noteImport: 'Import…', noteImportMerge: 'Merge', noteImportReplace: 'Replace', noteImportReview: 'Ready to import', noteImportFailed: 'Could not import this configuration',
-    noteImported: 'Added to draft', noteSkipped: 'Not imported', noteChanged: 'Unsaved changes', noteSaved: 'Saved', noteSettingsChangedElsewhere: 'The configuration changed elsewhere. Refresh this page first.',
+    noteImported: 'Added to draft', noteSkipped: 'Not imported', noteChanged: 'Unsaved changes', noteSaved: 'Saved', noteSettingsChangedElsewhere: 'Settings changed elsewhere', noteMergeDraft: 'Merge draft', noteReloadSaved: 'Load saved settings', noteRestoreDraft: 'Restore draft', noteMerged: 'Merged · review and save', noteMergedConflicts: 'Draft kept where changes conflict · review and save',
     fileMath_autofractionSymbol: 'Auto-fraction command', fileMath_autofractionBreakingChars: 'Fraction break characters',
     fileMath_matrixShortcutsEnvNames: 'Matrix environments', fileMath_matrixShortcutsMacroNames: 'Matrix macros',
     fileMath_taboutExitEquationOnlyOnEOL: 'Leave math only at end of line', fileMath_taboutClosingSymbols: 'Tab-out delimiters',
@@ -66,42 +66,60 @@ function denNoteMathSettings(patch, fallback = DEN_NOTE_MATH_INPUT_DEFAULTS) {
   return Object.freeze(math)
 }
 
-export function createDenNotePrefs(storage) {
-  let source = '', math = denNoteMathSettings(), importId = null
-  let originalProfile, originalLegacy, usesLegacy = true, storageKnown = false
-  try {
-    const saved = originalLegacy = storage?.getItem(DEN_NOTE_SETTINGS_KEY)
-    if (typeof saved === 'string') source = saved
-    originalProfile = storage?.getItem(DEN_NOTE_PROFILE_KEY)
-    storageKnown = true
-    const profile = JSON.parse(originalProfile || 'null')
-    if (typeof profile?.source === 'string') { source = profile.source; usesLegacy = false }
-    math = denNoteMathSettings(profile?.math)
-    if (typeof profile?.importId === 'string' && profile.importId && profile.importId.length <= 128) importId = profile.importId
-  } catch { /* Startup must never rewrite persisted settings. */ }
-  let snapshot = Object.freeze({ source, math, importId, ...denCompileNoteSnippets(source || '[]') })
+export function createDenNotePrefs(storage, events = globalThis.window) {
+  let originalProfile, originalLegacy, usesLegacy = true, snapshot
   const listeners = new Set()
+  const notify = () => { for (const listener of [...listeners]) listener() }
+  const failure = message => ({ error: { message } })
+  function reload() {
+    let rawProfile, legacy
+    try {
+      if (!storage) return failure('storageFailed')
+      rawProfile = storage.getItem(DEN_NOTE_PROFILE_KEY) ?? null
+      legacy = storage.getItem(DEN_NOTE_SETTINGS_KEY) ?? null
+    } catch { return failure('storageFailed') }
+    if (snapshot && rawProfile === originalProfile && (!usesLegacy || legacy === originalLegacy)) return { snapshot }
+    let profile
+    try { profile = JSON.parse(rawProfile ?? 'null') } catch { /* Keep legacy available; never write on load. */ }
+    usesLegacy = typeof profile?.source !== 'string'
+    const source = (usesLegacy ? legacy : profile.source) ?? ''
+    const math = denNoteMathSettings(profile?.math)
+    const importId = typeof profile?.importId === 'string' && profile.importId && profile.importId.length <= 128 ? profile.importId : null
+    originalProfile = rawProfile; originalLegacy = legacy
+    const pristine = rawProfile === null && legacy === null
+    snapshot = Object.freeze({ source, math, importId, pristine, ...denCompileNoteSnippets(source || '[]') })
+    notify()
+    return { snapshot }
+  }
+  const storageChanged = event => {
+    if (event.storageArea === storage && (event.key === null || event.key === DEN_NOTE_PROFILE_KEY || event.key === DEN_NOTE_SETTINGS_KEY)) reload()
+  }
+  reload()
+  snapshot ??= Object.freeze({ source: '', math: denNoteMathSettings(), importId: null, pristine: false, ...denCompileNoteSnippets('[]') })
   return {
-    getSnapshot: () => snapshot,
-    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+    getSnapshot: () => snapshot, reload,
+    subscribe(fn) {
+      if (!listeners.size) events?.addEventListener?.('storage', storageChanged)
+      listeners.add(fn)
+      reload() // Cover edits while this store had no subscribers.
+      return () => { if (listeners.delete(fn) && !listeners.size) events?.removeEventListener?.('storage', storageChanged) }
+    },
     set(next, settings = snapshot.math, { expected = snapshot, importId = snapshot.importId } = {}) {
-      if (expected !== snapshot) return { error: { message: 'noteSettingsChangedElsewhere' } }
-      if (importId !== null && (typeof importId !== 'string' || !importId || importId.length > 128)) return { error: { message: 'noteImportFailed' } }
-      if (typeof next !== 'string') return { error: { message: 'Invalid snippet source' } }
+      const loaded = reload()
+      if (loaded.error) return loaded
+      if (expected !== snapshot) return failure('noteSettingsChangedElsewhere')
+      if (importId !== null && (typeof importId !== 'string' || !importId || importId.length > 128)) return failure('noteImportFailed')
+      if (typeof next !== 'string') return failure('Invalid snippet source')
       const result = denCompileNoteSnippets(next.trim() ? next : '[]')
       if (result.error) return result
       const math = denNoteMathSettings(settings)
       try {
-        if (!storage || !storageKnown) throw Error()
-        if (storage.getItem(DEN_NOTE_PROFILE_KEY) !== originalProfile || (usesLegacy && storage.getItem(DEN_NOTE_SETTINGS_KEY) !== originalLegacy)) {
-          return { error: { message: 'noteSettingsChangedElsewhere' } }
-        }
         const serialized = JSON.stringify({ source: next, math, importId })
         storage.setItem(DEN_NOTE_PROFILE_KEY, serialized)
         originalProfile = serialized; usesLegacy = false
-      } catch { return { error: { message: 'storageFailed' } } }
-      snapshot = Object.freeze({ source: next, math, importId, ...result })
-      for (const notify of [...listeners]) notify()
+      } catch { return failure('storageFailed') }
+      snapshot = Object.freeze({ source: next, math, importId, pristine: false, ...result })
+      notify()
       return result
     },
   }
@@ -109,6 +127,7 @@ export function createDenNotePrefs(storage) {
 
 const denRuleTrigger = rule => typeof rule.trigger === 'string' ? rule.trigger : rule.trigger?.pattern ?? ''
 const denRuleSignature = rule => {
+  if (denNoteReplacementDefault(rule)) return 'default:' + rule.id
   const options = new Set((rule.options ?? '').replace(/m/gu, 'Mn'))
   const regex = options.delete('r') || typeof rule.trigger === 'object'
   const qualifier = value => Array.isArray(value) ? value.map(item => JSON.stringify(item)).sort() : value ?? null
@@ -118,7 +137,52 @@ const denRuleSignature = rule => {
     Object.entries(rule.context ?? {}).sort(([left], [right]) => left.localeCompare(right))])
 }
 const denProfileSource = profile => JSON.stringify(profile, null, 2)
-const denRuleShownTrigger = rule => typeof rule.trigger === 'string' ? rule.trigger : rule.trigger?.pattern ? `/${rule.trigger.pattern}/${rule.trigger.flags ?? ''}` : rule.triggerKey ?? ''
+const denSettingsSame = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b)
+
+// Do not silently reformat a handwritten source draft. Merge semantics apply to
+// the individual behavior fields and whole declarations; an overlapping edit
+// keeps the draft's value for review, not an implicit write to storage.
+export function denRebaseNoteSettings(base, draft, saved) {
+  let conflicts = 0
+  const choose = (prior, mine, latest) => {
+    if (denSettingsSame(prior, mine)) return latest
+    if (!denSettingsSame(prior, latest) && !denSettingsSame(mine, latest)) conflicts++
+    return mine
+  }
+  const math = Object.fromEntries(denNoteMathNames.map(key => [key, choose(base.math[key], draft.math[key], saved.math[key])]))
+  let source
+  if (draft.source === base.source || saved.source === base.source || draft.source === saved.source) source = choose(base.source, draft.source, saved.source)
+  else {
+    try {
+      const [prior, mine, latest] = [base.source, draft.source, saved.source].map(text => denReadNoteDeclarations(text))
+      const joinRecord = (a = {}, b = {}, c = {}) => Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b), ...Object.keys(c)])]
+        .map(key => [key, choose(a[key], b[key], c[key])]).filter(([, value]) => value !== undefined))
+      const key = row => row.id ? `id:${row.id}` : denRuleSignature(row)
+      const toIndex = rows => {
+        const index = new Map(rows.map(row => [key(row), row]))
+        if (index.size !== rows.length) throw Error('Ambiguous rule order')
+        return index
+      }
+      const [a, b, c] = [prior, mine, latest].map(data => toIndex(data.rules ?? []))
+      const order = index => [...index.keys()].filter(id => a.has(id) && b.has(id) && c.has(id))
+      const ordered = choose(order(a), order(b), order(c))
+      const rules = [...new Set([...ordered, ...c.keys(), ...b.keys(), ...a.keys()])]
+        .map(id => choose(a.get(id), b.get(id), c.get(id))).filter(Boolean)
+      const { rules: _a, variables: aVars, ...aRest } = prior
+      const { rules: _b, variables: bVars, ...bRest } = mine
+      const { rules: _c, variables: cVars, ...cRest } = latest
+      const merged = denProfileSource({ ...joinRecord(aRest, bRest, cRest), variables: joinRecord(aVars, bVars, cVars), rules })
+      if (denCompileNoteSnippets(merged).error) throw Error('Conflicting declarations')
+      source = merged
+    } catch { conflicts++; source = draft.source }
+  }
+  return { source, math, conflicts }
+}
+
+const denRuleShownTrigger = rule => {
+  rule = denNoteReplacementDefault(rule) ?? rule
+  return typeof rule.trigger === 'string' ? rule.trigger : rule.trigger?.pattern ? `/${rule.trigger.pattern}/${rule.trigger.flags ?? ''}` : rule.triggerKey ?? ''
+}
 const denRuleText = row => typeof row.replacement === 'string' ? row.replacement : row.replacement && JSON.stringify(row.replacement)
 
 export function denNoteSettingsRows(profile, query = '', filter = 'all') {
@@ -256,11 +320,13 @@ export function createDenNoteSettingsView(React, { prefs, actions, noteCommands,
     const [staged, setStaged] = useState(null)
     const [error, setError] = useState(saved.error)
     const [notice, setNotice] = useState('')
+    const [retained, setRetained] = useState(null)
     const [importing, setImporting] = useState(false)
     const locale = t('cancel') === '取消' ? 'zh' : 'en'
     const tr = key => { const text = t(key); return text && text !== key ? text : DEN_NOTE_SETTINGS_I18N[locale][key] ?? key }
     const close = () => onClose ? onClose() : !embedded && actions?.dismiss()
-    const dirty = source !== base.source || math !== base.math || !!ruleEdit
+    const dirty = source !== base.source || !denSettingsSame(math, base.math) || !!ruleEdit
+    const changedElsewhere = (dirty || staged) && base !== saved
     const { profile, error: parseError } = useMemo(() => parse(source), [source])
     const commands = boardId ? noteCommands?.get(boardId) : null
 
@@ -277,10 +343,12 @@ export function createDenNoteSettingsView(React, { prefs, actions, noteCommands,
 
     const update = next => { setSource(denProfileSource(next)); setNotice(''); setError(null) }
     const begin = (row, next = false) => {
-      const { handler, ...draft } = row?.rule ?? { trigger: '', replacement: '', options: 'mA' }
-      setRuleEdit({ index: row?.index, rowKey: row?.key, draft: handler ? { ...draft, replacement: '' } : draft })
+      const original = row && (denNoteReplacementDefault(row.rule) ?? (row.index === undefined ? row.rule : null))
+      const draft = original && row.index === undefined ? { id: original.id, replacement: original.replacement ?? '' }
+        : row?.rule ?? { trigger: '', replacement: '', options: 'mA' }
+      setRuleEdit({ index: row?.index, draft, original })
       setSelected(row?.key ?? '')
-      setRawRule(next || Object.keys(draft).some(field => !denNoteSimpleRuleFields.has(field)) || typeof draft.trigger !== 'string' || (draft.replacement != null && typeof draft.replacement !== 'string'))
+      setRawRule(next || !original && (Object.keys(draft).some(field => !denNoteSimpleRuleFields.has(field)) || typeof draft.trigger !== 'string') || typeof draft.replacement !== 'string')
     }
     const addRule = () => { begin(); setFilter('personal'); setTab('rules') }
     const toggleEditField = (field, value) => {
@@ -309,6 +377,36 @@ export function createDenNoteSettingsView(React, { prefs, actions, noteCommands,
       if (next.error) { setError(next.error); return false }
       update(next.profile); setSelected('p' + next.index); setRuleEdit(null); setFilter('all'); setQuery('')
       return true
+    }
+    const captureDraft = () => ({ base, source, math, ruleEdit, staged, rawRule, tab, selected })
+    const loadSaved = () => {
+      const { snapshot, error } = prefs.reload()
+      if (error) { setError(error); return }
+      if (dirty || staged) setRetained(captureDraft())
+      setBase(snapshot); setSource(snapshot.source); setMath(snapshot.math); setError(snapshot.error)
+      setRuleEdit(null); setStaged(null); setRawRule(false); setNotice(''); setSelected('')
+      if (!parse(snapshot.source).profile) setTab('source')
+    }
+    const restoreDraft = () => {
+      const previous = retained
+      if (!previous) return
+      setRetained(dirty || staged ? captureDraft() : null)
+      setBase(previous.base); setSource(previous.source); setMath(previous.math); setRuleEdit(previous.ruleEdit)
+      setStaged(previous.staged); setRawRule(previous.rawRule); setTab(previous.tab); setSelected(previous.selected)
+      setError(null); setNotice('')
+    }
+    const mergeDraft = () => {
+      const { snapshot, error } = prefs.reload()
+      if (error) { setError(error); return }
+      let nextSource = source
+      if (ruleEdit) {
+        const next = profileWithEdit()
+        if (next.error) { setError(next.error); return }
+        nextSource = denProfileSource(next.profile)
+      }
+      const merged = denRebaseNoteSettings(base, { source: nextSource, math }, snapshot)
+      setBase(snapshot); setSource(merged.source); setMath(merged.math); setRuleEdit(null); setRawRule(false); setSelected('')
+      setError(denCompileNoteSnippets(merged.source).error); setNotice(tr(merged.conflicts ? 'noteMergedConflicts' : 'noteMerged'))
     }
     const save = () => {
       let nextSource = source
@@ -379,13 +477,13 @@ export function createDenNoteSettingsView(React, { prefs, actions, noteCommands,
         h('div', { className: 'kden-math-actions' }, h('h3', { className: 'kden-math-title' }, ruleEdit.draft.id || denRuleShownTrigger(ruleEdit.draft) || tr('noteRuleNew')),
           h('span', { className: 'kden-math-grow' }), !rawRule
             ? button(tr('noteRuleComplex'), () => setRawRule(true))
-            : ruleEdit.raw === undefined && typeof ruleEdit.draft.trigger === 'string' && typeof ruleEdit.draft.replacement === 'string'
+            : ruleEdit.raw === undefined && (ruleEdit.original || typeof ruleEdit.draft.trigger === 'string') && typeof ruleEdit.draft.replacement === 'string'
               && Object.keys(ruleEdit.draft).every(key => denNoteSimpleRuleFields.has(key)) ? button(tr('noteRuleFields'), () => setRawRule(false)) : null),
         rawRule ? field('noteRuleComplex', ruleEdit.raw ?? JSON.stringify(ruleEdit.draft, null, 2), raw => setRuleEdit(previous => ({ ...previous, raw })), true, { rows: 8 })
           : h(React.Fragment, null, field('noteRuleDescription', ruleEdit.draft.description, value => toggleEditField('description', value)),
-            field('noteRuleTrigger', ruleEdit.draft.trigger, value => toggleEditField('trigger', value), false, { autoFocus: true }),
-            field('noteRuleReplacement', ruleEdit.draft.replacement, value => toggleEditField('replacement', value), true, { rows: 4 }),
-            field('noteRuleOptions', ruleEdit.draft.options, value => toggleEditField('options', value))),
+            field('noteRuleTrigger', ruleEdit.original ? denRuleShownTrigger(ruleEdit.original) : ruleEdit.draft.trigger, value => toggleEditField('trigger', value), false, ruleEdit.original ? { readOnly: true } : { autoFocus: true }),
+            field('noteRuleReplacement', ruleEdit.draft.replacement, value => toggleEditField('replacement', value), true, { rows: 4, autoFocus: !!ruleEdit.original }),
+            field('noteRuleOptions', ruleEdit.original?.options ?? ruleEdit.draft.options, value => toggleEditField('options', value), false, { readOnly: !!ruleEdit.original })),
         h('div', { className: 'kden-math-actions' }, button(tr('cancel'), () => { setRuleEdit(null); setError(null) }), button(tr('noteRuleApply'), applyRule)))
       if (!row) return h('div', { className: 'kden-math-detail kden-math-muted' }, tr('noteRuleEmpty'))
       const { rule, index, status } = row
@@ -398,7 +496,7 @@ export function createDenNoteSettingsView(React, { prefs, actions, noteCommands,
           h('span', { className: 'kden-math-grow' }), h('span', { className: 'kden-math-muted' }, origin(row, tr))),
         field('noteRuleTrigger', denRuleShownTrigger(rule), () => {}, false, { readOnly: true }),
         field('noteRuleReplacement', replacement, () => {}, true, { readOnly: true, rows: 3 }),
-        field('noteRuleOptions', `${rule.options ?? ''}${rule.triggerKey ? ` · ${rule.triggerKey}` : ''}`, () => {}, false, { readOnly: true }),
+        field('noteRuleOptions', `${(denNoteReplacementDefault(rule) ?? rule).options ?? ''}${(denNoteReplacementDefault(rule) ?? rule).triggerKey ? ` · ${(denNoteReplacementDefault(rule) ?? rule).triggerKey}` : ''}`, () => {}, false, { readOnly: true }),
         h('div', { className: 'kden-math-actions' },
           !overridden ? button(tr(personal ? 'edit' : 'noteRuleEdit'), () => begin(row)) : null,
           personal ? button(tr('noteRuleDelete'), () => { update({ ...profile, rules: profile.rules.filter((_, i) => i !== index) }); setSelected('') })
@@ -446,13 +544,15 @@ export function createDenNoteSettingsView(React, { prefs, actions, noteCommands,
         })),
         h('div', { className: 'kden-math-actions' }, button(tr('noteResetBehavior'), () => { setMath(previous => ({ ...previous, ...Object.fromEntries(denNoteMathNames.map(key => [key, DEN_NOTE_MATH_INPUT_DEFAULTS[key]])) })); setNotice('') }))) : null,
       tab === 'source' ? field('noteRulesSource', source, next => { setSource(next); setNotice(''); setError(null); setRuleEdit(null) }, true, { rows: 14 }) : null,
+      changedElsewhere ? h('div', { className: 'kden-math-actions kden-math-import' }, h('span', { className: 'kden-math-status', role: 'alert' }, tr('noteSettingsChangedElsewhere')),
+        h('span', { className: 'kden-math-grow' }), button(tr('noteReloadSaved'), loadSaved, { disabled: importing }), button(tr('noteMergeDraft'), mergeDraft, { disabled: importing })) : null,
       h('div', { className: 'kden-math-footer' },
-        error ? h('span', { role: 'alert', className: 'kden-math-status' }, ['storageFailed', 'fileMathNoSelection', 'noteImportFailed', 'noteSettingsChangedElsewhere'].includes(error.message)
+        error && !(changedElsewhere && error.message === 'noteSettingsChangedElsewhere') ? h('span', { role: 'alert', className: 'kden-math-status' }, ['storageFailed', 'fileMathNoSelection', 'noteImportFailed', 'noteSettingsChangedElsewhere'].includes(error.message)
           ? `${tr(error.message)}${error.code ? ` · ${error.code}` : ''}${error.skipped ? ` · ${tr('noteSkipped')} ${error.skipped}` : ''}`
           : `${tr('fileSnippetError')}${Number.isInteger(error.index) ? ' · ' + error.index : ''}: ${error.message}`) : null,
         !error && (dirty || notice) ? h('span', { role: 'status', className: 'kden-math-status' }, notice || tr('noteChanged')) : null,
-        h('span', { className: 'kden-math-grow' }), !embedded || dirty ? button(tr('cancel'), () => embedded ? (setSource(base.source), setMath(base.math), setError(base.error), setNotice(''), setRuleEdit(null), setStaged(null)) : close()) : null,
-        button(tr('save'), save, { className: 'kden-btn kden-primary', disabled: !dirty || importing })))
+        h('span', { className: 'kden-math-grow' }), retained ? button(tr('noteRestoreDraft'), restoreDraft, { disabled: importing }) : null, !embedded || dirty ? button(tr('cancel'), () => embedded ? (setSource(base.source), setMath(base.math), setError(base.error), setNotice(''), setRuleEdit(null), setStaged(null)) : close()) : null,
+        button(tr('save'), save, { className: 'kden-btn kden-primary', disabled: !dirty || importing || !!changedElsewhere })))
     if (embedded) return settingsBody
     return h('dialog', { ref: dialog, className: 'kden-dialog kden-note-settings-dialog', role: 'dialog', 'aria-modal': true,
       'aria-label': tr('fileSnippetSettings'), onCancel: event => { event.preventDefault(); close() } }, settingsBody)

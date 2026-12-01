@@ -1,6 +1,6 @@
-export const DEN_PDF_MAX_BYTES = 64 * 1024 * 1024
-export const DEN_PDF_SEARCH_PAGE_LIMIT = 1000
-export const DEN_PDF_SELECTION_LIMIT = 8192
+import { DEN_PDF_LIMIT } from './den-file-model.mjs'
+
+export const DEN_PDF_MAX_BYTES = DEN_PDF_LIMIT
 export const DEN_PDF_MIN_ZOOM = 0.5
 export const DEN_PDF_MAX_ZOOM = 3
 
@@ -82,23 +82,22 @@ function denPdfNormalized(value) {
 }
 
 export function denPdfText(items) {
-  let out = ''
+  const out = []
   for (const item of items ?? []) {
     if (typeof item?.str !== 'string') continue
     // PDF.js inserts its own whitespace items. Extra separators would split
     // words when a font change or kern creates adjacent text runs.
-    out += item.str + (item.hasEOL ? '\n' : '')
-    if (out.length > 500_000) return out.slice(0, 500_000)
+    out.push(item.str, item.hasEOL ? '\n' : '')
   }
-  return out
+  return out.join('')
 }
 
 export function denPdfCountMatches(pageText, query) {
-  const needle = denPdfNormalized(String(query ?? '').slice(0, 256))
+  const needle = denPdfNormalized(String(query ?? ''))
   if (!needle) return 0
   const hay = denPdfNormalized(pageText)
   let offset = 0, count = 0
-  while (count < 10_000) {
+  for (;;) {
     const found = hay.indexOf(needle, offset)
     if (found < 0) break
     count++
@@ -108,7 +107,7 @@ export function denPdfCountMatches(pageText, query) {
 }
 
 export async function denPdfSearch(document, query, { signal, onProgress } = {}) {
-  const pages = Math.min(document.numPages, DEN_PDF_SEARCH_PAGE_LIMIT)
+  const pages = document.numPages
   const matches = []
   for (let page = 1; page <= pages; page++) {
     signal?.throwIfAborted()
@@ -125,17 +124,18 @@ export async function denPdfSearch(document, query, { signal, onProgress } = {})
 
 /** Retain internal named/explicit destinations, never URLs or actions. */
 export function denPdfOutline(items) {
-  const outline = []
-  const visit = (list, depth) => {
-    if (!Array.isArray(list) || depth > 12) return
-    for (const item of list.slice(0, 500)) {
-      if (outline.length >= 500) return
-      const title = typeof item?.title === 'string' ? item.title.trim().slice(0, 240) : ''
-      if (title) outline.push({ title, depth, destination: item.dest ?? null })
-      visit(item?.items, depth + 1)
-    }
+  const outline = [], seen = new WeakSet()
+  const stack = Array.isArray(items) ? [{ items, at: 0 }] : []
+  while (stack.length) {
+    const frame = stack.at(-1)
+    if (frame.at >= frame.items.length) { stack.pop(); continue }
+    const item = frame.items[frame.at++]
+    if (!item || typeof item !== 'object' || seen.has(item)) continue
+    seen.add(item)
+    const title = typeof item.title === 'string' ? item.title.trim() : ''
+    if (title) outline.push({ title, depth: stack.length - 1, destination: item.dest ?? null })
+    if (Array.isArray(item.items) && item.items.length) stack.push({ items: item.items, at: 0 })
   }
-  visit(items, 0)
   return outline
 }
 
@@ -148,10 +148,11 @@ export async function denPdfOutlinePage(document, destination) {
   return Number.isSafeInteger(index) && index >= 0 && index < document.numPages ? index + 1 : null
 }
 
-/** Reject selections spanning other boards or stale text layers. */
+/** Reject selections spanning other boards or stale text layers; mark clipping. */
 export function denPdfSelectedText(selection, layer) {
   if (!selection || !layer || selection.isCollapsed || selection.rangeCount !== 1) return ''
   const range = selection.getRangeAt(0)
   if (!layer.contains(range.startContainer) || !layer.contains(range.endContainer)) return ''
-  return selection.toString().trim().slice(0, DEN_PDF_SELECTION_LIMIT)
+  const text = selection.toString()
+  return text.trim() ? text : ''
 }

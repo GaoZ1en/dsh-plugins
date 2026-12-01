@@ -55,6 +55,27 @@ test('a retired cold read cannot block another Desk or strand a never-bound PDF 
   } finally { gate.resolve(); coordinator.dispose(); await runtime.dispose() }
 })
 
+test('failed cold open retries on return, and uncertain layout never prunes positions', async () => {
+  const files = sources(1), runtime = createDenFileRuntime({ pollMs: Infinity }), pruned = []
+  let reads = 0
+  const coordinator = createDenFileCoordinator({ runtime, positions: { prune: set => pruned.push([...set]) }, nativeDocument: { restore(file) {
+    return { handle: { kind: 'file', name: file.name, path: file.path, isNativeDocument: true, async getFile() {
+      if (++reads === 1) throw Object.assign(Error(), { code: 'fileMissing', missing: true })
+      return new File(['%PDF-1.4'], file.name)
+    } } }
+  } } })
+  const led = visible => layout(files, 0, visible)
+  try {
+    coordinator.sync({ ...led(true), storageError: 'storageFailed' }); await next()
+    assert.equal(reads, 1); assert.deepEqual(pruned, [])
+    assert.equal(runtime.view(files[0]).getSnapshot().error, 'fileMissing')
+    coordinator.sync(led(false)); await next()
+    coordinator.sync(led(true)); await next()
+    assert.equal(reads, 2); assert.deepEqual(pruned, [[]])
+    assert.equal(runtime.view(files[0]).getSnapshot().opened, true)
+  } finally { coordinator.dispose(); await runtime.dispose() }
+})
+
 test('a retired workspace read cannot refill its private byte cache after the sheet hides', async () => {
   const gate = Promise.withResolvers(); let reads = 0, probes = 0
   const reader = denMakeWorkspaceReader({ kind: 'workspace', sessionId: 'fixture', path: 'a.pdf' }, async () => {

@@ -3,6 +3,9 @@ import test from 'node:test'
 import editor from '../src/vendor/note/editor.cjs'
 import { createDenNoteMarkdown, denMdEmbedInfo, denMdMathTables, denMdProject, denMdSafeLink, denMdStructure } from '../src/den-note-markdown.mjs'
 import { denNoteScan } from '../src/den-note-engine.mjs'
+import { DEN_NOTE_RASTER_TOO_LARGE, denLoadNoteRaster } from '../src/den-note-links.mjs'
+import { DEN_RASTER_LIMIT } from '../src/den-file-model.mjs'
+import { DEN_FILE_EN, DEN_FILE_ZH } from '../src/den-file-view.mjs'
 import { denPlanNoteMath } from '../src/den-note-math-render.mjs'
 
 function parse(doc, options) {
@@ -160,8 +163,8 @@ test('nested list, quote and fenced code never emit overlapping replacements', (
   assert.equal(state.doc.toString(), doc)
 })
 
-test('link resolver rejects executable targets, credentials, traversal and external embeds', () => {
-  for (const invalid of ['file:///private/note', 'javascript:foo', 'https://u:p@example.invalid/x', '../../notes', 'safe/%2e%2e/x', '%2fHidden', '~/.git', 'https://x\n.test']) {
+test('link syntax rejects executable targets, credentials, encoded separators and external embeds', () => {
+  for (const invalid of ['file:///private/note', 'javascript:foo', 'https://u:p@example.invalid/x', '%2fHidden', 'safe/%2f/x', '~/.git', 'https://x\n.test']) {
     assert.equal(denMdSafeLink(invalid, 'x'), null, invalid)
   }
   assert.equal(denMdSafeLink('https://example.invalid/public.png', 'external', true), null)
@@ -172,4 +175,39 @@ test('link resolver rejects executable targets, credentials, traversal and exter
   const renders = denMdProject(model)
   assert.equal(renders.filter(x => x.widget?.type === 'embed').length, 1)
   assert.equal(replaced(state, renders).find(x => x[1] === 'embed')?.[0], '![[figures/diagram.png|350x220]]')
+})
+
+test('oversize raster shows a localized inline status without reading bytes or creating an image', async () => {
+  const source = { kind: 'workspace', path: 'notes/current.md', root: '/work', sessionId: 'scope' }
+  const path = 'large.png', size = DEN_RASTER_LIMIT + 1, calls = []
+  const files = {
+    async stat(id, path) { calls.push([id, path]); return { ok: true, value: { absolutePath: `/work/${path}`, version: 'v', bytes: size } } },
+    readBytes() { assert.fail('oversize must not request file bytes') },
+  }
+  assert.equal(await denLoadNoteRaster(files, source, path), DEN_NOTE_RASTER_TOO_LARGE)
+  calls.length = 0
+  const { state, adapter } = parse(`![figure](${path})`, { t: key => DEN_FILE_ZH[key],
+    loadEmbed: ({ target }, signal) => denLoadNoteRaster(files, source, target, signal) })
+  let widget
+  state.field(adapter.field).decorations.between(0, state.doc.length, (_from, _to, value) => {
+    if (value.widget?.model.type === 'embed') widget = value.widget
+  })
+  assert.ok(widget)
+  const document = {
+    defaultView: { URL: { createObjectURL() { assert.fail('oversize must not allocate an object URL') } } },
+    createElement(tag) {
+      assert.equal(tag, 'span')
+      return { dataset: {}, children: [], attrs: new Map(), classList: new Set(),
+        setAttribute(key, value) { this.attrs.set(key, value) }, append(child) { this.children.push(child) } }
+    },
+  }
+  const dom = widget.toDOM({ dom: { ownerDocument: document } })
+  assert.equal(dom.children[0].textContent, 'figure')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, [['scope', 'notes/current.md'], ['scope', 'notes/large.png']])
+  assert.equal(dom.children[0].textContent, 'figure · 图片超过 2 MiB')
+  assert.equal(dom.children[0].attrs.get('role'), 'status')
+  assert.ok(dom.children[0].classList.has('kden-md-image-oversize'))
+  assert.equal(DEN_FILE_EN.noteMdImageTooLarge, 'Image exceeds 2 MiB')
+  widget.destroy(dom)
 })

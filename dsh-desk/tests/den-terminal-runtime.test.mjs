@@ -256,21 +256,95 @@ test('input uses attachment-local sequence and ACK capacity; resize clamps and d
   assert.equal(view.getSnapshot().writable, false)
 })
 
-test('shell output gaps and oversized input fail closed and do not terminate the process', async t => {
-  const { runtime, attachments, calls } = useRuntime(t)
+test('published Host dimensions reach the renderer before later output', async t => {
+  const { runtime, attachments } = useRuntime(t)
+  const view = runtime.view(saved), frames = []
+  let confirmResize
+  view.mount(async frame => {
+    frames.push(frame.type)
+    if (frame.type === 'state') await new Promise(resolve => { confirmResize = resolve })
+  }); await turn()
+  const a = attachments[0]
+  a.feed.push(snapshot('tty-a')); await turn()
+  assert.equal(view.resize(100, 25), true)
+  a.feed.push({ type: 'state', info: info('tty-a', { cols: 100, rows: 25 }), writable: true })
+  a.feed.push({ type: 'output', sequence: 11, data: 'after resize' })
+  await turn()
+  assert.deepEqual(frames, ['snapshot', 'state'])
+  confirmResize(); await turn()
+  assert.deepEqual(frames, ['snapshot', 'state', 'output'])
+  assert.equal(view.getSnapshot().info.cols, 100)
+})
+
+test('a paste larger than both Host limits drains in exact scalar-safe order with framing, ACK and resize', async t => {
+  const { runtime, attachments } = useRuntime(t, fakeRemote({ environments: { ...environment, maxInputBytes: 26, maxBufferedBytes: 100 } }))
   const view = runtime.view(saved)
   view.mount(async () => {}); await turn()
-  attachments[0].feed.push(snapshot('tty-a')); await turn()
-  assert.equal(view.write('é'.repeat(62), true), false); await turn()
+  const attachment = attachments[0]
+  const inputWindow = { maxBytes: 120, frameOverheadBytes: 19 }
+  attachment.feed.push(snapshot('tty-a', { inputWindow })); await turn()
+  const paste = '\u001b[200~' + 'x"\\\t\u0000\r\n\b\f\u001b漢🥝𝛼'.repeat(29) + '\u001b[201~'
+  assert.equal(view.write(paste, true), true)
+  assert.equal(view.resize(120, 30), true)
+  assert.equal(view.write('later', true), true)
+  let ack = 0
+  while (attachment.sent.length > ack) {
+    const outstanding = attachment.sent.slice(ack)
+    const sum = f => outstanding.reduce((n, command) => n + f(command), 0)
+    assert.ok(sum(command => command.data ? Buffer.byteLength(command.data) : 0) <= 26)
+    assert.ok(sum(command => Buffer.byteLength(JSON.stringify(command))) <= 100)
+    assert.ok(sum(command => Buffer.byteLength(JSON.stringify(command)) + inputWindow.frameOverheadBytes) <= inputWindow.maxBytes)
+    attachment.feed.push({ type: 'ack', sequence: ++ack }); await turn()
+    assert.ok(ack < 200)
+  }
+  assert.ok(ack > 10, 'sequence width crosses a digit boundary')
+  assert.equal(attachment.signal.aborted, false)
+  assert.equal(view.getSnapshot().writable, true)
+  assert.equal(view.getSnapshot().issue, undefined)
+  assert.deepEqual(attachment.sent.map(command => command.sequence), Array.from({ length: ack }, (_, i) => i + 1))
+  assert.deepEqual(attachment.sent.slice(-2), [{ type: 'resize', cols: 120, rows: 30, sequence: ack - 1 }, { type: 'write', data: 'later', typed: true, sequence: ack }])
+  const chunks = attachment.sent.slice(0, -2)
+  assert.ok(chunks.every(command => command.type === 'write' && command.typed === true && command.data.isWellFormed()))
+  assert.equal(chunks.map(command => command.data).join(''), paste)
+})
+
+test('an over-cap or unencodable enqueue does not disturb earlier input or disconnect; output gaps do', async t => {
+  const { runtime, attachments, calls } = useRuntime(t, fakeRemote({ environments: { ...environment, maxInputBytes: 3 } }))
+  const view = runtime.view(saved)
+  view.mount(async () => {}); await turn()
+  const attachment = attachments[0]
+  attachment.feed.push(snapshot('tty-a')); await turn()
+  assert.equal(view.write('abc', true), true)
+  assert.equal(view.write('x🥝y', true), false)
+  assert.equal(view.write('x'.repeat(16 * 1024 * 1024 + 1), true), false)
   assert.equal(view.getSnapshot().issue, 'inputFull')
-  assert.equal(attachments[0].signal.aborted, true)
-  assert.deepEqual(attachments[0].sent, [])
-  view.reconnect(); await turn()
-  attachments[1].feed.push(snapshot('tty-a'))
-  attachments[1].feed.push({ type: 'output', sequence: 12, data: 'gap' }); await turn()
+  assert.equal(view.getSnapshot().writable, true)
+  assert.equal(attachment.signal.aborted, false)
+  assert.equal(view.write('def', true), true)
+  assert.deepEqual(attachment.sent.map(command => command.data), ['abc'])
+  attachment.feed.push({ type: 'ack', sequence: 1 }); await turn()
+  assert.deepEqual(attachment.sent.map(command => [command.sequence, command.data]), [[1, 'abc'], [2, 'def']])
+  assert.equal(view.getSnapshot().issue, undefined)
+  attachment.feed.push({ type: 'output', sequence: 12, data: 'gap' }); await turn()
   assert.equal(view.getSnapshot().issue, 'failed')
-  assert.equal(attachments[1].signal.aborted, true)
+  assert.equal(attachment.signal.aborted, true)
   assert.equal(calls.some(([method]) => method === 'close'), false)
+})
+
+test('losing control discards unsent chunks and never drains them on later ACKs', async t => {
+  const { runtime, attachments } = useRuntime(t, fakeRemote({ environments: { ...environment, maxInputBytes: 8 } }))
+  const view = runtime.view(saved)
+  view.mount(async () => {}); await turn()
+  const a = attachments[0]
+  a.feed.push(snapshot('tty-a')); await turn()
+  assert.equal(view.write('abcdefgh12345678abcdefghijklmnop', true), true)
+  assert.deepEqual(a.sent.map(command => command.data), ['abcdefgh'])
+  a.feed.push({ type: 'state', info: info('tty-a'), writable: false })
+  a.feed.push({ type: 'ack', sequence: 1 })
+  await turn()
+  assert.deepEqual(a.sent.map(command => command.data), ['abcdefgh'])
+  assert.equal(view.getSnapshot().writable, false)
+  assert.equal(a.signal.aborted, false)
 })
 
 test('carrier recovery gets a fresh snapshot and never replays queued input', async t => {
@@ -317,8 +391,12 @@ test('close racing with a creation seals the reserved ID and never publishes a r
   await turn()
   assert.equal(typeof finish, 'function')
   const closing = runtime.close(fresh)
+  // The Host already owns the idempotent tombstone; a lost browser reply
+  // cannot prevent the exact close from being sent and completed.
+  await closing
+  assert.equal(runtime.view(fresh).getSnapshot().phase, 'closed')
   finish()
-  await Promise.all([closing, rejection])
+  await rejection
   assert.deepEqual(calls.filter(([method]) => method === 'create' || method === 'close'), [
     ['create', 's-b', 'new-id'], ['close', 's-b', 'new-id'],
   ])

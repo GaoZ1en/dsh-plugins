@@ -73,44 +73,42 @@ test('read completion with unchanged baseline rearms autosave only after leaving
   } finally { await runtime.dispose() }
 })
 
-test('transactional original upgrade reads once, validates before committing, and never grants early editing', async () => {
+test('explicit local original persists before the first byte read, never grants early editing', async () => {
   const { runtime, state } = clock(), b = sheet(workspace), file = disk(), gate = deferred(), grant = file.grant()
   const reader = async () => snapshot('original')
+  const registered = sheet({ ...workspace, path: ID })
   try {
-    await runtime.bind(b, { reader }); let committed = 0, reads = 0
+    await runtime.bind(b, { reader }); let persisted = 0, reads = 0
     grant.handle.getFile = async () => { reads++; return { ...snapshot('original'), arrayBuffer: () => gate.promise } }
-    const bind = runtime.bind(b, { ...grant, matchCurrent: true, commit() {
-      assert.equal(runtime.edit(b.id, 'not yet'), false); assert.equal(state(b).boundLocalPath, undefined); committed++; return true
+    const bind = runtime.bind(b, { ...grant, persist() {
+      assert.equal(reads, 0); assert.equal(runtime.edit(b.id, 'not yet'), false)
+      runtime.syncBoards([registered]); persisted++; return true
     } })
     await tick()
-    assert.equal(state(b).text, 'original'); assert.equal(state(b).readOnly, true); assert.equal(committed, 0)
-    assert.equal(runtime.edit(b.id, 'not yet'), false); assert.equal(await runtime.authorize(b.id), false)
+    assert.equal(state(registered).opened, false); assert.equal(state(registered).readOnly, true); assert.equal(persisted, 1)
+    assert.equal(runtime.edit(b.id, 'not yet'), false)
     gate.resolve(utf8('original').buffer)
-    assert.equal(await bind, true); assert.equal(reads, 1); assert.equal(committed, 1); assert.equal(state(b).boundLocalPath, ID)
+    assert.equal(await bind, true); assert.equal(reads, 1); assert.equal(state(registered).boundLocalPath, ID)
     assert.equal(runtime.releaseWorkspace(b.id, reader), false); assert.ok(runtime.edit(b.id, 'authorized'))
     assert.ok(await runtime.save(b.id, true)); assert.equal(file.text, 'authorized')
-    await runtime.bind(b, { reader }); assert.equal(state(b).boundLocalPath, undefined)
-    assert.ok(runtime.releaseWorkspace(b.id, reader)); assert.equal(state(b).opened, false)
   } finally { await runtime.dispose() }
 })
 
-for (const reason of ['mismatch', 'read-error', 'CAS-false', 'CAS-throw', 'close-during-CAS']) {
-  test(`rejected candidate retains no write authority or lease: ${reason}`, async () => {
+for (const reason of ['CAS-false', 'CAS-throw', 'close-during-CAS']) {
+  test(`rejected path storage retains no candidate capability or lease: ${reason}`, async () => {
     const { runtime, state } = clock(), b = sheet(plain), f = disk(), g = f.grant()
     let oldReleased = 0, commits = 0
     try {
       await runtime.bind(b, { file: snapshot('original'), release: () => oldReleased++ })
-      if (reason === 'read-error') g.handle.getFile = async () => { throw error('fileReadFailed') }
-      if (reason === 'mismatch') g.handle.getFile = async () => snapshot('other')
+      g.handle.getFile = () => assert.fail('rejected path must never be read')
       const oldView = runtime.view(b)
-      const ok = await runtime.bind(b, { ...g, matchCurrent: true, commit() {
+      assert.equal(await runtime.bind(b, { ...g, persist() {
         commits++
         if (reason === 'CAS-throw') throw Error('CAS')
         if (reason === 'close-during-CAS') { runtime.syncBoards([]); return true }
         return false
-      } })
-      assert.equal(ok, false); assert.equal(f.releases, 1); assert.equal(f.saves, 0)
-      assert.equal(commits, reason.includes('CAS') ? 1 : 0)
+      } }), false)
+      assert.equal(commits, 1); assert.equal(f.releases, 1); assert.equal(f.saves, 0)
       assert.equal(oldView.getSnapshot().boundLocalPath, undefined)
       assert.equal(runtime.edit(b.id, 'forbidden'), false)
       if (reason === 'close-during-CAS') assert.equal(oldReleased, 1)

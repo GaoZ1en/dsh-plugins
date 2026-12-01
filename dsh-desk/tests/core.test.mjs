@@ -38,18 +38,16 @@ const savedPin = { id: 'web:fixture', title: 'Fixture', startUrl: 'https://examp
 const pinnedStorage = () => storage(JSON.stringify({ version: 1, initialized: true, pinnedPages: [savedPin] }))
 const pins = f => JSON.parse(f.persistent.getItem(WEB_STORAGE_KEY)).pinnedPages
 
-test('native diagnostics survive generic load promise errors and reset at next navigation', async () => {
+test('load failures expose only the localizable status and clear on the next navigation', async () => {
   const f = fixture()
   const id = await f.api.open('https://example.test/article.pdf')
   f.api.attach(id, {})
   await settle()
   const emit = f.carriers[0].handlers.onState
   emit({ error: 'loadFailed', nativeDiagnostic: 'NATIVE: -20', loading: false })
-  emit({ error: 'loadFailed', loading: false })
-  assert.equal(f.api.getSnapshot().tabs.find(x => x.id === id).error, 'NATIVE: -20')
-  emit({ error: null, loading: true })
-  emit({ error: 'loadFailed', loading: false })
   assert.equal(f.api.getSnapshot().tabs.find(x => x.id === id).error, 'loadFailed')
+  emit({ error: null, loading: true })
+  assert.equal(f.api.getSnapshot().tabs.find(x => x.id === id).error, null)
   await f.api.dispose()
 })
 
@@ -214,6 +212,38 @@ test('close during asynchronous creation cleans up the exact carrier once', asyn
   assert.equal(f.carriers[0].disposals, 1)
   assert.equal(f.api.getSnapshot().tabs.some(tab => tab.id === id), false)
   await f.api.dispose()
+})
+
+test('a reattached guest owns its state, resume and new-page callbacks before the old one settles', async () => {
+  let resolve
+  const ready = new Promise(done => { resolve = done })
+  const f = fixture({ ready })
+  const id = await f.api.open('example.com')
+  const detach = f.api.attach(id, {})
+  await settle()
+  detach()
+  const host = {}
+  const oldHostLease = f.api.attach(id, host)
+  const live = f.api.attach(id, host)
+  oldHostLease() // Same host does not make the older attachment current.
+  await settle()
+  assert.equal(f.carriers.length, 2)
+  const old = f.carriers[0].handlers, replacement = f.carriers[1].handlers
+  old.onState({ error: 'rendererStopped', title: 'stale' })
+  old.onCommitted('https://example.com/stale')
+  old.onOpen('https://example.com/foreign')
+  replacement.onState({ title: 'current', url: 'https://example.com/live', error: null })
+  replacement.onCommitted('https://example.com/live?q=%2f#top')
+  resolve()
+  await settle()
+  assert.equal(f.api.getSnapshot().tabs.find(tab => tab.id === id).title, 'current')
+  assert.deepEqual(f.api.getSnapshot().tabs.map(tab => tab.id), [id], 'no stale popup or preset page')
+  assert.match([...f.persistent.data.values()].join(' '), /live\?q=%2f#top/)
+  assert.doesNotMatch([...f.persistent.data.values()].join(' '), /stale|foreign/)
+  assert.equal(f.carriers[0].disposals, 1)
+  live()
+  await f.api.dispose()
+  assert.equal(f.carriers[1].disposals, 1)
 })
 
 test('stopped native renderer can be replaced by Retry', async () => {

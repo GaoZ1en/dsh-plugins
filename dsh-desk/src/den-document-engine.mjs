@@ -1,8 +1,8 @@
 // A baseline is the exact text and native CAS version accepted together. A
 // draft also has its own revision, independent of read and write generations.
 function denDraftKey(id, file) {
-  return JSON.stringify([id, file.type, file.name, ...(file.source ? ['workspace', file.source.sessionId, file.source.path]
-    : file.path ? ['local', file.path] : file.documentId ? ['native', file.documentId] : ['unregistered'])])
+  return JSON.stringify([id, file.type, file.name, ...(file.path ? ['local', file.path]
+    : file.source ? ['workspace', file.source.sessionId, file.source.path] : file.documentId ? ['native', file.documentId] : ['unregistered'])])
 }
 
 // Compute the window-local draft conversion without mutating the Map. Its
@@ -43,14 +43,15 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
   const visible = r => r.meta.type !== 'pdf' || selected(r)
   const issue = code => Object.assign(Error(code), { code })
   const keyFor = denDraftKey
-  const targetFor = h => h?.isNativeDocument && codec.validPath(h.path) ? `local:${h.path}`
-    : h?.isHostNote && typeof h.fileKey === 'string' && h.fileKey.length <= 256 ? `host:${h.fileKey}` : null
+  const targetFor = h => h?.isNativeDocument && codec.validPath(h.path) ? `local:${h.path}` : null
   const baseline = (file, payload, handle) => ({ text: payload.text, stamp: `${file.lastModified}:${file.size}`,
     version: handle?.isNativeDocument ? file.lastModified : undefined })
   const sameBase = (a, b) => !!a && !!b && a.text === b.text && (a.version === undefined || a.version === b.version)
   function publish(r, patch) {
     if (!current(r)) return false
-    r.state = Object.freeze({ ...r.state, ...patch })
+    const previous = r.state
+    r.state = Object.freeze({ ...previous, ...patch,
+      contentRevision: (previous.contentRevision ?? 0) + Number(typeof patch.text === 'string' && patch.text !== previous.text) })
     for (const fn of [...r.listeners]) fn()
     return true
   }
@@ -78,7 +79,7 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
     }
     const r = { id: board.id, meta, base: null, binding: null, operation: null, generation: 0, revision: 0,
       debounce: null, listeners: new Set(), state: Object.freeze({ ...meta, id: board.id,
-        path: meta.source?.path ?? meta.path ?? meta.name, text: '', readOnly: true, opened: false }) }
+        path: meta.path ?? meta.source?.path ?? meta.name, text: '', readOnly: true, opened: false }) }
     r.view = { getSnapshot: () => r.state, subscribe(fn) { r.listeners.add(fn); return () => r.listeners.delete(fn) } }
     restore(r)
     records.set(board.id, r)
@@ -105,7 +106,7 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
     if (ticker !== null) return
     const timer = setIntervalFn(() => {
       if (ticker !== timer) return
-      for (const item of watched) if (!item.operation && !item.state.conflict && !(item.binding.handle?.isHostNote && item.state.dirty)) void refresh(item, 'poll')
+      for (const item of watched) if (!item.operation && !item.state.conflict) void refresh(item, 'poll')
     }, pollMs)
     ticker = timer
   }
@@ -122,7 +123,7 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
     return changed
   }
   const status = b => ({ readOnly: !b?.writable, writeReady: !!b?.writable,
-    canAuthorize: !!b?.canAuthorize && !b.expired, refreshable: !!b?.pollable,
+    refreshable: !!b?.pollable && !b.expired,
     boundLocalPath: b?.handle?.isNativeDocument && !b.expired && !b.closed && codec.validPath(b.handle.path) ? b.handle.path : undefined })
   function revoke(r, b) { b.writable = false; b.expired = true; stopSave(r); stopPoll(r) }
   function closeBinding(b) {
@@ -135,17 +136,14 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
     // nothing to revoke and stays available for re-reading.
     try { (b?.handle ?? b?.reader)?.dropCache?.() } catch { /* optional reader cache */ }
   }
-  function makeBinding({ file, handle, reader, writeGranted, release, detach }, type) {
-    const canAuthorize = type === 'note' && typeof handle?.createWritable === 'function'
+  function makeBinding({ file, handle, reader, release }, type) {
     return { handle, reader: handle ? () => handle.getFile() : typeof reader === 'function' ? reader : () => file,
-      canAuthorize, permissionEpoch: 0, writable: type === 'note' && (handle?.isNativeDocument === true
-        ? typeof handle.saveVersion === 'function' : !!writeGranted && canAuthorize),
-      pollable: !!handle || typeof reader === 'function', release, detach }
+      writable: type === 'note' && handle?.isNativeDocument === true && typeof handle.saveVersion === 'function',
+      pollable: !!handle || typeof reader === 'function', release }
   }
   function abandon(r) {
     const op = r.operation
     r.operation = null
-    op?.wake?.()
     if (op?.candidate) { dropCache(op.candidate); void closeBinding(op.candidate) }
   }
   async function refresh(r, kind = 'reload') {
@@ -201,15 +199,15 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
       else finish(r, op)
     }
   }
-  // Two-phase bind: read the candidate in isolation, perform the caller's
-  // synchronous ledger CAS, and only then exchange the installed capability.
+  // Store an explicitly chosen identity before I/O. A successful checked
+  // read is still required before publishing bytes or a writable editor.
   async function bind(board, grant = {}) {
     const r = record(board), handle = grant?.handle
     const candidate = makeBinding(grant ?? {}, r?.meta.type)
     const reject = () => { void closeBinding(candidate); return false }
     if (!r || !grant || (r.operation && r.operation.kind !== 'poll') || (!handle && typeof grant.reader !== 'function' && !grant.file)) return reject()
-    const meta = codec.meta(board.file)
-    if (keyFor(r.id, meta) !== keyFor(r.id, r.meta) || (handle && (handle.kind !== 'file' || typeof handle.getFile !== 'function' || handle.name !== meta.name))
+    let meta = codec.meta(board.file)
+    if (keyFor(r.id, meta) !== keyFor(r.id, r.meta) || (handle && (!handle.isNativeDocument || handle.kind !== 'file' || typeof handle.getFile !== 'function' || handle.name !== meta.name))
       || (grant.file?.name && grant.file.name !== meta.name) || (handle?.isNativeDocument && !codec.validPath(handle.path))
       || meta.documentId || (meta.path && (!handle?.isNativeDocument || handle.path !== meta.path))) {
       publish(r, { error: 'fileMismatch' }); return reject()
@@ -217,22 +215,30 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
     const target = targetFor(handle)
     const regrant = !!(r.state.dirty && r.state.readOnly && target && targetFor(r.binding?.handle) === target)
     if (r.recovering && (!target || target !== r.recovering.target)) { publish(r, { error: 'fileMismatch' }); return reject() }
-    if ((r.state.dirty && !r.recovering && !regrant) || (grant.matchCurrent && r.state.opened && (!handle || meta.type !== 'note'))) return reject()
-    const old = r.binding, op = begin(r, 'bind')
+    if (r.state.dirty && !r.recovering && !regrant) return reject()
+    let old = r.binding
+    const op = begin(r, 'bind')
     op.candidate = candidate
     stopPoll(r); stopSave(r)
     publish(r, { loading: true, error: undefined })
     try {
+      if (grant.persist) {
+        const registered = target && codec.meta({ ...meta, path: handle.path })
+        if (!registered?.path) throw issue('fileMismatch')
+        op.commitKey = keyFor(r.id, registered)
+        if (grant.persist() !== true || !owns(r, op)) throw issue('filePathNotStored')
+        r.meta = meta = registered // Durable identity is now independent of I/O.
+        r.binding = null; dropCache(old); void closeBinding(old); old = null
+        if (!r.recovering && !regrant) {
+          r.base = null
+          publish(r, { ...meta, ...status(null), opened: false, bytes: undefined, text: '' })
+        }
+      }
       let payload, next
       for (;;) {
         if (!owns(r, op)) return reject()
-        if (!visible(r)) {
-          // A ledger-backed reader may be parked without opening its bytes.
-          // A picker reservation must not commit an unvalidated document.
-          if (!grant.commit && !grant.matchCurrent) break
-          await new Promise(wake => { op.wake = wake }); op.wake = null
-          continue
-        }
+        // Ledger-backed or one-off PDF bindings can be parked without bytes.
+        if (!visible(r)) break
         const visibility = op.visibility
         try {
           const file = await candidate.reader()
@@ -250,27 +256,19 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
           if (visibility === op.visibility) throw e
         }
       }
-      if (op.revision !== r.revision || ((grant.matchCurrent || regrant) && r.state.opened && !r.recovering && next?.text !== r.base?.text)) throw issue('fileMismatch')
+      if (op.revision !== r.revision) throw issue('fileMismatch')
       // Restore a draft only to its original editor target. Changed disk
       // contents never replace that draft or receive an automatic write.
       const preserve = r.recovering || regrant
       const conflict = preserve && (r.state.conflict || !sameBase(r.base, next))
-      const nextMeta = !meta.source && grant.commit && handle?.isNativeDocument && codec.validPath(handle.path)
-        ? { ...meta, path: handle.path } : meta
-      if (grant.commit) {
-        op.commitKey = keyFor(r.id, nextMeta)
-        if (grant.commit() !== true) throw issue('fileMismatch')
-        if (!owns(r, op)) return reject()
-      }
       op.candidate = null
       r.binding = candidate
-      r.meta = nextMeta
       r.recovering = null
       const hidden = !visible(r)
       if (!preserve || !conflict) r.base = hidden ? null : next
       const patch = preserve ? { dirty: true, conflict: !!conflict } : hidden ? { bytes: undefined, dirty: false, conflict: false }
         : { ...payload, dirty: false, conflict: false }
-      finish(r, op, { ...r.meta, path: r.meta.source?.path ?? r.meta.path ?? r.meta.name, ...status(candidate), ...patch, recoveryPending: false, opened: !hidden, suspended: hidden,
+      finish(r, op, { ...r.meta, path: r.meta.path ?? r.meta.source?.path ?? r.meta.name, ...status(candidate), ...patch, bindingGeneration: op.generation, recoveryPending: false, opened: !hidden, suspended: hidden,
         missing: false, error: conflict ? 'fileConflict' : undefined })
       if (hidden) dropCache(candidate)
       void closeBinding(old)
@@ -287,15 +285,14 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
   }
   function save(id, automatic = false, draining = false) {
     const r = records.get(id), b = r?.binding
-    if (!r || (!live(r) && !draining) || !b?.writable || r.state.conflict || !r.state.dirty || r.meta.type !== 'note') return false
-    if (r.operation && (r.operation.kind !== 'poll' || b.handle.isHostNote)) {
+    if (!r || (!live(r) && !draining) || !b?.writable || (automatic && r.state.conflict) || !r.state.dirty || r.meta.type !== 'note') return false
+    if (r.operation && r.operation.kind !== 'poll') {
       if (automatic) r.saveWanted = true
       return false
     }
-    const draft = r.state.text, base = r.base, h = b.handle
+    const draft = r.state.text, base = r.base, h = b.handle, retry = r.state.conflict
     stopSave(r)
     if (new TextEncoder().encode(draft).length > codec.noteLimit) { publish(r, { error: 'fileSize' }); return false }
-    ++b.permissionEpoch
     const op = begin(r, 'save')
     // Install the completion latch before observable state (including callbacks
     // that may synchronously dispose the runtime).
@@ -305,55 +302,48 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
     void commit().then(settle, () => settle(false))
     return op.done
     async function commit() {
-      let writer, nextVersion
+      let nextVersion
       try {
         if (!owns(r, op)) return false
-        if (h.isNativeDocument) {
-          if (typeof base?.version !== 'string' || typeof h.saveVersion !== 'function') throw issue('fileWriteDenied')
-          let token = base.version
-          for (let attempt = 0; ; attempt++) {
-            try { nextVersion = await h.saveVersion(token, draft); break }
-            catch (error) {
-              if (error?.code !== 'fileConflict' || !live(r) || !owns(r, op)) throw error
-              // A token includes filesystem metadata. Obtain a full versioned
-              // snapshot of the same original, not a fresh token from stat alone.
-              let observed
-              try {
-                const file = await h.getFile()
-                if (!owns(r, op) || !live(r)) throw error
-                observed = baseline(file, await codec.read(file, 'note'), h)
-              } catch (e) { throw e?.code === 'fileConflict' ? issue('fileBusy') : e }
-              if (!owns(r, op) || !live(r)) throw error
-              if (observed.text === draft) { nextVersion = observed.version; break } // already saved
-              if (observed.text !== base.text) throw error // includes BOM and line endings
-              r.base = observed
-              if (r.revision !== op.revision) {
-                // Never resubmit a superseded draft after a slow read.
-                finish(r, op, { dirty: r.state.text !== observed.text }); schedule(r); return false
-              }
-              if (attempt || observed.version === token) throw issue('fileBusy')
-              token = observed.version // one retry, still conditional on these exact bytes
+        if (typeof base?.version !== 'string' || typeof h.saveVersion !== 'function') throw issue('fileWriteDenied')
+        let token = base.version
+        const observe = async () => {
+          // Confirm the exact on-disk bytes. A stat token alone is never a new write baseline.
+          const file = await h.getFile()
+          return baseline(file, await codec.read(file, 'note'), h)
+        }
+        if (!automatic) {
+          const observed = await observe()
+          if (!owns(r, op) || !live(r)) return false
+          if (observed.text === draft) nextVersion = observed.version
+          else if (observed.text !== base.text) throw issue('fileConflict')
+          else {
+            r.base = observed
+            token = observed.version
+            if (r.revision !== op.revision) {
+              finish(r, op, { dirty: r.state.text !== observed.text, conflict: false }); schedule(r); return false
             }
           }
-        } else {
-          const permission = automatic ? h.queryPermission : h.requestPermission
-          if (typeof permission === 'function' && await permission.call(h, { mode: 'readwrite' }) !== 'granted') {
-            b.writable = false; throw issue('fileWriteDenied')
+        }
+        for (let attempt = 0; nextVersion === undefined; attempt++) {
+          try {
+            nextVersion = await h.saveVersion(token, draft)
+            if (typeof nextVersion !== 'string' || !nextVersion) throw issue('fileWriteDenied')
+          } catch (error) {
+            if (error?.code !== 'fileConflict' || !live(r) || !owns(r, op)) throw error
+            let observed
+            try { observed = await observe() } catch (e) { throw e?.code === 'fileConflict' ? issue('fileBusy') : e }
+            if (!owns(r, op) || !live(r)) throw error
+            if (observed.text === draft) { nextVersion = observed.version; break } // already saved
+            if (observed.text !== base.text) throw error // includes BOM and line endings
+            r.base = observed
+            if (r.revision !== op.revision) {
+              // Never resubmit a superseded draft after a slow read.
+              finish(r, op, { dirty: r.state.text !== observed.text, conflict: false }); schedule(r); return false
+            }
+            if (attempt || observed.version === token) throw issue('fileBusy')
+            token = observed.version // one retry, still conditional on these exact bytes
           }
-          if (!owns(r, op)) return false
-          const verify = async () => {
-            const disk = await h.getFile()
-            if (!owns(r, op)) return false
-            if ((await codec.read(disk, 'note')).text !== base.text) throw issue('fileConflict')
-            return owns(r, op)
-          }
-          if (!await verify() || !owns(r, op)) return false
-          writer = await h.createWritable({ mode: 'exclusive' })
-          if (!owns(r, op)) return false
-          await writer.write(draft)
-          // Atomic stream swap, not a system-wide CAS. Revalidate after staging.
-          if (!owns(r, op) || !await verify() || !owns(r, op)) return false
-          await writer.close(); writer = null
         }
         if (!owns(r, op)) return false
         r.base = { text: draft, version: nextVersion }
@@ -361,30 +351,15 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
         schedule(r)
         return true
       } catch (e) {
-        if (writer) { try { await writer.abort() } catch {}; writer = null }
         if (owns(r, op)) {
           if (e?.expired) revoke(r, b)
           // A write can fail after newer input returned to the *old* baseline.
           // Disk is now unverified: the apparent clean ABA revision is a draft.
-          finish(r, op, { ...status(b), dirty: true, conflict: e?.code === 'fileConflict', error: e?.code ?? 'fileWriteDenied' })
+          finish(r, op, { ...status(b), dirty: true, conflict: retry || e?.code === 'fileConflict', error: e?.code ?? 'fileWriteDenied' })
         }
         return false
-      } finally { if (writer) try { await writer.abort() } catch {} }
+      }
     }
-  }
-  async function authorize(id) {
-    const r = records.get(id), b = r?.binding, h = b?.handle
-    if (!r || !live(r) || !b?.canAuthorize || b.expired || !r.state.opened || (r.operation && r.operation.kind !== 'poll')) return false
-    const epoch = ++b.permissionEpoch
-    try {
-      const check = h.requestPermission ?? h.queryPermission
-      const allowed = await check?.call(h, { mode: 'readwrite' }) === 'granted'
-      if (!live(r) || b !== r.binding || b.expired || epoch !== b.permissionEpoch || r.operation?.kind === 'bind') return false
-      b.writable = allowed
-      publish(r, { ...status(b), error: !allowed ? 'fileWriteDenied' : r.state.conflict ? 'fileConflict' : undefined })
-      if (allowed) schedule(r); else stopSave(r)
-      return allowed
-    } catch { if (live(r) && b === r.binding) publish(r, { error: 'fileWriteDenied' }); return false }
   }
   function releaseWorkspace(id, reader) {
     const r = records.get(id)
@@ -413,7 +388,6 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
         r.base = null
         publish(r, { bytes: undefined, opened: false, suspended: true, loading: !!r.operation })
       } else {
-        r.operation?.wake?.()
         if (r.binding) {
           poll(r)
           if (!r.operation) jobs.push(refresh(r, 'resume'))
@@ -466,8 +440,7 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
           if (recovery) recovery.set(recovery.has(r.id) ? payload.key : r.id, payload)
           await carryDraft?.(board, payload)
         } else if (park && b && !busyRead && !r.state.dirty && !r.state.conflict && (r.state.opened || r.state.suspended)) {
-          parked = park(board, { handle: b.handle, writeGranted: b.writable, release: b.release, detach: b.detach }) === true
-          if (parked) b.detach?.()
+          parked = park(board, { handle: b.handle, release: b.release }) === true
         }
       } finally {
         if (parked) r.binding = null
@@ -479,7 +452,12 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
     return disposal
   }
   return {
-    view(board) { return record(board)?.view }, bind, authorize, async save(id, automatic = false) { return save(id, automatic) }, releaseWorkspace, setActiveSheets, syncBoards, dispose,
+    view(board) { return record(board)?.view }, bind, async save(id, automatic = false) { return save(id, automatic) }, releaseWorkspace, setActiveSheets, syncBoards, dispose,
+    captureDraft(id, expectedSnapshot) {
+      const r = records.get(id)
+      if (!r || !live(r) || r.state !== expectedSnapshot || r.meta.type !== 'note' || !r.state.dirty) return null
+      return { name: r.meta.name, text: r.state.text }
+    },
     canClose(id) {
       const r = records.get(id), s = r?.state
       if (s?.dirty || s?.saving) return false

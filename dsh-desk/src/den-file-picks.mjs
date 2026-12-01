@@ -1,8 +1,8 @@
 import { denFileMeta, denFileType } from './den-file-model.mjs'
 import { denMatchesPickedDocument } from './den-native-document-client.mjs'
 
-// Only uncommitted native picks live here. Committed identities come from the
-// exact Sheet ledger (or the currently bound handle for a workspace preview).
+// Picked paths are ledger identities, not proof of readable bytes. Reserve
+// only the exact board/path while insertion or a rebind is being handed off.
 export function createDenFilePicks({ runtime, sheets, openSheet, selectSheet, register, canOpenInBoard = id => sheets(id, true).length > 0 }) {
   const pending = new Map()
   let disposed = false
@@ -10,8 +10,7 @@ export function createDenFilePicks({ runtime, sheets, openSheet, selectSheet, re
   const row = sheet => ({ id: sheet.id, kind: 'file', file: sheet.file })
   const stateOf = sheet => runtime.view(row(sheet))?.getSnapshot()
   const sheetFor = (id, sheetId) => sheets(id).find(sheet => sheet.id === sheetId)
-  const ownerOf = (id, path) => sheets(id).find(sheet =>
-    sheet.file.path === path || (sheet.file.source && stateOf(sheet)?.boundLocalPath === path))
+  const ownerOf = (id, path) => sheets(id).find(sheet => sheet.file.path === path)
 
   function start(grant, id, sheetId, matchCurrent = false) {
     const opening = sheetId === undefined
@@ -47,32 +46,22 @@ export function createDenFilePicks({ runtime, sheets, openSheet, selectSheet, re
         }
       }
       if (!ticket.sheetId) {
-        ticket.sheetId = openSheet({ name: file.name, type: file.type }, id)
+        ticket.sheetId = openSheet(file, id)
         if (!ticket.sheetId) return null
-        if (id === undefined) {
-          id = ticket.sheetId // The first Sheet uses the new board's id.
-          if (file.path) {
-            key = keyFor(id, file.path)
-            if (pending.has(key) || ownerOf(id, file.path)) return null
-            pending.set(key, ticket)
-          }
-        }
+        if (id === undefined) id = ticket.sheetId // The first Sheet uses the new board's id.
       }
       const sheet = sheetFor(id, ticket.sheetId)
       if (!sheet || !denMatchesPickedDocument(sheet.file, grant)) return null
       if (sheet.file.source && (!matchCurrent || !stateOf(sheet)?.opened)) return null
-      const commit = () => {
+      const persist = file.path && !sheet.file.path ? () => {
         const live = sheetFor(id, ticket.sheetId)
         if (disposed || !live || !denMatchesPickedDocument(live.file, grant)) return false
-        if (!file.path) return true // A one-off browser preview has no identity.
         if (pending.get(key) !== ticket) return false
         const owner = ownerOf(id, file.path)
         if (owner && owner.id !== ticket.sheetId) return false
-        // Workspace grants stay window-local. Never replace the scoped source
-        // with a persisted local path; runtime publishes boundLocalPath on swap.
-        return !!live.file.source || register(id, ticket.sheetId, file)
-      }
-      const bound = runtime.bind(row(sheet), { ...grant, matchCurrent, commit })
+        return register(id, ticket.sheetId, file)
+      } : undefined
+      const bound = runtime.bind(row(sheet), { ...grant, persist })
       handedOff = true // bind owns release on rejection, replacement and close.
       return { sheetId: ticket.sheetId, bound: Promise.resolve(bound).catch(() => false).finally(rollback) }
     } finally {

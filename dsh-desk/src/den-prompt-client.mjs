@@ -31,7 +31,7 @@ export function createDenPromptClient(win = globalThis) {
     } catch { throw fail('unavailable') }
     if (op !== 'list' && res.status === 204) return
     if (op !== 'list' || res.status !== 200 || !/^application\/json(?:;|$)/iu.test(res.headers.get('content-type') ?? '') || !res.body) {
-      throw fail(({ 400: 'invalid', 409: 'conflict', 413: 'capacity' })[res.status] ?? 'unavailable')
+      throw fail(({ 400: 'invalid', 409: 'conflict', 413: 'capacity', 423: 'read-only' })[res.status] ?? 'unavailable')
     }
     const reader = res.body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true })
     let length = 0, text = '', done = false
@@ -46,11 +46,14 @@ export function createDenPromptClient(win = globalThis) {
       const items = JSON.parse(text + decoder.decode())
       if (!Array.isArray(items) || items.length > 2048) throw fail('unavailable')
       const ids = new Set()
-      return items.map(row => {
+      const result = items.map(row => {
         const item = validateDenPromptItem(row)
         if (item.rev < 1 || ids.has(item.id)) throw fail('unavailable')
         ids.add(item.id); return item
       })
+      const skipped = Number(res.headers.get('x-koishi-desk-prompts-skipped'))
+      if (Number.isInteger(skipped) && skipped > 0 && skipped + result.length <= 2048) Object.defineProperty(result, 'skipped', { value: skipped })
+      return result
     } catch { throw fail('unavailable') }
     finally { if (!done) void reader.cancel().catch(() => {}); reader.releaseLock() }
   }

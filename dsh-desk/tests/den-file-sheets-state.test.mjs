@@ -127,17 +127,16 @@ test('canonical restore strips unsafe metadata, rejects claimed ids, and ignores
   assert.doesNotMatch(JSON.stringify(read()), /Stale\.md|handle|bytes|never|\/private/)
 })
 
-test('the per-board sheet bound applies at restore and insert; generated ids cannot collide with a file sheet', () => {
+test('more than 32 file sheets keep order, exact metadata and selection through insertion and reload', () => {
   const existing = { id: 'reader', kind: 'file', fileId: 'sheet-35', files: Array.from({ length: 40 }, (_, i) => ({ id: `sheet-${i}`, file: note(`Note${i}.md`, { path: `/tmp/Note${i}.md` }) })) }
-  const ids = ['sheet-3', 'other-board', 'new-sheet']
-  const { store } = start(rawLayout(rawDesk([existing])), () => ids.shift())
+  const ids = ['sheet-3', 'new-sheet', 'other-board']
+  const { store, read } = start(rawLayout(rawDesk([existing])), () => ids.shift())
   const restored = board(store, 'reader')
-  assert.equal(restored.files.length, 32)
-  assert.equal(restored.fileId, 'sheet-0')
-  assert.equal(store.insertFileSheet('reader', note('Extra.md')), null)
+  assert.deepEqual(restored.files, existing.files)
+  assert.equal(restored.fileId, 'sheet-35')
+  assert.equal(store.insertFileSheet('reader', note('Extra.md')), 'new-sheet')
   assert.equal(store.insertFileSheet('reader', note('Note5.md', { path: '/tmp/Note5.md' })), 'sheet-5')
   assert.equal(store.insertBoard(firstDesk(store).id, { kind: 'file', file: note('Fresh.md') }), 'other-board')
-  assert.ok(store.closeFileSheet('reader', 'sheet-3'))
-  assert.equal(store.insertFileSheet('reader', note('Extra.md')), 'new-sheet')
-  assert.equal(board(store, 'reader').files.length, 32)
+  assert.equal(board(store, 'reader').files.length, 41)
+  assert.deepEqual(board(start(read()).store, 'reader'), board(store, 'reader'))
 })

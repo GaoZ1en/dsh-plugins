@@ -1,10 +1,10 @@
 const DEN_TERMINAL_COPY = Object.freeze({
   zh: { idle: '未启动', retryStart: '重试启动', reconnect: '重新连接', takeControl: '接管输入', connecting: '连接中', creating: '启动中', closing: '正在结束终端',
     disconnected: '已断开', unavailable: '终端不可用', missing: '终端已失效', exited: '已退出（{code}）', failed: '终端操作失败',
-    inputFull: '终端输入超限', readOnly: '只读', label: '终端' },
+    inputFull: '终端输入队列已满，本次输入未发送', readOnly: '只读', label: '终端', removeBoard: '仅移除栏（不结束终端）' },
   en: { idle: 'Not started', retryStart: 'Retry Start', reconnect: 'Reconnect', takeControl: 'Take Control', connecting: 'Connecting', creating: 'Starting', closing: 'Closing terminal',
     disconnected: 'Disconnected', unavailable: 'Terminal unavailable', missing: 'Terminal no longer available', exited: 'Exited ({code})',
-    failed: 'Terminal operation failed', inputFull: 'Terminal input limit reached', readOnly: 'Read only', label: 'Terminal' },
+    failed: 'Terminal operation failed', inputFull: 'Input queue full; new input was not sent', readOnly: 'Read only', label: 'Terminal', removeBoard: 'Remove board only (leave terminal running)' },
 })
 
 const DEN_TERMINAL_BODY_CSS = `
@@ -23,6 +23,21 @@ const DEN_TERMINAL_BODY_CSS = `
 `
 const DEN_TERMINAL_GESTURES = ['keydown', 'beforeinput', 'paste', 'compositionend', 'drop', 'mousedown', 'touchstart']
 const DEN_TERMINAL_FOCUS_REPORTS = new Set(['\x1b[I', '\x1b[O'])
+
+export function denTerminalLinkUrl(value) {
+  if (typeof value !== 'string' || value.length > 8192 || !/^https?:\/\/[^/?#@]+(?:[/?#]|$)/iu.test(value)
+    || /[\s\\\u0000-\u001f\u007f-\u009f]/u.test(value)) return null
+  try {
+    const url = new URL(value)
+    return url.hostname && !url.username && !url.password ? url.href : null
+  } catch { return null }
+}
+
+export function denActivateTerminalLink(event, value, open) {
+  if (event?.isTrusted !== true || event.button !== 0 || event.defaultPrevented) return false
+  const url = denTerminalLinkUrl(value)
+  return url !== null && typeof open === 'function' && open(url) === true
+}
 
 function denTerminalLabel(language, translate, key, parameters = {}) {
   const full = `terminal.${key}`
@@ -45,6 +60,10 @@ function denTerminalWrite(xterm, data, signal) {
 }
 
 export async function denTerminalPaint(xterm, frame, signal) {
+  if (frame.type === 'state') {
+    if (!signal.aborted && (xterm.cols !== frame.info.cols || xterm.rows !== frame.info.rows)) xterm.resize(frame.info.cols, frame.info.rows)
+    return
+  }
   if (frame.type !== 'snapshot') return denTerminalWrite(xterm, frame.data, signal)
   // Abort releases the renderer, not the bytes already in this xterm's FIFO.
   // Drain them before reset; VT CAN also terminates any half-parsed escape.
@@ -72,17 +91,17 @@ export function createDenTerminalBody(React, runtime, assets) {
     return constructors = loaded
   }
 
-  return function DenTerminalBody({ board, visible = true, t, language = 'zh', theme, onRetryTerminal }) {
-    const { id, sessionId, terminalId } = board
+  return function DenTerminalBody({ board, visible = true, t, language = 'zh', theme, onRetryTerminal, onOpenLink, onRemoveTerminal }) {
+    const { id, sessionId, terminalId, terminalAttemptId } = board
     const model = useMemo(() => {
       try { return runtime.view(board) } catch { return null }
-    }, [id, sessionId, terminalId])
+    }, [id, sessionId, terminalId, terminalAttemptId])
     const state = useSyncExternalStore(model?.subscribe ?? noop, model?.getSnapshot ?? (() => idle), model?.getSnapshot ?? (() => idle))
     const [setupFailed, setSetupFailed] = useState(false)
     const nodeRef = useRef(null)
     const screen = useRef(null)
     const current = useRef(null)
-    current.current = { state, visible, theme }
+    current.current = { state, visible, theme, onOpenLink }
     const hasTerminal = Boolean(terminalId || state.info)
     const label = (key, params) => denTerminalLabel(language, t, key, params)
     const screenLabel = label('label')
@@ -108,10 +127,10 @@ export function createDenTerminalBody(React, runtime, assets) {
         const fontSize = denTerminalFontSize(palette?.fontSizes?.terminal)
         if (xterm.options.fontSize !== fontSize) xterm.options.fontSize = fontSize
         if (!live.info || !live.environment) return
-        if (!live.writable) {
-          if (xterm.cols !== live.info.cols || xterm.rows !== live.info.rows) xterm.resize(live.info.cols, live.info.rows)
-          return
-        }
+        // Resize the displayed emulator only when the Host publishes applying
+        // that size. A resize queued behind a paste cannot jump ahead on screen.
+        if (xterm.cols !== live.info.cols || xterm.rows !== live.info.rows) xterm.resize(live.info.cols, live.info.rows)
+        if (!live.writable) return
         const size = fit.proposeDimensions()
         if (!size) return
         const cols = Math.min(size.cols, live.environment.maxCols)
@@ -136,8 +155,11 @@ export function createDenTerminalBody(React, runtime, assets) {
       try {
         const { Terminal, FitAddon } = load()
         xterm = new Terminal({ disableStdin: true, cursorBlink: true, minimumContrastRatio: 4.5,
-          // Do not open windows from shell-emitted OSC hyperlinks.
-          linkHandler: { activate() {}, allowNonHttpProtocols: false },
+          // OSC text never navigates; an intentional click uses the Desk's web route.
+          linkHandler: { activate(event, value) {
+            const live = current.current
+            if (live.visible) denActivateTerminalLink(event, value, url => live.onOpenLink?.(id, url))
+          }, allowNonHttpProtocols: false },
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
           fontSize: denTerminalFontSize(current.current.theme?.fontSizes?.terminal), scrollback: 1000 })
         fit = new FitAddon()
@@ -195,11 +217,13 @@ export function createDenTerminalBody(React, runtime, assets) {
     } else if (state.phase === 'connected' && state.info?.state === 'running' && !state.writable) {
       action = { title: label('takeControl'), run: model?.reconnect }
     }
+    const canRemove = typeof onRemoveTerminal === 'function' && (setupFailed || ['failed', 'disconnected'].includes(state.phase))
     return h('section', { className: 'den-terminal-body', 'aria-label': screenLabel, hidden: !visible, inert: !visible, 'data-empty': !hasTerminal ? '' : undefined },
       h('style', null, DEN_TERMINAL_BODY_CSS),
-      (status || action) && h('div', { className: 'den-terminal-status', 'data-error': issue ? '' : undefined },
+      (status || action || canRemove) && h('div', { className: 'den-terminal-status', 'data-error': issue ? '' : undefined },
         !hasTerminal && h('svg', { width: 24, height: 24, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M4 5h16v14H4zM8 9l3 3-3 3m5 0h3' })),
-        status && h('span', { role: issue ? 'alert' : 'status' }, status), action?.run && h('button', { type: 'button', onClick: action.run }, action.title)),
+        status && h('span', { role: issue ? 'alert' : 'status' }, status), action?.run && h('button', { type: 'button', onClick: action.run }, action.title),
+        canRemove && h('button', { type: 'button', onClick: () => onRemoveTerminal(id) }, label('removeBoard'))),
       hasTerminal && h('div', { className: 'den-terminal-screen', ref: nodeRef }))
   }
 }

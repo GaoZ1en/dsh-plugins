@@ -200,6 +200,18 @@ test('moves and reorders without changing board identity; focus and pan are inde
   assert.equal(desk(store).anchorId, b1)
 })
 
+test('Desk names are not truncated on rename or on reload', () => {
+  const f = fixture()
+  f.store.init(ready())
+  const name = '完整名称 '.repeat(32).trim() + ' – final'
+  const id = f.store.createDesk('Short')
+  assert.ok(f.store.renameDesk(id, name))
+  assert.equal(desk(f.store, id).name, name)
+  const restored = fixture(Object.fromEntries(f.entries)).store
+  restored.init(ready())
+  assert.equal(desk(restored, id).name, name)
+})
+
 test('reordering an inactive Desk persists its tab order without switching the active Desk', () => {
   const { store, entries } = fixture()
   store.init(ready())
@@ -382,6 +394,21 @@ test('write failure keeps local mutations usable without touching the durable re
   assert.equal(store.renameDesk(desk(store).id, 'saved'), true)
   assert.equal(store.getSnapshot().storageError, null)
   assert.deepEqual(persisted(entries).desks[0].boards, [])
+})
+
+test('Retry after a temporary storage read failure recovers the old Desk alongside new work', () => {
+  const raw = JSON.stringify({ version: 1, activeDeskId: 'old', desks: [{ id: 'old', name: 'Research', boards: [] }] })
+  const { store, entries, readDown } = fixture({ [DEN_STORAGE_KEY]: raw })
+  readDown(true); store.init(ready())
+  assert.equal(store.retryStorage(), false)
+  const temporary = store.createDesk('Notes')
+  assert.ok(temporary)
+  readDown(false)
+  assert.equal(store.retryStorage(), true)
+  assert.equal(store.getSnapshot().activeDeskId, temporary)
+  assert.deepEqual(persisted(entries).desks.map(d => d.name), ['Research', 'Notes'])
+  assert.equal(store.renameDesk('old', 'Reading'), true)
+  assert.equal(persisted(entries).desks[0].name, 'Reading')
 })
 
 test('unreadable and future-schema values never get silently replaced', () => {

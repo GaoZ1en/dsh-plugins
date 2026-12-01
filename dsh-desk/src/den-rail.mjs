@@ -11,6 +11,21 @@ export function denRailStableRows(previousIds, rows) {
   return result.concat([...byId.values()])
 }
 
+// An occurrence owns both observers: leaving main must retire queued callbacks
+// as well as detach; returning may create an entirely new set of elements.
+export function observeDenRailViewport(el, nodes, measure, visibility, env = globalThis) {
+  let live = true
+  const resized = () => { if (live) measure(el.clientWidth) }
+  const resize = env.ResizeObserver ? new env.ResizeObserver(resized) : null
+  const intersection = env.IntersectionObserver ? new env.IntersectionObserver(entries => {
+    if (live) visibility(entries)
+  }, { root: el }) : null
+  resize?.observe(el)
+  if (intersection) for (const node of nodes) intersection.observe(node)
+  resized()
+  return { intersection, disconnect() { live = false; resize?.disconnect(); intersection?.disconnect() } }
+}
+
 // Axial slot geometry is measured in physical rail coordinates. Never call
 // scrollIntoView here: also scrolling the vertical chat viewport is unwanted.
 export function denRailDropIndex(rows, id, clientX) {

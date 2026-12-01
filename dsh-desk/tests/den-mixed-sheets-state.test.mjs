@@ -218,19 +218,18 @@ test('mixed restore canonicalizes mirrors, rejects ID and carrier collisions, an
   assert.doesNotMatch(JSON.stringify(read()), /Stale|Wrong|secret/)
 })
 
-test('mixed file caps and all occupied IDs apply to new sheets and boards', () => {
+test('mixed boards retain all 40+ file sheets and mint IDs around existing file and web sheets', () => {
   const current = { id: 'mixed', kind: 'web', sheets: [{ id: 'web-live' }], sheetId: 'web-live', fileId: 'file-35',
     activeSheetKind: 'file', files: Array.from({ length: 40 }, (_, index) => ({ id: `file-${index}`, file: note(`Note${index}.md`) })) }
-  const ids = ['file-3', 'web-live', 'fresh-board', 'file-4', 'mixed', 'new-web', 'file-5', 'new-file']
-  const { store, desk, board } = fixture(layout(savedDesk(initialDesk, [current])), { mint: () => ids.shift() })
-  assert.equal(board('mixed').files.length, 32)
-  assert.equal(denActiveFileSheet(board('mixed')).id, 'file-0')
-  assert.equal(store.insertFileSheet('mixed', note('No.md')), null)
+  const ids = ['file-35', 'web-live', 'fresh-board', 'file-4', 'mixed', 'new-web', 'file-39', 'new-file']
+  const { store, desk, board, read } = fixture(layout(savedDesk(initialDesk, [current])), { mint: () => ids.shift() })
+  assert.deepEqual(board('mixed').files, current.files)
+  assert.equal(denActiveFileSheet(board('mixed')).id, 'file-35')
   assert.equal(store.insertBoard(desk().id, { kind: 'session', sessionId: 'session' }), 'fresh-board')
   assert.equal(store.insertSheet('mixed'), 'new-web')
-  assert.ok(store.closeFileSheet('mixed', 'file-3'))
   assert.equal(store.insertFileSheet('mixed', note('Yes.md')), 'new-file')
-  assert.equal(board('mixed').files.length, 32)
+  assert.equal(board('mixed').files.length, 41)
+  assert.deepEqual(fixture(read()).board('mixed'), board('mixed'))
 })
 
 test('durable pin updates on a mixed board leave visible file and persisted layout intact on failure', () => {

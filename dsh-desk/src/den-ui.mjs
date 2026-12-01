@@ -1,4 +1,6 @@
 import { createDenDirectoryView, DEN_DIRECTORY_STYLE } from './den-directory-view.mjs'
+import { denInlineToolsOwner, observeDenTools } from './den-tools.mjs'
+import { observeDenRailViewport } from './den-rail.mjs'
 
 export const DEN_ZH = {
   desk: '桌面', defaultDesk: '桌面', addDesk: '新建桌面', renameDesk: '重命名桌面', deleteDesk: '删除桌面', destination: '移至桌面',
@@ -8,9 +10,9 @@ export const DEN_ZH = {
   sidebar: '左侧栏', rightbar: '右侧栏', strip: '栏', width: '栏宽', tools: '工具', preset: '预设', sessionMore: '更多操作', subagentOne: ' 个子智能体', subagentMany: ' 个子智能体',
   session: '会话', web: '网页', terminal: '终端', untitled: '未命名会话', workspace: '工作区', newSession: '新建会话', findSession: '查找会话',
   sessionUnavailable: '会话不可用', loading: '加载中', retry: '重试', failed: '操作失败', storageFailed: '保存失败', invalidStorage: '桌面布局无效',
-  shortcutsFailed: '快捷键不可用', presetStandardName: '标准模式', presetPtcName: 'PTC 模式', presetMinimalName: '极简模式', presetCordisName: '创造模式',
+  retryPresets: '重新加载预设', shortcutsFailed: '快捷键不可用', presetStandardName: '标准模式', presetPtcName: 'PTC 模式', presetMinimalName: '极简模式', presetCordisName: '创造模式',
   workspaceAttachments: '含未发送附件，无法切换工作区', defaultWorkspace: '默认工作区', addWorkspace: '添加工作区…',
-  terminalUnavailable: '终端不可用', open: '打开', address: '网址或搜索',
+  terminalUnavailable: '终端不可用', removeTerminalBoard: '仅移除栏（不结束终端）', open: '打开', address: '网址或搜索',
   'quick.title': '查找会话', 'quick.query': '搜索会话', 'quick.close': '关闭', 'quick.loading': '加载中', 'quick.empty': '没有会话',
   'quick.failed': '打开失败', 'quick.untitled': '未命名会话', 'quick.search': '查找会话', 'quick.current': '当前会话',
   'quick.noMatch': '没有匹配的会话', dropUnavailable: '暂不支持拖放附件', view: '会话视图', chat: '聊天',
@@ -23,9 +25,9 @@ export const DEN_EN = {
   sidebar: 'Left sidebar', rightbar: 'Right sidebar', strip: 'Boards', width: 'Board width', tools: 'Tools', preset: 'Preset', sessionMore: 'More actions', subagentOne: ' subagent', subagentMany: ' subagents',
   session: 'Session', web: 'Web', terminal: 'Terminal', untitled: 'Untitled session', workspace: 'Workspace', newSession: 'New session', findSession: 'Find session',
   sessionUnavailable: 'Session unavailable', loading: 'Loading', retry: 'Retry', failed: 'Operation failed', storageFailed: 'Could not save', invalidStorage: 'Invalid desk layout',
-  shortcutsFailed: 'Shortcuts unavailable', presetStandardName: 'Standard mode', presetPtcName: 'PTC mode', presetMinimalName: 'Minimal mode', presetCordisName: 'Creator mode',
+  retryPresets: 'Retry loading presets', shortcutsFailed: 'Shortcuts unavailable', presetStandardName: 'Standard mode', presetPtcName: 'PTC mode', presetMinimalName: 'Minimal mode', presetCordisName: 'Creator mode',
   workspaceAttachments: 'Remove attachments first', defaultWorkspace: 'Default workspace', addWorkspace: 'Add workspace…',
-  terminalUnavailable: 'Terminal unavailable', open: 'Open', address: 'Address or search',
+  terminalUnavailable: 'Terminal unavailable', removeTerminalBoard: 'Remove board without stopping terminal', open: 'Open', address: 'Address or search',
   'quick.title': 'Find session', 'quick.query': 'Search sessions', 'quick.close': 'Close', 'quick.loading': 'Loading', 'quick.empty': 'No sessions',
   'quick.failed': 'Could not open session', 'quick.untitled': 'Untitled session', 'quick.search': 'Find sessions', 'quick.current': 'Current session',
   'quick.noMatch': 'No matching sessions', dropUnavailable: 'File drop unavailable', view: 'Session view', chat: 'Chat',
@@ -190,6 +192,7 @@ export function createDenUI(React, deps) {
   const { createElement: h, useState, useEffect, useLayoutEffect, useRef, memo, Component } = React
   const { store, actions, workspaceOrder, WebBoard, TerminalBody, refreshGeometry, sessionList, workspaceList, retainSession, createPortal, rightbar, toggleSidebar, locale } = deps
   const useSignal = createDenSignalHook(React)
+  const rightbarSession = rightbar?.mounted ?? { getSnapshot: () => undefined, subscribe: () => () => {} }
   const launcherFocus = { restoring: false }
   const noteCommands = new Map()
   const FileView = deps.fileRuntime ? createDenFileView(React, { runtime: deps.fileRuntime, quoteRouter: deps.fileQuotes,
@@ -469,9 +472,11 @@ export function createDenUI(React, deps) {
     return h(BlankSessionControls, { ...props, pane, key: props.sessionId })
   }
 
-  function BlankSessionControls({ pane, sessionId, session, input, useProjection, useConversation, useRemoteAccess, t }) {
+  function BlankSessionControls({ pane, sessionId, session, input, useProjection, useConversation, useRemoteAccess, useAccess, t }) {
     const workspaces = useSignal(workspaceList)
-    const presets = useSignal(deps.presets)
+    const { phase: presetPhase, options: presets } = useSignal(deps.presets)
+    const mayListPresets = useRemoteAccess('agentPresets/list')
+    const maySelectPreset = useAccess('agentPresets/select')
     const showCodingTools = useSignal(codingTools)
     const canUseNativeDirectory = useRemoteAccess('directoryPicker/pick')
     const canBrowseDirectory = useRemoteAccess('directoryPicker/list')
@@ -489,7 +494,9 @@ export function createDenUI(React, deps) {
     const workspace = workspaces.items.find(item => item.sessionIds.includes(sessionId))
     const canPickWorkspace = live && !attachments && workspaces.phase === 'ready'
     const options = presets.filter(option => option.broken === undefined && (showCodingTools || option.name !== undefined || (option.id !== 'ptc' && option.id !== 'minimal')))
-    const canPickPreset = live && options.length > 0
+    const loadForBlank = live && mayListPresets
+    useEffect(() => { if (loadForBlank) void deps.readPresets() }, [loadForBlank, sessionId])
+    const canPickPreset = loadForBlank && maySelectPreset && (presetPhase !== 'ready' || options.length > 0)
     const menuId = React.useId()
     const [request, setRequest] = useState(null)
     const [directoryRequest, setDirectoryRequest] = useState(null)
@@ -497,7 +504,7 @@ export function createDenUI(React, deps) {
     const pending = useRef(false)
     const latest = useRef(null)
     const workspaceOpen = canPickWorkspace && !busy && request?.kind === 'workspace'
-    const presetOpen = canPickPreset && !busy && request?.kind === 'preset'
+    const presetOpen = canPickPreset && !busy && options.length > 0 && request?.kind === 'preset'
     // A native directory flow can finish after this board lost and regained
     // focus. Retire old callbacks as well as already in-flight Desk actions.
     const eligibility = React.useMemo(() => ({ canPickWorkspace, canPickPreset }),
@@ -510,7 +517,10 @@ export function createDenUI(React, deps) {
         if (latest.current?.lifetime === lifetime) latest.current = null
       }
     }, [eligibility])
-    useLayoutEffect(() => { setRequest(null) }, [eligibility, showCodingTools, options.length])
+    useLayoutEffect(() => { setRequest(null) }, [eligibility, showCodingTools])
+    useLayoutEffect(() => {
+      if (presetPhase === 'error') setRequest(current => current?.kind === 'preset' ? null : current)
+    }, [presetPhase])
 
     async function pick(kind, id, adding = false) {
       const operation = latest.current
@@ -525,16 +535,18 @@ export function createDenUI(React, deps) {
         if (adding) {
           if (!canAddWorkspace) return
           const added = await deps.chooseWorkspace({ guard: permitted, signal, supportsNative: canUseNativeDirectory,
-            pickFallback: DirectoryView && canBrowseDirectory ? ({ signal }) => new Promise(resolve => {
-            if (signal.aborted) { resolve(null); return }
-            const abort = () => resolve(null)
-            signal.addEventListener('abort', abort, { once: true })
-            setDirectoryRequest({ signal, onPick: path => {
-              signal.removeEventListener('abort', abort)
-              if (permitted()) setDirectoryRequest(null)
-              resolve(path)
-            } })
-          }) : undefined })
+            commitFallback: DirectoryView && canBrowseDirectory ? ({ signal, commit }) => new Promise(resolve => {
+              if (signal.aborted) { resolve(null); return }
+              const finish = result => {
+                signal.removeEventListener('abort', abort)
+                setDirectoryRequest(current => current === request ? null : current)
+                resolve(result)
+              }
+              const abort = () => finish(null)
+              const request = { signal, onPick: finish, onCommit: commit }
+              signal.addEventListener('abort', abort, { once: true })
+              setDirectoryRequest(request)
+            }) : undefined })
           if (!permitted() || !added?.workspaceId || added.workspaceId === workspace?.workspaceId) return
           id = added.workspaceId
         }
@@ -551,11 +563,15 @@ export function createDenUI(React, deps) {
     const chip = (kind, name, glyphName, canPick, open, hint) => {
       const label = t(kind)
       const title = name ? label + ': ' + name : label
+      const waiting = kind === 'preset' && request?.kind === kind && presetPhase === 'loading'
       return button(h(React.Fragment, null, icon(icons[glyphName], 15), h('span', null, name ?? label), icon(icons.down, 12)),
         title, event => {
           if (!canPick || pending.current) return
-          setRequest(open ? null : { kind, trigger: event.currentTarget })
+          if (!open && !waiting && kind === 'preset') void deps.readPresets()
+          setRequest(open || waiting ? null : { kind, trigger: event.currentTarget })
         }, { title: hint ?? title, className: 'kden-btn', disabled: !canPick && !hint,
+          'aria-busy': waiting || undefined, onBlur: waiting ? () => setRequest(null) : undefined,
+          onKeyDown: waiting ? event => { if (event.key === 'Escape') setRequest(null) } : undefined,
           'aria-disabled': (busy || !canPick && Boolean(hint)) || undefined,
           'aria-label': hint ? title + ' · ' + hint : title, 'aria-haspopup': canPick ? 'menu' : undefined,
           'aria-expanded': canPick ? open : undefined, 'aria-controls': open ? menuId : undefined })
@@ -585,11 +601,12 @@ export function createDenUI(React, deps) {
     return h('div', { className: 'kden-blank-controls-inset' },
       h('div', { className: 'kden-blank-controls', 'aria-busy': busy || undefined },
         chip('workspace', workspaceTitle(workspace), 'folder', canPickWorkspace, workspaceOpen, enabled && attachments ? t('workspaceAttachments') : undefined),
-        presetId != null || presets.length ? chip('preset', actualPresetName, 'preset', canPickPreset, presetOpen) : null,
+        presetId != null || canPickPreset || options.length ? chip('preset',
+          presetPhase === 'error' && canPickPreset ? t('retryPresets') : actualPresetName, 'preset', canPickPreset, presetOpen) : null,
         menuKind ? h(DeskContextMenu, { id: menuId, label: t(menuKind), request, variant: 'choice',
           dismiss: () => setRequest(current => current === request ? null : current), items }) : null),
       DirectoryView && directoryRequest && !directoryRequest.signal.aborted ? h(DirectoryView, {
-        request: directoryRequest, t, listDirectory: deps.listDirectory, createDirectory: canMakeDirectory ? deps.createDirectory : undefined,
+        request: directoryRequest, t, focusFence: launcherFocus, listDirectory: deps.listDirectory, createDirectory: canMakeDirectory ? deps.createDirectory : undefined,
       }) : null)
   }
 
@@ -688,7 +705,7 @@ export function createDenUI(React, deps) {
       } catch { setBad(true) }
     }
     const labeled = (label, node) => h('label', null, t(label), node)
-    const grid = fileDialog ? null : ['addDesk', 'renameDesk'].includes(detail.kind) ? labeled('name', h('input', { autoFocus: true, className: 'kden-dialog-input', value: name, maxLength: 100, onChange: e => setName(e.target.value) }))
+    const grid = fileDialog ? null : ['addDesk', 'renameDesk'].includes(detail.kind) ? labeled('name', h('input', { autoFocus: true, className: 'kden-dialog-input', value: name, onChange: e => setName(e.target.value) }))
       : (detail.kind !== 'deleteDesk' || original?.boards.length) ? labeled('destination', h('select', { value: destination, onChange: e => setDestination(e.target.value) },
         otherDesks.map(desk => h('option', { key: desk.id, value: desk.id }, desk.name)))) : null
     const disabled = (detail.kind === 'moveBoard' && !destination) || (detail.kind === 'deleteDesk' && (state.desks.length <= 1 || original?.boards.length && !destination))
@@ -747,8 +764,9 @@ export function createDenUI(React, deps) {
       h(WebBoard, { board, stripRef, t, visible: onDesk && !fileSheet, selected: active, onFocus: focusOnContent }))) : null
     let body = null
     if ((warmed || active) && board.kind === 'terminal') body = TerminalBody
-      ? h(TerminalBody, { board, visible: onDesk && visible, language: locale(), onRetryTerminal: actions.retryTerminal })
-      : h('div', { className: 'kden-empty', role: 'alert' }, t('terminalUnavailable'))
+      ? h(TerminalBody, { board, visible: onDesk && visible, language: locale(), onRetryTerminal: actions.retryTerminal, onOpenLink: actions.openTerminalLink, onRemoveTerminal: actions.removeUnavailableTerminal })
+      : h('div', { className: 'kden-empty', role: 'alert' }, t('terminalUnavailable'),
+        button(t('removeTerminalBoard'), t('removeTerminalBoard'), () => actions.removeUnavailableTerminal(board.id)))
     const menuProps = denNativeSessionMenu(board, sessionSummary, onDesk, t('sessionMore'))
     const sessionMenu = menuProps ? renderFactorySlot?.('contextMenu.button', menuProps) : null
     if (board.kind === 'session' && (warmed || active)) body = h(SessionBoard, { SessionProvider, renderSlot, t, view,
@@ -812,10 +830,12 @@ export function createDenUI(React, deps) {
     const mainSessionId = useSessions(denMainSession)
     const archivedSessions = useSignal(workspaceList).archivedSessionIds ?? []
     const projections = useSessions(snapshot => snapshot.projectionsBySession)
-    const presetOptions = useSignal(deps.presets)
+    const { options: presetOptions } = useSignal(deps.presets)
     const layoutPanel = usePanelInfo(info => info.activePanelId)
     const { desk, board } = denActive(state)
     const strip = useRef(null)
+    const [railNode, setRailNode] = useState(null)
+    const attachRail = React.useCallback(node => { strip.current = node; setRailNode(node) }, [])
     const nodes = useRef(new Map())
     const stableIds = useRef([])
     const overlayMeasure = useRef(null)
@@ -823,8 +843,9 @@ export function createDenUI(React, deps) {
       refreshGeometry?.()
       overlayMeasure.current?.()
     }, [])
-    const inlineTools = Boolean(rightbar && window.CSS?.supports('left', 'anchor(--den-content left)'))
-    const [observedExpanded, setObservedExpanded] = useState(null)
+    const mountedSession = useSignal(rightbarSession)
+    const anchorTools = Boolean(rightbar && window.CSS?.supports?.('(left:anchor(--den-content left)) and (anchor-name:--den-content)'))
+    const [toolsPanel, setToolsPanel] = useState(null)
     const rail = React.useMemo(() => createDenRail({
       getRail: () => strip.current,
       getBoards: () => (denActive(store.getSnapshot()).desk?.boards ?? []).map(item => ({ id: item.id, node: nodes.current.get(item.id) })),
@@ -843,24 +864,14 @@ export function createDenUI(React, deps) {
     const elementObserver = useRef(null)
     const scrollTimer = useRef(0)
     const lastDesk = useRef(null)
-    useEffect(() => { if (Object.values(rows ?? {}).some(row => typeof row.projectionValues?.agentPreset === 'string')) deps.readPresets() }, [rows])
+    const hasPresetBadges = React.useMemo(() => Object.values(rows ?? {}).some(row => typeof row.projectionValues?.agentPreset === 'string'), [rows])
+    useEffect(() => { if (hasPresetBadges) void deps.readPresets() }, [hasPresetBadges])
     useLayoutEffect(() => {
       if (!board?.id) return
       setWarmed(prev => prev.has(board.id) ? prev : new Set([...prev, board.id]))
     }, [board?.id])
-    useLayoutEffect(() => {
-      if (!inlineTools) return
-      const host = strip.current?.closest(':has(> [data-rightbar-col])')?.querySelector(':scope > [data-rightbar-col]')
-      if (!host) return
-      const update = () => {
-        const open = host.querySelector('[data-sidebar-right-session]:not([hidden]) [data-sidebar-right-open]')
-        setObservedExpanded(open?.closest('[data-sidebar-right-session]')?.getAttribute('data-sidebar-right-session') ?? null)
-      }
-      update()
-      const observer = new MutationObserver(update)
-      observer.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'data-sidebar-right-open'] })
-      return () => observer.disconnect()
-    }, [inlineTools, layoutPanel])
+    useLayoutEffect(() => observeDenTools(anchorTools ? railNode : null, setToolsPanel), [anchorTools, railNode])
+    const toolsOwnerId = denInlineToolsOwner(board, visibleIds.has(board?.id), mainSessionId, mountedSession, toolsPanel)
     useLayoutEffect(() => () => rail.cancel(), [rail])
     const register = React.useCallback((id, node) => {
       const previous = nodes.current.get(id)
@@ -869,22 +880,20 @@ export function createDenUI(React, deps) {
       else nodes.current.delete(id)
     }, [])
     useLayoutEffect(() => {
-      const el = strip.current
-      if (!el) return
-      const measure = () => { setViewport(el.clientWidth); deps.denRailWidth?.set(el.clientWidth); refreshPlacements() }
-      const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
-      resize?.observe(el); measure()
-      if (typeof IntersectionObserver === 'function') {
-        const observer = new IntersectionObserver(entries => {
-          const next = entries.map(entry => [entry.target.dataset.boardId, entry.isIntersecting && entry.intersectionRatio > 0])
-          setVisibleIds(prev => { const copy = new Set(prev); for (const [id, visible] of next) visible ? copy.add(id) : copy.delete(id); return copy })
-          setWarmed(prev => { const copy = new Set(prev); let changed = false; for (const [id, visible] of next) if (visible && !copy.has(id)) { copy.add(id); changed = true }; return changed ? copy : prev })
-        }, { root: el })
-        elementObserver.current = observer
-        for (const node of nodes.current.values()) observer.observe(node)
+      if (!railNode) return
+      const observers = observeDenRailViewport(railNode, nodes.current.values(), width => {
+        setViewport(width); deps.denRailWidth?.set(width); refreshPlacements()
+      }, entries => {
+        const next = entries.map(entry => [entry.target.dataset.boardId, entry.isIntersecting && entry.intersectionRatio > 0])
+        setVisibleIds(prev => { const copy = new Set(prev); for (const [id, visible] of next) visible ? copy.add(id) : copy.delete(id); return copy })
+        setWarmed(prev => { const copy = new Set(prev); let changed = false; for (const [id, visible] of next) if (visible && !copy.has(id)) { copy.add(id); changed = true }; return changed ? copy : prev })
+      })
+      elementObserver.current = observers.intersection
+      return () => {
+        observers.disconnect(); elementObserver.current = null; clearTimeout(scrollTimer.current)
+        setVisibleIds(new Set()); setViewport(0); deps.denRailWidth?.set(0); lastDesk.current = null
       }
-      return () => { deps.denRailWidth?.set(0); resize?.disconnect(); elementObserver.current?.disconnect(); elementObserver.current = null; clearTimeout(scrollTimer.current) }
-    }, [])
+    }, [railNode, refreshPlacements])
     useLayoutEffect(() => {
       const el = strip.current
       if (!el || viewport <= 0) return
@@ -940,11 +949,12 @@ export function createDenUI(React, deps) {
         state.desks.length ? h(DeskTabs, { desks: state.desks, selected: state.activeDeskId, t }) : null,
         glyph('plus', t('addDesk'), () => actions.openBoardDialog('addDesk'), { className: 'kden-btn kden-desk-add', disabled: !state.ready, 'aria-haspopup': 'dialog' })),
       h('span', { className: 'kden-top-fill' }),
-      state.storageError || notice || shortcutError ? h('span', { role: 'status', className: 'kden-status' }, t(state.storageError || notice || 'shortcutsFailed')) : null,
-      !inlineTools && rightbar && mainSessionId ? h('div', { className: 'kden-top-group kden-top-actions' },
-        glyph('rightbar', t('rightbar'), () => { try { rightbar.toggleExpanded() } catch { actions.reportError() } })) : null)
+      state.storageError || notice || shortcutError ? h('span', { role: 'status', className: 'kden-status' }, t(state.storageError || notice || 'shortcutsFailed'),
+        state.storageError === 'storageFailed' ? button(t('retry'), t('retry'), store.retryStorage) : null) : null,
+      !toolsOwnerId && mountedSession ? h('div', { className: 'kden-top-group kden-top-actions' },
+        glyph('rightbar', t('rightbar'), () => { try { if (rightbarSession.getSnapshot() === mountedSession) rightbar.toggleExpanded() } catch { actions.reportError() } })) : null)
     const boards = orderedRows.map(({ item, pane, index }) => {
-      const toolsOwner = inlineTools && pane.kind === 'session' && pane.id === board?.id && mainSessionId === pane.sessionId
+      const toolsOwner = pane.id === toolsOwnerId
       return h(Pane, {
         key: pane.id, board: pane, title: titleOf(pane), webTabs: pane.kind === 'web' ? webTabs : undefined, width: denPaneWidth(viewport, pane.width), viewport,
         active: pane.id === board?.id, onDesk: item.id === desk?.id, visible: visibleIds.has(pane.id), warmed: warmed.has(pane.id) || pane.id === board?.id,
@@ -952,11 +962,11 @@ export function createDenUI(React, deps) {
         sessionSummary: pane.kind === 'session' ? rows?.[pane.sessionId] : null, mainSessionId,
         archived: pane.kind === 'session' && archivedSessions.includes(pane.sessionId),
         badges: pane.kind === 'session' ? denSessionBadges(rows?.[pane.sessionId], projections?.[pane.sessionId], presetOptions) : null,
-        toolsOwner, toolsOpen: toolsOwner && observedExpanded === pane.sessionId, useSessionAccess,
+        toolsOwner, toolsOpen: toolsOwner && toolsPanel.expanded, useSessionAccess,
       })
     })
-    return h('main', { className: 'kden', 'data-den-tools': inlineTools || undefined, 'aria-label': t('desk') }, h('style', null, DEN_STYLE + DEN_TOOLS_STYLE + DEN_DIRECTORY_STYLE), top,
-      h('div', { className: 'kden-strip', ref: strip, onScroll: scroll, tabIndex: 0, role: 'region', 'aria-label': t('strip') }, boards,
+    return h('main', { className: 'kden', 'data-den-tools': toolsOwnerId || undefined, 'aria-label': t('desk') }, h('style', null, DEN_STYLE + DEN_TOOLS_STYLE + DEN_DIRECTORY_STYLE), top,
+      h('div', { className: 'kden-strip', ref: attachRail, onScroll: scroll, tabIndex: 0, role: 'region', 'aria-label': t('strip') }, boards,
         !desk?.boards.length ? h('div', { className: 'kden-empty' }, state.ready ? button(t('addBoard'), t('addBoard'), () => actions.openLauncher(), { className: 'kden-btn kden-primary' }) : t('loading')) : null),
       popup ? h(PaneBoundary, { key: popup.kind + ':' + (popup.id ?? '') + ':' + (popup.sheetId ?? ''), t,
         onFailure: () => { actions.dismiss(); actions.reportError() } }, popup.kind === 'launcher' ? h(Launcher, { detail: popup, state, t, useSessionAccess })

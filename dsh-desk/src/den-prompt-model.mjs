@@ -10,8 +10,15 @@ const denPromptFail = (reason, field = '') => {
   err.code = 'invalid'; err.reason = reason; err.field = field; throw err
 }
 export function isDenPromptFilePath(path) {
-  return typeof path === 'string' && path.length > 0 && path.length <= 4096 &&
-    !DEN_PROMPT_CONTROL.test(path) && !/[\\"]/u.test(path) && !/^[a-z]:/iu.test(path) &&
+  // DSH's quoted @file token preserves path text literally: there is no
+  // quote escape, and controls are unrepresentable. No basename, normalization,
+  // filesystem resolution or authority lookup is performed on typed values.
+  return typeof path === 'string' && path.length <= 4096 && !!path.trim() && !/[\u0000-\u001f\u007f-\u009f"]/u.test(path)
+}
+
+export function isDenPromptPickerPath(path) {
+  // The scoped workspace picker keeps its more restrictive traversal policy.
+  return isDenPromptFilePath(path) && !/\\/u.test(path) && !/^[a-z]:/iu.test(path) &&
     path.split('/').every(part => part.trim() !== '' && part !== '.' && part !== '..')
 }
 

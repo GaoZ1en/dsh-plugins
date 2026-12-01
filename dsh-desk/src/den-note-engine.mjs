@@ -545,7 +545,7 @@ function denSuiteReplacement(value) {
   })
 }
 function denSuiteRule(row, index, options) {
-  const { stock, variables, boundary, removeSnippetWhitespace, macroPrefixes, preferCustom = false } = options
+  const { stock, trustedTrigger = stock, variables, boundary, removeSnippetWhitespace, macroPrefixes, preferCustom = false } = options
   const { trigger = '', replacement, priority = 0, options: flagsText = '', description, flags = '', triggerKey = '', language = '' } = row
   if (!Number.isSafeInteger(priority) || Math.abs(priority) > 10000) throw Error('Priority must be an integer from -10000 to 10000')
   if (typeof flagsText !== 'string' || !/^[tmMnArvwTcCU]*$/u.test(flagsText) || new Set(flagsText).size !== flagsText.length) throw Error('Supported options: t m M n T c C A r v w U')
@@ -557,7 +557,7 @@ function denSuiteRule(row, index, options) {
   if (typeof raw !== 'string' || (!raw && !triggerKey) || raw.length > 256 || /[\r\n\u0000]/u.test(raw) || (!regex && flags)) throw Error('Invalid snippet trigger')
   const expand = (input, fallback) => input.replace(DEN_SUITE_REGEX_SOURCE, name => variables[name] ?? fallback[name] ?? name)
   let pattern = expand(raw, {})
-  const stockTrusted = stock && [...raw.matchAll(DEN_SUITE_REGEX_SOURCE)].every(([name]) => variables[name] === DEN_SUITE_VARIABLES[name]
+  const stockTrusted = trustedTrigger && [...raw.matchAll(DEN_SUITE_REGEX_SOURCE)].every(([name]) => variables[name] === DEN_SUITE_VARIABLES[name]
     || denSuiteVariableWords(variables[name]) !== null)
   const visual = flagsText.includes('v')
   const compiledParts = stock && row.handler ? [] : denSuiteReplacement(replacement)
@@ -589,6 +589,14 @@ function denSuiteRule(row, index, options) {
     Object.entries(row.context).some(([k, v]) => ['lineStart', 'lineEnd'].includes(k) ? typeof v !== 'boolean' : typeof v !== 'string' || !/^[a-zA-Z][a-zA-Z0-9*_-]{0,63}$/u.test(v)))) throw Error('Invalid scoped context predicate')
   return Object.freeze(ruleset)
 }
+const denSuiteStockById = new Map(DEN_SUITE_DEFAULTS.map(row => [row.id, row]))
+const denSuiteReplacementKeys = new Set(['id', 'replacement', 'description', 'disabled'])
+
+export function denNoteReplacementDefault(row) {
+  if (row?.trigger !== undefined || !Object.hasOwn(row ?? {}, 'replacement')) return undefined
+  return denSuiteStockById.get(row.id)
+}
+
 let denSuiteStock
 export function denDefaultNoteSnippets() {
   if (!denSuiteStock) {
@@ -628,7 +636,18 @@ export function denCompileNoteSnippets(source) {
       if (row.disabled) {
         if (!row.id && typeof row.trigger !== 'string') throw Error('A disabled rule needs a snippet ID or trigger')
         if (row.trigger) disabled.add(row.trigger)
-      } else rules.push(denSuiteRule(row, i, { ...options, stock: false }))
+      } else {
+        const original = denNoteReplacementDefault(row)
+        if (!original) rules.push(denSuiteRule(row, i, { ...options, stock: false }))
+        else {
+          if (Object.keys(row).some(key => !denSuiteReplacementKeys.has(key))) throw Error('A default replacement cannot change its trigger or scope')
+          const { handler: _handler, ...template } = original
+          // Only the exact catalogue provides trigger/scope. Copy the user's
+          // declarative replacement, never a handler or a new trusted pattern.
+          rules.push(denSuiteRule({ ...template, replacement: row.replacement, description: row.description ?? template.description }, i,
+            { ...options, stock: false, trustedTrigger: true }))
+        }
+      }
     }
     index = undefined
     if (config.defaults !== false) {

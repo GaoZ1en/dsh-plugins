@@ -1,5 +1,6 @@
 import { denPickWorkspaceDirectory } from './den-create-workspace.mjs'
 import { DEN_DIRECTORY_EN, DEN_DIRECTORY_ZH } from './den-directory-view.mjs'
+import { createDenPresetReader } from './den-tools.mjs'
 
 const DEN_LOCALE = 'koishi-den'
 const denPdfAssetPath = '/koishi-desk-assets/pdf-6.5.438/'
@@ -44,17 +45,23 @@ export function registerDenPromptInspect(ctx, list) {
 
 export function startDenLocalPathMigration(store, nativeDocument, recovery) {
   if (!nativeDocument?.legacyPaths || !nativeDocument.clearLegacyPaths) return () => {}
-  let live = true, started = false
+  let live = true, running = false, finished = false, paths
   const attempt = () => {
-    if (!live || started || !store.getSnapshot().ready) return
-    started = true
+    const state = store.getSnapshot()
+    if (!live || running || finished || !state.ready || state.storageError !== null) return
+    running = true
     void (async () => {
       try {
-        const paths = await nativeDocument.legacyPaths()
-        if (!live || !paths.size) return
+        paths ??= await nativeDocument.legacyPaths()
+        if (!live) return
+        if (!paths.size) { finished = true; return }
         const result = store.migrateLocalPaths(paths, recovery)
+        // A storage failure leaves the map intact and retries only after a
+        // later successful layout save, not in a retry loop.
         if (live && result.saved && result.complete) await nativeDocument.clearLegacyPaths()
-      } catch { /* Leave legacy layout and registry in place on parse or I/O failure. */ }
+        finished = result.saved || store.getSnapshot().storageError === null
+      } catch { /* Retry on a later successful layout activity, never in a loop. */ }
+      finally { running = false }
     })()
   }
   const stop = store.subscribe(attempt)
@@ -88,7 +95,7 @@ function startDenClient(ctx, life) {
   try { forbidden.push(new URL(window.__DSH_TRANSPORT__?.streamBaseUrl).origin) } catch {}
   const nativeDocument = denNativeDocumentClient(window)
   const store = createDenState({ storage, mint: () => globalThis.crypto.randomUUID(), validateUrl: url => normalizeWebUrl(url, forbidden),
-    defaultDeskName: t('defaultDesk'), preserveLegacyPaths: !nativeDocument?.legacyPaths })
+    defaultDeskName: t('defaultDesk') })
   // The gateway exposes terminal as a separate dotted Cordis Service. Looking
   // it up through remote.terminal invokes a strict accessor, not a plain field.
   const remote = ctx.get('remote')
@@ -111,7 +118,7 @@ function startDenClient(ctx, life) {
   const Pdf = createDenPdfView(React, loadDenPdfEngine)
   let actions
   const chooseLocalFile = (input, options) => denPickLocalDocument(nativeDocument,
-    signal => denChooseFile(window, input, { signal, useHandle: false }), options)
+    signal => denChooseFile(window, input, { signal }), options)
   const pickFile = async (input, { detail, deskId, fileBoardId, signal } = {}) => {
     try {
       const grant = await chooseLocalFile(input, { signal })
@@ -211,16 +218,8 @@ function startDenClient(ctx, life) {
   const promptSources = createDenPromptSources(ctx, React, { Scope: DropScope, locale })
   const PromptButton = createDenPromptPicker(React, { client: promptClient, sources: promptSources, Scope: DropScope, locale, createPortal, workspaceFiles })
   ctx.slots.inject('conversation.input.right', () => ctx.slots.register({ name: 'conversation.input.right', id: 'koishi-den-prompts', order: 10 }, PromptButton))
-  const presets = createDenSignal([])
-  let rosterRequested = false
-  const readPresets = () => {
-    const service = ctx.get('remote.agentPresets')
-    if (rosterRequested || !service) return
-    rosterRequested = true
-    void Promise.resolve().then(() => service.list()).then(result => {
-      if (result?.ok && Array.isArray(result.value?.presets)) presets.set(result.value.presets)
-    }).catch(() => {})
-  }
+  const presets = createDenSignal({ phase: 'idle', options: [] })
+  const readPresets = createDenPresetReader(presets, () => ctx.get('remote.agentPresets')?.list())
   const { Workspace, EmbeddedSession, BlankSessionDock } = createDenUI(React, { store, actions, web, views, sessionList, workspaceList, uiWorkspace, dropRouter, DropScope,
     codingTools: developerViews,
     chooseWorkspace: opts => denPickWorkspaceDirectory({ ...opts, uiWorkspace, createWorkspace: input => ctx.workspaces.create(input) }),
@@ -247,9 +246,7 @@ function startDenClient(ctx, life) {
   ctx.slots.inject('koishi.den.session', () => ctx.slots.register({ name: 'koishi.den.session', locale: DEN_LOCALE }, EmbeddedSession))
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock',
     id: 'koishi-den-blank-session-controls', order: -20, locale: DEN_LOCALE }, BlankSessionDock))
-  const offDropSlot = installDenNativeDropSlot(React, ctx.slots, {
-    router: dropRouter, scope: DropScope, version: window.__DSH_BOOT__?.release?.version,
-  })
+  const offDropSlot = installDenNativeDropSlot(React, ctx.slots, { router: dropRouter, scope: DropScope })
   ctx.slots.inject('shell.overlay', () => [
     ctx.slots.register({ name: 'shell.overlay', id: 'koishi-den-web', order: -90, locale: DEN_LOCALE }, WebLayer),
     ctx.slots.register({ name: 'shell.overlay', id: 'koishi-session-quick-open', order: 30, locale: DEN_LOCALE }, QuickOpen),

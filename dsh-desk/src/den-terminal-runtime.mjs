@@ -4,6 +4,55 @@
 const DEN_TERMINAL_ID = /^[\w-]{1,128}$/u
 const DEN_TERMINAL_EMPTY_STATE = Object.freeze({ phase: 'idle', writable: false })
 const denTerminalBytes = new TextEncoder()
+// Unsent data is a local queue, not the Host's acknowledged input window.
+// Reject an entire enqueue before sending any of it when the local cap is hit.
+const DEN_TERMINAL_QUEUE_BYTES = 16 * 1024 * 1024
+const DEN_TERMINAL_QUEUE_FRAMES = 32768
+
+function denTerminalCommand(input, sequence, overhead) {
+  const command = { ...input, sequence }
+  const raw = input.type === 'write' ? denTerminalBytes.encode(input.data).byteLength : 0
+  const encoded = denTerminalBytes.encode(JSON.stringify(command)).byteLength
+  return { command, raw, encoded, framed: encoded + overhead }
+}
+
+function denTerminalInputFrames(input, sequence, environment, window) {
+  const overhead = window?.frameOverheadBytes ?? 0
+  const maxRaw = environment.maxInputBytes
+  const maxEncoded = Math.min(environment.maxBufferedBytes, window ? window.maxBytes - overhead : Infinity)
+  const fits = frame => frame.raw <= maxRaw && frame.encoded <= maxEncoded
+  if (++sequence > Number.MAX_SAFE_INTEGER) return null
+  if (input.type !== 'write') {
+    const frame = denTerminalCommand(input, sequence, overhead)
+    return fits(frame) ? [frame] : null
+  }
+  const frames = []
+  const data = input.data
+  let start = 0, end = 0, raw = 0, json = 0
+  const limit = () => maxEncoded - denTerminalCommand({ ...input, data: '' }, sequence, overhead).encoded
+  let jsonLimit = limit()
+  const emit = () => {
+    const frame = denTerminalCommand({ ...input, data: data.slice(start, end) }, sequence, overhead)
+    if (!fits(frame) || frames.length >= DEN_TERMINAL_QUEUE_FRAMES) return false
+    frames.push(frame)
+    start = end; raw = 0; json = 0
+    sequence++
+    jsonLimit = limit()
+    return true
+  }
+  while (end < data.length) {
+    const point = data.codePointAt(end)
+    const wide = point > 0xffff
+    const bytes = wide ? 4 : point <= 0x7f ? 1 : point <= 0x7ff ? 2 : 3
+    const quoted = point === 0x22 || point === 0x5c || [8, 9, 10, 12, 13].includes(point) ? 2
+      : point < 0x20 || (point >= 0xd800 && point <= 0xdfff) ? 6 : bytes
+    if (raw + bytes > maxRaw || json + quoted > jsonLimit) {
+      if (end === start || !emit() || sequence > Number.MAX_SAFE_INTEGER || bytes > maxRaw || quoted > jsonLimit) return null
+    }
+    raw += bytes; json += quoted; end += wide ? 2 : 1
+  }
+  return emit() ? frames : null
+}
 
 class DenTerminalIssue extends Error {
   constructor(issue) { super(issue); this.issue = issue }
@@ -48,7 +97,7 @@ export function createDenTerminalRuntime({ remote, randomId = () => globalThis.c
   const detaching = new Set()
   let disposed = false
   function terminalRemote() {
-    if (!remote?.terminal || typeof remote.$stream !== 'function') throw new DenTerminalIssue('unavailable')
+    if (!remote?.terminal) throw new DenTerminalIssue('unavailable')
     return remote.terminal
   }
   function dropStream(stream) {
@@ -218,32 +267,51 @@ export function createDenTerminalRuntime({ remote, randomId = () => globalThis.c
     stopOutput(record)
     patch(record, { phase: 'failed', writable: false, issue })
   }
+  function discardTerminalQueue(attachment) {
+    attachment.queue.length = 0
+    attachment.head = 0
+    attachment.queuedRaw = 0
+    attachment.desiredSize = null
+    attachment.controlLost = true
+  }
   function denTerminalFlush(record, attachment) {
-    while (record.attachment === attachment && record.state.writable && !attachment.signal.aborted && attachment.queue.length) {
-      const next = attachment.queue[0]
-      if (attachment.window && attachment.inFlight + next.encoded > attachment.window.maxBytes) return
-      attachment.queue.shift()
-      try { attachment.handle.send(next.command) } catch { failAttachment(record, 'failed'); return }
+    const { environment } = record.state
+    while (record.attachment === attachment && record.state.writable && !attachment.controlLost && !attachment.signal.aborted && attachment.head < attachment.queue.length) {
+      const next = attachment.queue[attachment.head]
+      if (attachment.raw + next.raw > environment.maxInputBytes || attachment.encoded + next.encoded > environment.maxBufferedBytes
+        || (attachment.window && attachment.inFlight + next.framed > attachment.window.maxBytes)) break
+      attachment.queue[attachment.head++] = undefined
+      attachment.queuedRaw -= next.raw
       attachment.pending.set(next.command.sequence, next)
-      attachment.inFlight += next.encoded
+      attachment.raw += next.raw
+      attachment.encoded += next.encoded
+      attachment.inFlight += next.framed
+      try { attachment.handle.send(next.command) } catch { failAttachment(record, 'failed'); return }
+    }
+    if (attachment.head === attachment.queue.length) {
+      attachment.queue.length = 0
+      attachment.head = 0
+    } else if (attachment.head >= 64 && attachment.head * 2 >= attachment.queue.length) {
+      attachment.queue = attachment.queue.slice(attachment.head)
+      attachment.head = 0
     }
   }
   function send(record, input) {
     const attachment = record.attachment
     const { environment, writable, info } = record.state
-    if (!writable || !attachment?.ready || attachment.signal.aborted || !record.renderer || !environment || !info) return false
-    const command = { ...input, sequence: attachment.next + 1 }
-    const raw = input.type === 'write' ? denTerminalBytes.encode(input.data).byteLength : 0
-    const encoded = denTerminalBytes.encode(JSON.stringify(command)).byteLength + (attachment.window?.frameOverheadBytes ?? 0)
-    if (raw + attachment.raw > environment.maxInputBytes || encoded + attachment.encoded > environment.maxBufferedBytes
-      || (attachment.window && encoded > attachment.window.maxBytes)) {
-      failAttachment(record, 'inputFull')
+    if (!writable || !attachment?.ready || attachment.controlLost || attachment.signal.aborted || !record.renderer || !environment || !info) return false
+    const available = DEN_TERMINAL_QUEUE_BYTES - attachment.queuedRaw - attachment.raw
+    const raw = input.type === 'write' && input.data.length <= available ? denTerminalBytes.encode(input.data).byteLength : 0
+    const frames = input.type !== 'write' || (input.data.length <= available && raw <= available)
+      ? denTerminalInputFrames(input, attachment.next, environment, attachment.window) : null
+    if (!frames || frames.length + attachment.pending.size + attachment.queue.length - attachment.head > DEN_TERMINAL_QUEUE_FRAMES) {
+      patch(record, { issue: 'inputFull' })
       return false
     }
-    attachment.next = command.sequence
-    attachment.raw += raw
-    attachment.encoded += encoded
-    attachment.queue.push({ command, raw, encoded })
+    attachment.next += frames.length
+    attachment.queuedRaw += raw
+    for (const frame of frames) attachment.queue.push(frame)
+    if (record.state.issue === 'inputFull') patch(record, { issue: undefined })
     denTerminalFlush(record, attachment)
     return record.attachment === attachment
   }
@@ -270,8 +338,8 @@ export function createDenTerminalRuntime({ remote, randomId = () => globalThis.c
           patch(record, { environment })
           const handle = terminal.attach(record.sessionId, id, signal)
           const attachment = { handle, signal, abort: new AbortController(), queue: [], pending: new Map(),
-            next: 0, acknowledged: 0, raw: 0, encoded: 0, inFlight: 0, window: undefined, ready: false,
-            desiredSize: null, outputSequence: null }
+            head: 0, queuedRaw: 0, next: 0, acknowledged: 0, raw: 0, encoded: 0, inFlight: 0,
+            window: undefined, ready: false, controlLost: false, desiredSize: null, outputSequence: null }
           record.attachment = attachment
           try { yield* handle }
           finally {
@@ -300,7 +368,13 @@ export function createDenTerminalRuntime({ remote, randomId = () => globalThis.c
             if (frame.type !== 'snapshot' || !denTerminalInfoMatches(record, frame.info)
               || !Number.isSafeInteger(frame.sequence) || frame.sequence < 0) throw new DenTerminalIssue('failed')
             attachment.outputSequence = frame.sequence
-            attachment.window = frame.inputWindow
+            const window = frame.inputWindow
+            const environment = record.state.environment
+            if (!Number.isSafeInteger(environment?.maxInputBytes) || environment.maxInputBytes < 1
+              || !Number.isSafeInteger(environment.maxBufferedBytes) || environment.maxBufferedBytes < 1
+              || (window && (!Number.isSafeInteger(window.maxBytes) || !Number.isSafeInteger(window.frameOverheadBytes)
+                || window.frameOverheadBytes < 0 || window.maxBytes <= window.frameOverheadBytes))) throw new DenTerminalIssue('failed')
+            attachment.window = window
             // Do not report writable until xterm has applied the fresh screen.
             await render(frame, AbortSignal.any([item.signal, attachment.abort.signal]))
             if (record.output !== stream) return
@@ -310,14 +384,18 @@ export function createDenTerminalRuntime({ remote, randomId = () => globalThis.c
           } else if (frame.type === 'snapshot') throw new DenTerminalIssue('failed')
           if (frame.type === 'snapshot' || frame.type === 'state') {
             if (!denTerminalInfoMatches(record, frame.info)) throw new DenTerminalIssue('failed')
+            const prior = record.state.info
+            if (frame.type === 'state' && (prior?.cols !== frame.info.cols || prior?.rows !== frame.info.rows)) {
+              await render(frame, AbortSignal.any([item.signal, attachment.abort.signal]))
+              if (record.output !== stream) return
+            }
             if (item.signal.aborted) continue
             observeExit(record, id, frame.info)
             if (!frame.writable || frame.info.state !== 'running') {
               // It will never regain control on this physical attachment. Never queue stale input for later.
-              attachment.queue.length = 0
-              attachment.desiredSize = null
+              discardTerminalQueue(attachment)
             }
-            patch(record, { phase: 'connected', info: frame.info, writable: frame.writable && frame.info.state === 'running', issue: undefined })
+            patch(record, { phase: 'connected', info: frame.info, writable: !attachment.controlLost, issue: undefined })
           } else if (frame.type === 'output') {
             if (frame.sequence !== ++attachment.outputSequence) throw new DenTerminalIssue('failed')
             await render(frame, AbortSignal.any([item.signal, attachment.abort.signal]))
@@ -327,10 +405,9 @@ export function createDenTerminalRuntime({ remote, randomId = () => globalThis.c
             attachment.pending.delete(frame.sequence)
             attachment.raw -= sent.raw
             attachment.encoded -= sent.encoded
-            attachment.inFlight -= sent.encoded
+            attachment.inFlight -= sent.framed
             if (frame.refusal) {
-              attachment.queue.length = 0
-              attachment.desiredSize = null
+              discardTerminalQueue(attachment)
               patch(record, { writable: false })
             }
             denTerminalFlush(record, attachment)
@@ -433,23 +510,23 @@ export function createDenTerminalRuntime({ remote, randomId = () => globalThis.c
     const op = Promise.resolve().then(async () => {
       const environment = denTerminalValue(await terminal.environment(record.sessionId, signal))
       signal.throwIfAborted()
-      if (record.closing) throw new DenTerminalIssue('unavailable')
+      if (record.closing || record.closed) throw new DenTerminalIssue('unavailable')
       if (shellPath !== undefined) {
         const shells = denTerminalValue(await terminal.shells(record.sessionId, signal))
         if (!shells.some(shell => shell.path === shellPath)) throw new DenTerminalIssue('unavailable')
       }
       signal.throwIfAborted()
-      if (record.closing) throw new DenTerminalIssue('unavailable')
+      if (record.closing || record.closed) throw new DenTerminalIssue('unavailable')
       const info = denTerminalValue(await terminal.create(record.sessionId, { id, cols: Math.min(80, environment.maxCols),
         rows: Math.min(24, environment.maxRows), ...(shellPath ? { shellPath } : {}) }, signal))
       signal.throwIfAborted()
-      if (record.closing || info?.id !== id) throw new DenTerminalIssue('unavailable')
+      if (record.closing || record.closed || info?.id !== id) throw new DenTerminalIssue('unavailable')
       adoptId(record, id)
       observeExit(record, id, info)
       patch(record, { info, environment })
       return { terminalId: id, shellPath: info.shell?.path ?? shellPath }
     }).catch(error => {
-      if (!record.closing) patch(record, { phase: 'failed', writable: false, issue: denTerminalIssue(error) })
+      if (!record.closing && !record.closed) patch(record, { phase: 'failed', writable: false, issue: denTerminalIssue(error) })
       throw error
     }).finally(() => { if (record.creation === op) record.creation = null })
     record.creation = op
@@ -463,8 +540,9 @@ export function createDenTerminalRuntime({ remote, randomId = () => globalThis.c
     stopOutput(record)
     patch(record, { phase: 'closing', writable: false, issue: undefined })
     const op = Promise.resolve().then(async () => {
-      await record.creation?.catch(() => {})
       if (terminalId) {
+        // The Host close seals this ID before waiting for the published
+        // allocation. Do not wait on a delayed or lost create reply first.
         try { denTerminalValue(await terminalRemote().close(record.sessionId, terminalId)) }
         catch (error) { if (error?.code !== 'session/not-found' && error?.code !== 'terminal/unavailable') throw error }
       }

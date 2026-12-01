@@ -9,7 +9,7 @@ const fixedPages = () => new Map([[WEB_STORAGE_KEY, JSON.stringify({
   version: 1, initialized: true, pinnedPages: [{ id: 'web:fixed', title: 'Fixed', startUrl: 'https://fixed.example.test/' }],
 })]])
 
-async function setup({ values = new Map(), activePanelId = null, terminalRuntime, fileRuntime } = {}) {
+async function setup({ values = new Map(), activePanelId = null, terminalRuntime, fileRuntime, connectWorkspace } = {}) {
   const storage = { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v) }
   const store = createDenState({ storage, mint: (() => { let next = 0; return () => 'id' + ++next })(), validateUrl: normalizeWebUrl })
   const workspace = createWebWorkspace({ storage })
@@ -20,7 +20,7 @@ async function setup({ values = new Map(), activePanelId = null, terminalRuntime
   const panel = createDenSignal({ activePanelId })
   const host = []
   const actions = createDenActions({ store, workspace, terminalRuntime, fileRuntime, storage, sessionList: sessions, workspaceList: workspaces,
-    uiWorkspace: { openSession(id) { host.push(id); sessions.set(catalog(id)); panel.set({ activePanelId: null }) } },
+    uiWorkspace: { connectWorkspace, openSession(id) { host.push(id); sessions.set(catalog(id)); panel.set({ activePanelId: null }) } },
     layout: { panelInfo: panel, selectPanel(id) { panel.set({ activePanelId: id }) } } })
   await Promise.resolve()
   return { store, actions, workspace, workspaces, sessions, panel, catalog, host, done() { actions.dispose(); return workspace.dispose() } }
@@ -44,6 +44,40 @@ test('sidebar navigation focuses a unique Session Board across desks and never r
   assert.equal(denActive(store.getSnapshot()).board.id, first.id)
   assert.equal(store.getSnapshot().desks.flatMap(desk => desk.boards).filter(board => board.sessionId === 's1').length, 1)
   await done()
+})
+
+test('a dismissed or superseded Session launch leaves the Host result alive without stealing focus', async t => {
+  for (const change of ['dismiss', 'replace modal', 'panel round trip', 'board round trip', 'native focus', 'failure']) {
+    let finish, fail
+    const hostWrites = []
+    const f = await setup({ connectWorkspace(id) { hostWrites.push(id); return new Promise((ok, bad) => { finish = ok; fail = bad }) } })
+    t.after(f.done)
+    const prior = denActive(f.store.getSnapshot()).board.id
+    f.actions.openLauncher()
+    const request = f.actions.modal.getSnapshot()
+    const pending = f.actions.createSession('workspace', request)
+    if (change === 'replace modal') f.actions.openLauncher()
+    else if (change === 'panel round trip') { f.panel.set({ activePanelId: 'plugins' }); f.panel.set({ activePanelId: null }) }
+    else if (change === 'board round trip') { f.actions.openWeb('https://example.test/'); f.actions.focus(prior) }
+    else if (change === 'native focus') f.sessions.set(f.catalog('s3'))
+    else f.actions.dismiss()
+    if (change === 'failure') fail(new Error('late rejection'))
+    else finish('s2')
+    assert.equal(await pending, false, change)
+    assert.deepEqual(hostWrites, ['workspace'])
+    assert.equal(f.host.includes('s2'), false)
+    assert.ok(!f.store.getSnapshot().desks.flatMap(desk => desk.boards).some(board => board.sessionId === 's2'))
+    assert.equal(f.actions.notice.getSnapshot(), null)
+  }
+})
+
+test('a Session launch whose context stays current routes exactly once', async t => {
+  const f = await setup({ connectWorkspace: async () => 's2' })
+  t.after(f.done)
+  f.actions.openLauncher()
+  assert.equal(await f.actions.createSession('workspace', f.actions.modal.getSnapshot()), true)
+  assert.equal(denActive(f.store.getSnapshot()).board.sessionId, 's2')
+  assert.deepEqual(f.host, ['s2'])
 })
 
 test('deleting an inactive Desk keeps the active board, scroll reveal, and Host selection', async () => {
@@ -366,6 +400,40 @@ test('opening or focusing a restored missing PTY never creates one; failed manua
   await done()
 })
 
+test('explicit unavailable-terminal removal never attempts Host close or recreates the saved terminal', async t => {
+  const f = await setup()
+  t.after(f.done)
+  const desk = denActive(f.store.getSnapshot()).desk.id
+  const id = f.store.insertBoard(desk, { kind: 'terminal', sessionId: 's1', terminalId: 'pty-unknown' })
+  assert.equal(f.actions.closeBoard(id), false)
+  assert.equal(denActive(f.store.getSnapshot()).board.terminalId, 'pty-unknown')
+  assert.equal(f.actions.retryTerminal(id), false)
+  assert.equal(f.actions.removeUnavailableTerminal(id), true)
+  assert.equal(f.store.getSnapshot().desks.flatMap(item => item.boards).some(board => board.id === id), false)
+  assert.deepEqual(f.host, [])
+})
+
+test('terminal links use the regular new Web Board only from a live terminal on the displayed Desk', async t => {
+  const f = await setup()
+  t.after(f.done)
+  const source = denActive(f.store.getSnapshot()).desk.id
+  const tty = f.store.insertBoard(source, { kind: 'terminal', sessionId: 's1', terminalId: 'pty' })
+  for (const value of ['javascript:alert(1)', 'file:///temp', 'https://user:pw@example.test/', '//example.test', 'https:///example.test', 'http://example.test/\tq']) {
+    assert.equal(f.actions.openTerminalLink(tty, value), false, value)
+  }
+  f.panel.set({ activePanelId: 'plugins' })
+  assert.equal(f.actions.openTerminalLink(tty, 'https://example.test'), false)
+  f.panel.set({ activePanelId: null })
+  assert.ok(f.actions.addDesk('Other'))
+  assert.equal(f.actions.openTerminalLink(tty, 'https://example.test'), false)
+  assert.equal(f.actions.openDesk(source), true)
+  assert.equal(f.actions.openTerminalLink(tty, 'HTTPS://example.test/a?q=b#c'), true)
+  const { board } = denActive(f.store.getSnapshot())
+  assert.equal(board.kind, 'web')
+  assert.equal(board.sheets[0].url, 'https://example.test/a?q=b#c')
+  assert.equal(f.workspace.getSnapshot().tabs.find(tab => tab.url === board.sheets[0].url)?.requested, true)
+})
+
 test('focused width steps by 10% of app pixels and no-ops at bounds and on narrow rails', async () => {
   const { store, actions, done } = await setup()
   const active = denActive(store.getSnapshot()).board
@@ -404,7 +472,7 @@ test('scroll geometry reveals boards without artificial trailing space', () => {
   assert.equal(denScrollLeft({ ...geometry, paneLeft: 530, paneRight: 1008 }), 20, 'non-final boards move only enough to fit')
 })
 
-test('Desk drop guard isolates all mounted native composer listeners and does not block text dragging', () => {
+test('Desk drop guard leaves unrelated and text dragging untouched', () => {
   const handlers = new Map()
   let count = 0
   const dispose = installDenDropGuard({
@@ -417,9 +485,9 @@ test('Desk drop guard isolates all mounted native composer listeners and does no
     return e
   }
   assert.equal(event('drop', ['text/plain']).stopped, undefined)
-  assert.equal(event('dragover', ['Files']).dataTransfer.dropEffect, 'none')
-  assert.equal(event('drop', ['application/x-dsh-file']).stopped, true)
-  assert.equal(count, 1)
+  assert.equal(event('dragover', ['Files']).dataTransfer.dropEffect, undefined)
+  assert.equal(event('drop', ['application/x-dsh-file']).stopped, undefined)
+  assert.equal(count, 0)
   dispose()
   assert.equal(handlers.size, 0)
 })

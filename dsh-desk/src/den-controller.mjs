@@ -4,6 +4,7 @@ import { denFileMeta, denFileType } from './den-file-model.mjs'
 import { createDenFilePicks } from './den-file-picks.mjs'
 import { createDenFileCoordinator, denFileCatalog } from './den-file-catalog.mjs'
 import { denCanEditBlankSession } from './den-tools.mjs'
+import { denTerminalLinkUrl } from './den-terminal-body.mjs'
 
 // The desk ledger owns presentation, never the Host's processes or Session data.
 export function createDenSignal(initial) {
@@ -349,23 +350,29 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
       await terminalRuntime.close(board)
       const live = target(id)
       if (disposed || live?.kind !== 'terminal' || live.sessionId !== board.sessionId
-        || (board.terminalId && live.terminalId !== board.terminalId)) return false
+        || (live.terminalId ?? live.terminalAttemptId ?? null) !== (board.terminalId ?? board.terminalAttemptId ?? null)) return false
       return removeBoard(id)
     }).catch(() => { if (!disposed) commandError(); return false })
       .finally(() => { if (terminalCloses.get(id) === op) terminalCloses.delete(id) })
     terminalCloses.set(id, op)
     return op
   }
+  function canStartTerminal(sessionId) {
+    const list = sessionList.getSnapshot()
+    const row = list.byId?.[sessionId]
+    return !disposed && terminalRuntime && list.phase === 'ready' && typeof sessionId === 'string' && !sessionId.startsWith('web:')
+      && row && row.origin !== 'subagent' && row.removed !== true && !workspaceList.getSnapshot().archivedSessionIds?.includes(sessionId)
+  }
   function startTerminal(id) {
     const board = target(id)
-    if (disposed || !terminalRuntime || board?.kind !== 'terminal' || board.terminalId || terminalCloses.has(id)) return false
+    if (board?.kind !== 'terminal' || !canStartTerminal(board.sessionId) || board.terminalId || terminalCloses.has(id)) return false
     if (terminalStarts.has(id)) return terminalStarts.get(id)
-    const list = sessionList.getSnapshot()
-    if (list.phase !== 'ready' || !list.byId?.[board.sessionId] || workspaceList.getSnapshot().archivedSessionIds?.includes(board.sessionId)) return false
     const op = Promise.resolve().then(async () => {
       // Do not even submit a create when the board was closed in the same turn.
-      if (disposed || !target(id) || terminalCloses.has(id)) return false
-      const update = await terminalRuntime.create(board, attemptId => store.reserveTerminalAttempt(id, board.sessionId, attemptId))
+      const current = target(id)
+      if (!canStartTerminal(board.sessionId) || current?.kind !== 'terminal' || current.sessionId !== board.sessionId
+        || current.terminalId || terminalCloses.has(id)) return false
+      const update = await terminalRuntime.create(current, attemptId => store.reserveTerminalAttempt(id, board.sessionId, attemptId))
       const live = target(id)
       if (disposed || terminalCloses.has(id) || live?.kind !== 'terminal' || live.sessionId !== board.sessionId || live.terminalId) return false
       return store.updateTerminal(id, update)
@@ -512,6 +519,21 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
       return removeBoard(id, { sessionId, terminalId })
     },
     retryTerminal: startTerminal,
+    removeUnavailableTerminal(id) {
+      const board = target(id)
+      // An explicit presentation-only remove must never claim process cleanup,
+      // and must not race a start/close operation that still owns this identity.
+      if (disposed || board?.kind !== 'terminal' || board.pinned || terminalStarts.has(id) || terminalCloses.has(id)) return false
+      return removeBoard(id)
+    },
+    openTerminalLink(id, value) {
+      const location = denLocate(read(), id)
+      if (disposed || !inMain() || location?.board.kind !== 'terminal' || location.desk.id !== read().activeDeskId
+        || terminalCloses.has(id) || !(location.board.terminalId || location.board.terminalAttemptId)) return false
+      const url = denTerminalLinkUrl(value)
+      if (!url) return false
+      try { return Boolean(actions.openWeb(url, null)) } catch { commandError(); return false }
+    },
     openWeb(value = '', boardId) {
       if (disposed) return null
       const { board } = denActive(read())
@@ -549,8 +571,7 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
       return sheet ? fileRuntime?.reload(sheet.id, discard) : false
     },
     openTerminal(sessionId) {
-      const list = sessionList.getSnapshot()
-      if (!terminalRuntime || list.phase !== 'ready' || !list.byId?.[sessionId] || workspaceList.getSnapshot().archivedSessionIds?.includes(sessionId)) return null
+      if (!canStartTerminal(sessionId)) return null
       const id = appendBoard({ kind: 'terminal', sessionId, terminalId: null })
       if (id) void startTerminal(id)
       return id
@@ -597,7 +618,7 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
           commandError(); return false
         }
         store.reconcile(status())
-        if (!operation.valid()) return false
+        if (!valid()) return false
         if (!store.replaceSessionBoard(boardId, sessionId, next)) { commandError(); return false }
         rememberHost(next, boardId)
         return true
@@ -613,7 +634,7 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
       try {
         if (sessionList.getSnapshot().byId[sessionId]?.projectionValues?.agentPreset === presetId) return true
         const result = await selectSessionPreset(sessionId, presetId)
-        if (result?.ok === true) return true
+        if (result?.ok === true) return operation.valid()
         if (operation.valid()) commandError()
         return false
       } catch {
@@ -622,16 +643,29 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
       } finally { operation.done() }
     },
     async createSession(workspaceId, expectedLauncher) {
-      if (expectedLauncher && modal.getSnapshot() !== expectedLauncher) return false
+      const priorModal = modal.getSnapshot()
+      const { desk, board } = denActive(read())
+      const sessionId = hostSelected()
+      if (disposed || !inMain() || !desk || (expectedLauncher && priorModal !== expectedLauncher)) return false
       const epoch = ++launchEpoch
-      const deskId = deskOf()?.id
+      let stale = false
+      const ownsView = () => {
+        const now = denActive(read())
+        return !disposed && launchEpoch === epoch && inMain() && modal.getSnapshot() === priorModal
+          && now.desk?.id === desk.id && now.board?.id === board?.id && hostSelected() === sessionId
+      }
+      const observe = () => { if (!ownsView()) stale = true }
+      const off = [store.subscribe(observe), modal.subscribe(observe), sessionList.subscribe(observe), layout.panelInfo.subscribe(observe)]
+      const current = () => !stale && ownsView()
       try {
+        // Native connectWorkspace creates/reuses a Session, but does not open
+        // it. Dismissal revokes only this navigation, never the Host result.
         const id = await uiWorkspace.connectWorkspace(workspaceId)
-        if (disposed || epoch !== launchEpoch || (expectedLauncher && (modal.getSnapshot() !== expectedLauncher || deskOf()?.id !== deskId))) return false
-        // Do not reopen a deleted destination desk while the Host was creating.
-        if (!read().desks.some(desk => desk.id === deskId)) return false
-        return routeSession(id, deskId)
-      } catch { commandError(); return false }
+        if (!current()) return false
+        if (!store.reconcile(status()) || !current()) return false
+        return routeSession(id, desk.id)
+      } catch { if (current()) commandError(); return false }
+      finally { for (const stop of off) stop() }
     },
     openSheet, selectSheet, requestSheet,
     closeSheet(boardId, sheetId) {

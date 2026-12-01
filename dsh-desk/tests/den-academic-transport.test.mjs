@@ -2,13 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { apply, DEN_PDF_ASSET_BASE } from '../index.js'
 import { denMakeWorkspaceReader } from '../src/den-file-access.mjs'
-import { denWorkspaceChildren } from '../src/den-workspace-files.mjs'
 
 const uri = 'https://app.example.test'
 
 test('the Host publishes only the two fixed PDF dependency routes', async () => {
   const routes = new Map(), dispose = []
-  const scope = { effect(fn) { dispose.push(fn()) }, webServer: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } } }
+  const scope = { inject() { /* No optional Connection, profile or model services in this composition. */ }, effect(fn) { dispose.push(fn()) }, webServer: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } } }
   apply({ inject(keys, activate) { assert.deepEqual(keys, ['webServer']); activate(scope) } })
   try {
     assert.deepEqual([...routes.keys()], ['pdf.min.mjs', 'pdf.worker.min.mjs'].map(name => DEN_PDF_ASSET_BASE + name))
@@ -40,6 +39,4 @@ test('workspace preview uses one exact scoped relative path and coherent version
   assert.deepEqual(args, [['s-exact', 'Notes/test.pdf', 0], ['s-exact', 'Notes/test.pdf', 2]])
   const bad = denMakeWorkspaceReader({ ...source, path: '../test.pdf' }, () => assert.fail('never cross the selected workspace'))
   await assert.rejects(bad(), /read-unavailable/u)
-  assert.deepEqual(denWorkspaceChildren('Notes', { entries: [{ name: 'test.pdf', type: 'file' }, { name: 'link.md', type: 'other' }, { name: '.secret', type: 'directory' }] }),
-    [{ title: 'test.pdf', path: 'Notes/test.pdf', type: 'pdf' }])
 })

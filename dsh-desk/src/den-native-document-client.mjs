@@ -1,4 +1,4 @@
-import { DEN_NOTE_LIMIT, DEN_PDF_LIMIT, denDocumentId, denFileMeta, denLocalFilePath } from './den-file-model.mjs'
+import { DEN_NOTE_LIMIT, denFileByteLimit, denDocumentId, denFileMeta, denLocalFilePath } from './den-file-model.mjs'
 
 const DEN_DOCUMENT_CHUNK = 512 * 1024
 const denDocumentVersion = value => typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(value)
@@ -25,7 +25,7 @@ export function denNativeDocumentClient(env = globalThis) {
   }
   function open(value) {
     const expected = denFileMeta(value)
-    if (!expected?.path || expected.source) return null
+    if (!expected?.path) return null
     const { path, name, type } = expected
     const lifetime = new AbortController()
     let readEpoch = 0
@@ -43,7 +43,7 @@ export function denNativeDocumentClient(env = globalThis) {
         if (meta?.name !== name || meta.type !== type || meta.path !== path) throw denDocumentClientError('fileMismatch')
         const { size, version } = meta
         if (!denDocumentVersion(version)) throw denDocumentClientError('fileReadFailed')
-        if (!Number.isSafeInteger(size) || size < 0 || size > (type === 'note' ? DEN_NOTE_LIMIT : DEN_PDF_LIMIT)) throw denDocumentClientError('fileSize')
+        if (!Number.isSafeInteger(size) || size < 0 || size > denFileByteLimit(type)) throw denDocumentClientError('fileSize')
         return { name, size, lastModified: version,
           async arrayBuffer() {
             checkRead()

@@ -10,13 +10,18 @@ export function createDenFileQuoteRouter() {
     available,
     register(sessionId, insert) {
       if (typeof sessionId !== 'string' || !sessionId || typeof insert !== 'function') return () => {}
-      slots.set(sessionId, insert)
+      const slot = { insert }
+      slots.set(sessionId, slot)
       refresh()
-      return () => { if (slots.get(sessionId) === insert) { slots.delete(sessionId); refresh() } }
+      return () => { if (slots.get(sessionId) === slot) { slots.delete(sessionId); refresh() } }
     },
-    insert(sessionId, quote) {
-      if (!quote || typeof quote.text !== 'string' || typeof quote.source !== 'string') return false
-      const insert = slots.get(sessionId)
+    target(id) {
+      const slot = slots.get(id)
+      return slot ? { id, live: () => slots.get(id) === slot } : null
+    },
+    insert(sessionId, quote, target) {
+      if (!quote || typeof quote.text !== 'string' || typeof quote.source !== 'string' || (target && (target.id !== sessionId || !target.live()))) return false
+      const insert = slots.get(sessionId)?.insert
       // Quote ownership lives in the stock composer; its editing guard (busy,
       // frozen, revision) remains in force. Never use setDraft to replace text.
       try { return insert?.(`${quote.source}\n\n${quote.text}`) === true } catch { return false }

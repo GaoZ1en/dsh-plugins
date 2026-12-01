@@ -122,7 +122,7 @@ test('native autosave uses loaded version in the main-process compare-and-save',
     const { getSnapshot } = runtime.view(board)
     assert.equal(getSnapshot().readOnly, false)
     assert.equal(getSnapshot().text, 'Example $x$')
-    assert.equal(getSnapshot().canAuthorize, false)
+    assert.equal(getSnapshot().canAuthorize, undefined)
     const ioLength = calls.length
     assert.equal(runtime.edit(board.id, 'Edited'), true)
     assert.equal(await runtime.save(board.id, true), true)
@@ -133,8 +133,7 @@ test('native autosave uses loaded version in the main-process compare-and-save',
     assert.equal(getSnapshot().error, 'fileConflict')
     assert.equal(getSnapshot().text, 'My draft')
     assert.equal(new TextDecoder().decode(files.get(notePath).bytes), 'Externally edited')
-    assert.equal(calls.filter(([name]) => name === 'save').at(-1)[1].version, '2', 'never retry a write over externally changed text')
-    assert.deepEqual(calls.filter(([name]) => name === 'save').map(([, request]) => request.version), ['1', '2'])
+    assert.deepEqual(calls.filter(([name]) => name === 'save').map(([, request]) => request.version), ['1'], 'explicit save detected divergent bytes before invoking CAS')
     assert.equal(await runtime.reload(board.id, true), true)
     assert.equal(getSnapshot().text, 'Externally edited')
   } finally { await runtime.dispose() }
@@ -183,6 +182,6 @@ test('persist local paths without handles or bytes, preserving legacy ID only fo
   assert.deepEqual(denFileMeta({ ...raw, path: undefined }), { name: 'Example.md', type: 'note', documentId })
   assert.equal(nativeFixture().create().restore({ ...raw, path: undefined }), null)
   const source = { kind: 'workspace', sessionId: 'old', path: 'notes/Example.md' }
-  assert.deepEqual(denFileMeta({ ...raw, source }), { name: 'Example.md', type: 'note', source })
+  assert.deepEqual(denFileMeta({ ...raw, source }), { name: 'Example.md', type: 'note', source, path: notePath })
   assert.equal(denFileMeta({ ...raw, source: { ...source, path: notePath } }), null)
 })

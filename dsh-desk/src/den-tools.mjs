@@ -22,8 +22,25 @@ const DEN_TOOLS_STYLE = `
 }
 `
 
-// Resolve against the native Session owner immediately before invoking any
-// controller command. A stale click cannot send a tool into another Session.
+// Badges and blank composers share one read. Only a valid roster (including
+// an empty one) is cached; failures wait for the next caller, never a timer.
+export function createDenPresetReader(signal, list) {
+  let flight
+  return () => {
+    if (flight) return flight
+    flight = Promise.resolve().then(list).then(result => {
+      const options = result?.value?.presets
+      if (!result?.ok || !Array.isArray(options) || !options.every(item => typeof item?.id === 'string')) throw Error('invalid roster')
+      signal.set({ phase: 'ready', options })
+    }).catch(() => {
+      flight = undefined
+      signal.set({ phase: 'error', options: [] })
+    })
+    signal.set({ phase: 'loading', options: [] })
+    return flight
+  }
+}
+
 export function denSessionBadges(summary, projection, presets) {
   const preset = summary?.projectionValues?.agentPreset
   const presetName = typeof preset === 'string' ? presets.find(item => item.id === preset)?.name || preset : null
@@ -60,6 +77,31 @@ export function denCanEditBlankSession(pane, boundId, session, hasActiveTargets)
 // SVG) nor a portaled menu should select another Desk pane on the way there.
 export function denShouldFocusPane(event) {
   return event.currentTarget.contains(event.target) && !event.target?.closest?.('[data-context-menu-trigger]')
+}
+
+export function denInlineToolsOwner(board, visible, mainId, mountedId, panel) {
+  return visible && board?.kind === 'session' && board.sessionId && board.sessionId === mainId
+    && mainId === mountedId && panel?.sessionId === mountedId ? board.id : null
+}
+
+// The host keeps background Sessions mounted. Only its foreground panel can
+// supply an anchor target; a missing host/marker leaves native geometry intact.
+export function observeDenTools(strip, publish, Observer = globalThis.MutationObserver) {
+  const host = strip?.closest(':has(> [data-rightbar-col])')?.querySelector(':scope > [data-rightbar-col]')
+  if (!host || !Observer) { publish(null); return }
+  let live = true, previous
+  const update = () => {
+    if (!live) return
+    const panel = host.querySelector('[data-sidebar-right-session]:not([data-sidebar-right-panel]):not([hidden]) [data-sidebar-right-panel]')
+    const sessionId = panel?.getAttribute('data-sidebar-right-session'), expanded = panel?.hasAttribute('data-sidebar-right-open')
+    if (previous !== undefined && previous?.sessionId === (sessionId ?? undefined) && previous?.expanded === expanded) return
+    previous = sessionId ? { sessionId, expanded } : null
+    publish(previous)
+  }
+  update()
+  const observer = new Observer(update)
+  observer.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'data-sidebar-right-open', 'data-sidebar-right-session'] })
+  return () => { live = false; observer.disconnect() }
 }
 
 export function denSetSessionTools(rightbar, sessionId, expanded) {

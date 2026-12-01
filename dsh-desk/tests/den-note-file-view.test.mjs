@@ -53,6 +53,35 @@ test('file-view port quotes exact editor source and only saves the snapshot that
   assert.equal(port.readCurrent().dirty, false)
 })
 
+test('a quote already offered to a specific composer survives the full autosave cycle', async t => {
+  const file = disk('abc'), runtime = engine(), router = createDenFileQuoteRouter()
+  t.after(() => runtime.dispose()); t.after(() => router.dispose())
+  assert.ok(await runtime.bind(native, file.grant))
+  const port = portFor(runtime, native), logs = []
+  assert.ok(port.onChange('abcδ', port.readCurrent()))
+  const excerpt = denCaptureNoteQuote(native.file, { text: 'cδ' }, port.readCurrent(), port.readCurrent)
+  const off = router.register('my-session', text => { logs.push(text); return true })
+  const destination = router.target('my-session')
+  const saving = runtime.save(id, true)
+  assert.ok(excerpt.live()); assert.ok(await saving); assert.ok(excerpt.live())
+  assert.ok(router.insert(destination.id, excerpt.quote, destination))
+  assert.deepEqual(logs, [name + '\n\ncδ'])
+  off(); router.register(destination.id, () => assert.fail('not the selected composer instance'))
+  assert.equal(router.insert(destination.id, excerpt.quote, destination), false)
+  assert.ok(port.onChange('replaced', port.readCurrent())); assert.ok(port.onChange('abcδ', port.readCurrent()))
+  assert.equal(excerpt.live(), false, 'an old excerpt cannot revive after a change and undo')
+})
+
+test('rebinding even the same path and bytes retires the previous editor and excerpt', async t => {
+  const file = disk('same bytes'), runtime = engine(); t.after(() => runtime.dispose())
+  assert.ok(await runtime.bind(native, file.grant))
+  const port = portFor(runtime, native), snapshot = port.readCurrent()
+  const old = createDenNoteSource({ snapshot, readCurrent: port.readCurrent, commit: port.onChange, save: port.onSave })
+  const quote = denCaptureNoteQuote(native.file, { text: 'bytes' }, snapshot, port.readCurrent)
+  assert.ok(await runtime.bind(native, file.grant)); assert.notEqual(port.readCurrent().bindingGeneration, snapshot.bindingGeneration)
+  assert.equal(old.sync(port.readCurrent()), false); assert.equal(quote.live(), false)
+})
+
 test('conflict and reload keep drafts with the runtime; an old view cannot edit or save a recovered sheet', async t => {
   const file = disk('original'), recovery = new Map()
   let runtime = engine(recovery); t.after(() => runtime.dispose())
@@ -89,7 +118,9 @@ test('workspace note projection and related files use distinct read and stat gra
   assert.ok(runtime.releaseWorkspace(id, reader)); assert.equal(quote.live(), false)
   assert.equal(readCurrent().opened, false); assert.equal(readCurrent().text, '')
   assert.ok(await runtime.bind(workspace, disk('read only').grant))
-  for (const canRead of [true, false]) assert.equal(denNoteWorkspaceMode(readCurrent(), canRead, true, true), 'note', 'picking a native original is not a grant for linked workspace files')
+  assert.equal(denNoteWorkspaceMode(readCurrent(), false, true, true), 'note', 'native original alone grants no workspace access')
+  assert.equal(denNoteWorkspaceMode(readCurrent(), true, true, true), 'linked', 'matching originals retain existing workspace access')
+  assert.equal(denNoteWorkspaceMode(readCurrent(), true, true, false), 'note', 'another selected directory cannot inherit the workspace base')
 })
 
 test('equation command registrations belong to each sheet and a retired registration cannot remove its replacement', () => {

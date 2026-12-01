@@ -8,10 +8,10 @@ function fixture() {
   const modalNodes = []
   const doc = { querySelectorAll: () => modalNodes.slice() }
   class Element {
-    constructor({ parent = null, card = false, session, hidden = false, connected = true, visible = true } = {}) {
-      Object.assign(this, { parent, card, session, hidden, isConnected: connected, visible, ownerDocument: doc })
+    constructor({ parent = null, card = false, desk = false, session, hidden = false, connected = true, visible = true } = {}) {
+      Object.assign(this, { parent, card, desk, session, hidden, isConnected: connected, visible, ownerDocument: doc })
     }
-    matches(query) { return query === '[data-composer-card]' && this.card }
+    matches(query) { return query === '[data-composer-card]' && this.card || query === '.kden' && this.desk }
     closest(query) {
       for (let node = this; node; node = node.parent) {
         if (node.matches(query) || query.includes('[hidden]') && node.hidden || query === '[data-conversation-session]' && node.session) return node
@@ -28,7 +28,7 @@ function fixture() {
     removeEventListener(name, listener, options) { assert.equal(listener, listeners.get(name)); assert.equal(options, true); listeners.delete(name) },
   }
   const create = session => {
-    const wrapper = new Element({ session })
+    const wrapper = new Element({ session, desk: true })
     const card = new Element({ parent: wrapper, card: true })
     const child = new Element({ parent: card })
     return { wrapper, card, child }
@@ -94,7 +94,9 @@ test('blocked, hidden, foreign, disconnected, forged and ambiguity cases never f
   enabled = true
   drop(right.child, { isTrusted: false })
   drop(right.child, { defaultPrevented: true })
-  drop(right.wrapper) // Not the card, even when in the same board.
+  const unrelated = dispatch('drop', right.wrapper, transfer) // Same board, outside the card.
+  assert.equal(unrelated.stopped, false)
+  assert.equal(unrelated.defaultPrevented, false)
   right.wrapper.hidden = true; drop(); right.wrapper.hidden = false
   right.card.visible = false; drop(); right.card.visible = true
   right.card.isConnected = false; drop(); right.card.isConnected = true
@@ -102,7 +104,7 @@ test('blocked, hidden, foreign, disconnected, forged and ambiguity cases never f
   const unregisterDuplicate = router.register(right.card, target(log))
   drop(); unregisterDuplicate()
   unregister(); unregister(); drop()
-  assert.equal(blocked.length, 10)
+  assert.equal(blocked.length, 9)
   assert.deepEqual(log, [])
   const newTarget = router.register(right.card, target(log))
   unregister() // A stale disposer cannot remove the replacement.
@@ -173,7 +175,7 @@ function slotFixture({ slotsReady = true, withCodex = false } = {}) {
   function ComposerImagePreviews(props) {
     const { nativeTranslate } = props
     const entry = entries.find(entry => entry.locale === 'conversation')
-    return entry.component(nativeComposerProps(entry, props, nativeTranslate))
+    return { component: entry.component, props: nativeComposerProps(entry, props, nativeTranslate) }
   }
   const codex = { component: ComposerImagePreviews, options: { priority: -10 }, registrant: 'WC', inject: () => ({ nativeTranslate: key => key }) }
   let entries = slotsReady ? withCodex ? [codex, native] : [native] : []
@@ -227,7 +229,10 @@ for (const version of ['0.2.2-rc.3', '0.2.2-rc.5']) test(`${version}: native att
   scope.value = 'left'
   const mismatched = wrapper.component(props)
   assert.equal(mismatched.children[1].component, native.component)
-  assert.deepEqual(mismatched.children[1].props, { ...props, readFileDrag })
+  assert.equal(mismatched.children[1].props.canAcceptDrop, false)
+  assert.equal(mismatched.children[1].props.readFileDrag, readFileDrag)
+  mismatched.children[1].props.onAddFiles([new File(['x'], 'not-for-this-session')])
+  assert.deepEqual(calls, [])
   const stop = router.install(root)
   const file = new File(['body'], 'native.txt')
   assertBlocked(dispatch('drop', right.child, batch([file])))
@@ -240,7 +245,7 @@ for (const version of ['0.2.2-rc.3', '0.2.2-rc.5']) test(`${version}: native att
   assertBlocked(dispatch('drop', right.child, batch([file])))
   assert.deepEqual(calls, [[[file], undefined]])
   // A competing slot occupant takes precedence over our adapter even before React's next commit.
-  const competing = { component() {}, options: { priority: -50 } }
+  const competing = { component() {}, options: { priority: -50 }, children: { child: { kind: 'single' } } }
   update(entries => [...entries, competing])
   assert.equal(slots.entriesOfSlot(key)[0], competing)
   assert.ok(!slots.entries(key).includes(wrapper))
@@ -262,13 +267,19 @@ for (const version of ['0.2.2-rc.3', '0.2.2-rc.5']) test(`${version}: installed 
     useLayoutEffect(commit) { cleanup = commit() },
   }
   const uninstall = installDenNativeDropSlot(React, slots, { router, scope, version })
-  assert.deepEqual(slots.entries(key).map(entry => entry.options.priority ?? 0), [-10, -5, 0])
-  assert.equal(slots.entriesOfSlot(key)[0], codex)
+  assert.deepEqual(slots.entries(key).map(entry => entry.options.priority ?? 0), [-11, -10, 0])
+  const adapter = slots.entriesOfSlot(key)[0]
   const calls = []
   const props = { sessionId: 'right', canAcceptDrop: true, onAddFiles: (...args) => calls.push(args), nativeTranslate: code => code }
-  const nativeNode = codex.component(props).children[1]
+  const decorated = adapter.component(props).children[1]
+  assert.equal(decorated.component, codex.component)
+  const nativeNode = decorated.component(decorated.props)
   assert.equal(nativeNode.component, native.component)
-  assert.deepEqual(nativeNode.props, { ...props, t: props.nativeTranslate, readFileDrag })
+  assert.equal(nativeNode.props.canAcceptDrop, false)
+  assert.equal(nativeNode.props.t, props.nativeTranslate)
+  assert.equal(nativeNode.props.readFileDrag, readFileDrag)
+  nativeNode.props.onAddFiles([new File(['foreign'], 'no.txt')])
+  assert.deepEqual(calls, [])
   const stop = router.install(root)
   const file = new File(['data'], 'x.txt')
   assertBlocked(dispatch('drop', right.child, batch([file])))
@@ -277,14 +288,65 @@ for (const version of ['0.2.2-rc.3', '0.2.2-rc.5']) test(`${version}: installed 
   assert.deepEqual(slots.entries(key), [codex, native])
 })
 
-test('unknown releases or renamed/forked attachment renderers keep the stock slot unmodified', () => {
-  for (const version of [undefined, '0.2.2-rc.4', '0.2.2-rc.6', '0.2.3-alpha.2']) {
-    const { slots, registerLog } = slotFixture()
-    installDenNativeDropSlot({}, slots, { router: {}, scope: {}, version })()
-    assert.deepEqual(registerLog, [])
+test('a lower-priority attachment contribution does not disable exact Desk routing', () => {
+  const { native, codex, slots, key, update } = slotFixture({ withCodex: true })
+  const other = { component: function OtherAttachments() {}, options: { priority: 7 }, locale: 'conversation' }
+  update(entries => [...entries, other])
+  const { root, left, right, dispatch } = fixture()
+  let marker = left.child, sessionId = 'left'
+  const cleanups = []
+  const React = {
+    Fragment: 'fragment', createElement: (component, props, ...children) => ({ component, props, children }),
+    useContext: () => sessionId, useRef: () => ({ current: marker }),
+    useLayoutEffect(commit) { cleanups.push(commit()) },
   }
-  const { native, slots, registerLog, update } = slotFixture()
-  update(() => [{ ...native, component: function ComposerAttachments() {} }])
-  installDenNativeDropSlot({}, slots, { router: {}, scope: {}, version: '0.2.2-rc.3' })()
-  assert.deepEqual(registerLog, [])
+  const log = []
+  const router = createDenDropRouter()
+  const uninstall = installDenNativeDropSlot(React, slots, { router, scope: {}, version: '0.2.2-rc.5' })
+  const props = { canAcceptDrop: true, nativeTranslate: x => x }
+  const adapter = slots.entriesOfSlot(key)[0]
+  function render(onAddFiles) {
+    const decorated = adapter.component({ ...props, onAddFiles }).children[1]
+    assert.equal(decorated.component, codex.component)
+    return decorated.component(decorated.props)
+  }
+  const nativeLeft = render(() => log.push('left'))
+  marker = right.child; sessionId = 'right'
+  const nativeRight = render(() => log.push('right'))
+  assert.equal(nativeLeft.component, native.component)
+  assert.equal(nativeRight.component, native.component)
+  const stop = router.install(root)
+  const transfer = batch([new File(['example'], 'file.txt')])
+  right.wrapper.desk = true
+  for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) {
+    const unrelated = dispatch(type, right.wrapper, transfer)
+    assert.equal(unrelated.stopped, false)
+    assert.equal(unrelated.defaultPrevented, false)
+  }
+  // Even if the stock document handlers see an unrelated drop, Desk's
+  // embedded attachment rails cannot deliver it to either Session.
+  for (const renderer of [nativeLeft, nativeRight]) {
+    assert.equal(renderer.props.canAcceptDrop, false)
+    renderer.props.onAddFiles(transfer.files)
+  }
+  assert.deepEqual(log, [])
+  assertBlocked(dispatch('drop', right.child, transfer))
+  assert.deepEqual(log, ['right'])
+  cleanups.forEach(cleanup => cleanup())
+  uninstall(); stop()
+  assert.deepEqual(slots.entries(key), [codex, native, other])
+})
+
+test('slot delegation uses structural capabilities, not renderer names, priority, or release strings', () => {
+  const { native, slots, key, update } = slotFixture()
+  const foreign = { ...native, component: function ForeignAttachments() {}, options: { priority: -43 } }
+  update(() => [foreign])
+  const off = installDenNativeDropSlot({}, slots, { router: {}, scope: {} })
+  assert.deepEqual(slots.entries(key).map(entry => entry.options.priority), [-44, -43])
+  off()
+  assert.equal(slots.entriesOfSlot(key)[0], foreign)
+  const stateful = { ...foreign, store() {} }
+  update(() => [stateful])
+  installDenNativeDropSlot({}, slots, { router: {}, scope: {} })()
+  assert.deepEqual(slots.entries(key), [stateful])
 })

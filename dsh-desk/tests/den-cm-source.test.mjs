@@ -2,26 +2,34 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import cm from '../src/vendor/note/editor.cjs'
 import { createDenFileRuntime } from '../src/den-file-model.mjs'
+import { denNoteDocumentPort } from '../src/den-file-view.mjs'
 import { createDenNoteSource } from '../src/den-note-source.mjs'
 import { denNoteDecorations, denNoteEditing, denNoteEnterFormula } from '../src/den-note-view.mjs'
 
 // No browser/DOM shim. Use bundled EditorState, its real transactions, input
 // handlers, decoration and history fields, and the production document engine.
 async function editor(t, raw, anchor = 0, max = Infinity) {
-  const id = 'synthetic', name = 'Synthetic.md', board = { id, kind: 'file', file: { name, type: 'note' } }
-  let disk = raw, granted = true, reject = false, blocked = 0, over = 0
+  const id = 'synthetic', name = 'Synthetic.md', path = '/notes/' + name
+  const board = { id, kind: 'file', file: { name, type: 'note', path } }
+  let disk = raw, version = 1, granted = true, reject = false, blocked = 0, over = 0
   const runtime = createDenFileRuntime({ pollMs: Infinity, autosaveMs: Infinity })
   t.after(() => runtime.dispose())
-  const handle = { kind: 'file', name, async getFile() { return new File([disk], name, { lastModified: 1 }) },
-    async requestPermission() { return granted ? 'granted' : 'denied' }, async queryPermission() { return granted ? 'granted' : 'denied' },
-    async createWritable() { let staged; return { async write(value) { staged = value }, async close() { disk = staged } } } }
-  assert.equal(await runtime.bind(board, { handle, writeGranted: true }), true)
+  const handle = { kind: 'file', isNativeDocument: true, name, path, async getFile() {
+    if (!granted) throw Object.assign(Error('expired'), { expired: true, code: 'fileReadFailed' })
+    const bytes = Buffer.from(disk)
+    return { name, size: bytes.length, lastModified: String(version), arrayBuffer: async () => bytes }
+  }, async saveVersion(expected, text) {
+    if (expected !== String(version)) throw Object.assign(Error('changed'), { code: 'fileConflict' })
+    disk = text; return String(++version)
+  } }
+  assert.equal(await runtime.bind(board, { handle }), true)
   const readCurrent = runtime.view(board).getSnapshot
+  const port = denNoteDocumentPort(runtime, id, readCurrent)
   const current = { current: { record: readCurrent() } }
   let saved
   const source = createDenNoteSource({ snapshot: readCurrent(), readCurrent, limit: () => max, onBlocked: () => ++blocked, onLimit: () => ++over,
-    commit(text, expected) { assert.equal(expected, readCurrent()); return !reject && runtime.edit(id, text, expected) },
-    save(expected) { assert.equal(expected, readCurrent()); return saved = runtime.save(id) } })
+    commit(text, expected) { assert.equal(expected, readCurrent()); return !reject && port.onChange(text, expected) },
+    save(expected) { assert.equal(expected, readCurrent()); return saved = port.onSave(expected) } })
   const preview = denNoteDecorations(cm), editing = denNoteEditing(cm, preview, current, source)
   const state = cm.EditorState.create({ doc: source.project.text, selection: { anchor }, extensions: [cm.markdown({ extensions: [cm.GFM] }),
     preview.preview, ...editing.extensions, cm.EditorState.allowMultipleSelections.of(true), cm.history(), cm.keymap.of(cm.historyKeymap)] })
@@ -36,7 +44,7 @@ async function editor(t, raw, anchor = 0, max = Infinity) {
   const key = k => view.state.facet(cm.keymap).flat().some(binding => binding.key === k && binding.run?.(view))
   return { source, readCurrent, view, type, key, preview, math: editing.math, doc: () => view.state.doc.toString(),
     disk: () => disk, saved: () => saved, reject: () => { reject = true }, blocked: () => blocked, over: () => over,
-    revoke: () => { granted = false; return runtime.authorize(id) }, external: text => { disk = text; return runtime.reload(id) } }
+    revoke: () => { granted = false; return runtime.reload(id, true) }, external: text => { disk = text; version++; return runtime.reload(id) } }
 }
 
 for (const eol of ['\r\n', '\r', '\n']) test(`CM history restores BOM and all EOF separators after replacing the whole file (${JSON.stringify(eol)})`, async t => {
@@ -53,12 +61,38 @@ for (const eol of ['\r\n', '\r', '\n']) test(`CM history restores BOM and all EO
   assert.ok(e.key('Mod-s')); assert.equal(await e.saved(), true); assert.deepEqual(Buffer.from(e.disk()), Buffer.from('\uFEFF草稿' + eol.repeat(2)))
 })
 
-test('mixed separators are selectable but cannot edit, normalize or save via CM', async t => {
+test('mixed separators are selectable and untouched by CM until explicit confirmed normalization', async t => {
   const raw = '\uFEFFa\r\nb\nc\rd\r\n\r\n', e = await editor(t, raw)
   assert.equal(e.source.mixed, true); assert.equal(e.source.editable(), false)
   assert.deepEqual(e.source.selection({ from: 0, to: 6 }), { from: 1, to: 8, text: 'a\r\nb\nc\r' })
   const before = e.view.state; assert.equal(e.view.dispatch({ changes: { from: 0, to: 2 } }), false)
   assert.equal(e.view.state, before); assert.equal(e.source.save(), false); assert.equal(e.disk(), raw)
+  assert.ok(e.source.normalizable()); assert.ok(e.source.normalize())
+  assert.ok(e.source.editable()); assert.equal(e.disk(), raw) // normalization drafts first
+  e.type('β'); assert.ok(e.key('Mod-z')); assert.equal(e.readCurrent().text, raw.replace(/\r\n?/gu, '\n'))
+  assert.ok(e.key('Mod-s')); assert.equal(await e.saved(), true)
+  assert.deepEqual(Buffer.from(e.disk()), Buffer.from(raw.replace(/\r\n?/gu, '\n')))
+})
+
+test('Mod-s keeps an external edit safe and retries when exact original bytes return', async t => {
+  const original = '\uFEFFa\r\n', e = await editor(t, original, 1)
+  e.type('b')
+  await e.external(original.replace('\r\n', '\n')) // same editor text, different disk bytes
+  assert.ok(e.key('Mod-s'))
+  assert.equal(await e.saved(), false)
+  assert.equal(e.disk(), '\uFEFFa\n')
+  assert.equal(e.readCurrent().conflict, true)
+  assert.equal(e.readCurrent().text, '\uFEFFab\r\n')
+  assert.ok(e.source.sync(e.readCurrent()))
+  assert.ok(e.source.editable(), 'the draft may still be edited while the original conflicts')
+
+  await e.external(original)
+  assert.equal(e.readCurrent().conflict, true, 'no refresh lifted the conflict marker')
+  assert.ok(e.key('Mod-s'))
+  assert.equal(await e.saved(), true)
+  assert.equal(e.disk(), '\uFEFFab\r\n')
+  assert.equal(e.readCurrent().conflict, false)
+  assert.equal(e.readCurrent().dirty, false)
 })
 
 test('rejected and over-limit transactions never enter CM state or undo history', async t => {

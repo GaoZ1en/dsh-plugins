@@ -93,7 +93,9 @@ function installShortcutGroup(s, storage, actions, JOURNAL_KEY, TARGETS) {
     return { ready: Promise.resolve(false), dispose: async () => {} };
   }
   let cancelled = false;
-  let armed = false;
+  const armed = new Set();
+  const ownIds = new Set(TARGETS.map(target => target.id));
+  const registered = new Set();
   let wake;
   let journal = { version: 1, profile: PROFILE, entries: [] };
   let journalLoaded = false;
@@ -163,12 +165,13 @@ function installShortcutGroup(s, storage, actions, JOURNAL_KEY, TARGETS) {
     }
     return 'stale';
   };
-  const recover = async () => {
+  const recover = async (ids = IDS) => {
     if (!journalLoaded) return false;
     let ok = true;
     // Free our combinations before restoring built-ins. Retain failed entries
     // durably, but relinquish values a user changed after our write.
-    const ordered = [...journal.entries].sort((a, b) => Number(!a.id.startsWith('koishi.tab.')) - Number(!b.id.startsWith('koishi.tab.')));
+    const ordered = journal.entries.filter(entry => ids.has(entry.id))
+      .sort((a, b) => Number(!ownIds.has(a.id)) - Number(!ownIds.has(b.id)));
     for (const entry of ordered) {
       let outcome;
       try { outcome = await change(entry, true); } catch { outcome = 'write-failed'; }
@@ -192,57 +195,63 @@ function installShortcutGroup(s, storage, actions, JOURNAL_KEY, TARGETS) {
   };
   const ready = (async () => {
     try {
+      let ok = true;
       for (const target of TARGETS) {
-        offs.push(s.register({
-          id: target.id,
-          label: () => actions.labelForTarget?.(target) ?? actions.labels?.[target.action] ?? actions.labels?.[target.id] ?? target.label,
-          aliases: [], defaults: {}, regions: ['page', 'editable', 'terminal'], modals: [],
-          resolve: ({ modal }) => !armed || modal !== null || actions.isObscured?.()
-            ? { status: 'blocked', reason: !armed ? 'not-ready' : 'modal' }
-            : { status: 'handled', run: () => {
-              try { Promise.resolve(actions[target.action](...(target.args ?? []))).catch(() => report('shortcuts.action')); }
-              catch { report('shortcuts.action'); }
-            } },
-        }));
+        try {
+          offs.push(s.register({
+            id: target.id,
+            label: () => actions.labelForTarget?.(target) ?? actions.labels?.[target.action] ?? actions.labels?.[target.id] ?? target.label,
+            aliases: [], defaults: {}, regions: ['page', 'editable', 'terminal'], modals: [],
+            resolve: ({ modal }) => !armed.has(target.id) || modal !== null || actions.isObscured?.()
+              ? { status: 'blocked', reason: !armed.has(target.id) ? 'not-ready' : 'modal' }
+              : { status: 'handled', run: () => {
+                try { Promise.resolve(actions[target.action](...(target.args ?? []))).catch(() => report('shortcuts.action')); }
+                catch { report('shortcuts.action'); }
+              } },
+          }));
+          registered.add(target.id);
+        } catch { report('shortcuts.register'); ok = false; }
       }
       if (!await waitReady()) {
         if (!cancelled) report('shortcuts.unavailable');
         return false;
       }
       readJournal();
-      if (!await recover()) return false;
+      if (!await recover()) ok = false;
       if (cancelled) return false;
-      // Capture ownership expectations before ANY await in the transfer, not
-      // immediately before a later step: a human can edit that later ID while
-      // an earlier native edit is in flight.
+      // Take an exact baseline before writing any command. CAS after every
+      // await prevents activation from overwriting a later human edit.
       const baseline = s.config.getSnapshot();
-      // Check the whole group before the first preference mutation. Other command or
-      // fixed-action bindings are never stolen, even if presently conflicted.
       for (const target of TARGETS) {
-        const binding = { code: target.code, modifiers: target.modifiers ?? ['meta'] };
-        const rows = s.catalog.getSnapshot();
-        const row = rows.find((item) => item.id === target.id);
-        const builtin = rows.find((item) => item.id === target.builtin);
-        if (!row || row.binding !== null && !sameBinding(row.binding, binding)
-          || builtin?.modified && sameBinding(builtin.binding, binding)
-          || conflicts(binding, new Set([target.id, target.builtin]))) throw fail('shortcuts.conflict');
-      }
-      for (const target of TARGETS) {
-        const binding = { code: target.code, modifiers: target.modifiers ?? ['meta'] };
-        const rows = s.catalog.getSnapshot();
-        const builtin = rows.find((row) => row.id === target.builtin);
-        const own = rows.find((row) => row.id === target.id);
-        // An already-persisted explicit custom binding already displaces the
-        // builtin default; leave that preexisting arrangement untouched.
-        if (builtin && sameBinding(builtin.binding, binding)
-          && !(own?.modified && sameBinding(own.binding, binding))) await rememberAndSet(target.builtin, null, stateOf(baseline, target.builtin));
-        if (!sameBinding(s.catalog.getSnapshot().find((row) => row.id === target.id)?.binding ?? null, binding)) {
-          await rememberAndSet(target.id, binding, stateOf(baseline, target.id));
+        if (cancelled) break;
+        const pair = new Set([target.id, target.builtin]);
+        if (!registered.has(target.id) || journal.entries.some(entry => pair.has(entry.id))) continue;
+        try {
+          const current = s.config.getSnapshot();
+          const own = stateOf(baseline, target.id);
+          const builtin = target.builtin ? stateOf(baseline, target.builtin) : { present: false };
+          if (!equal(own, stateOf(current, target.id)) || target.builtin && !equal(builtin, stateOf(current, target.builtin))) throw fail('shortcuts.changed');
+          // Presence matters: an explicit null is a deliberate unbind, not an
+          // empty slot for a plugin default. A customized stock command also
+          // leaves its own default key alone rather than reintroducing it here.
+          if (own.present || builtin.present) { armed.add(target.id); continue; }
+          const binding = { code: target.code, modifiers: target.modifiers ?? ['meta'] };
+          const rows = s.catalog.getSnapshot();
+          const ownRow = rows.find(row => row.id === target.id);
+          const builtinRow = rows.find(row => row.id === target.builtin);
+          if (!ownRow || conflicts(binding, pair)) throw fail('shortcuts.conflict');
+          if (builtinRow && sameBinding(builtinRow.binding, binding)) await rememberAndSet(target.builtin, null, builtin);
+          await rememberAndSet(target.id, binding, own);
+          armed.add(target.id);
+        } catch (error) {
+          ok = false;
+          if (error.code !== 'shortcuts.cancelled') report(error.code ?? 'shortcuts.register');
+          await recover(pair);
+          // A simultaneous human edit can still be used on this command.
+          if (!cancelled && !journal.entries.some(entry => pair.has(entry.id))) armed.add(target.id);
         }
       }
-      if (cancelled) { await recover(); return false; }
-      armed = true;
-      return true;
+      return !cancelled && ok;
     } catch (error) {
       if (error.code !== 'shortcuts.cancelled') report(error.code ?? 'shortcuts.register');
       if (journalLoaded) await recover();
@@ -254,7 +263,7 @@ function installShortcutGroup(s, storage, actions, JOURNAL_KEY, TARGETS) {
     dispose() {
       if (disposal) return disposal;
       cancelled = true;
-      armed = false;
+      armed.clear();
       wake?.();
       disposal = (async () => {
         await ready;

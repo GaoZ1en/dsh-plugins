@@ -1,3 +1,5 @@
+import { DEN_RASTER_LIMIT } from './den-file-model.mjs'
+import { DEN_NOTE_RASTER_TOO_LARGE, denNoteRelativeParts } from './den-note-links.mjs'
 // Structural projection of the pinned CodeMirror Markdown tree. All edits go
 // through CodeMirror transactions; decorations never become the document.
 const DEN_MD_TABLE_LIMIT = 28_000
@@ -7,7 +9,7 @@ const DEN_MD_HEADING = /^(?:ATX|Setext)Heading([1-6])$/u
 const DEN_MD_KEY = /^\s*([\p{L}_][\p{L}\p{N}_. -]{0,79}|"[^"\r\n]+"|'[^'\r\n]+')\s*:\s*(.*)$/u
 const DEN_MD_CALLOUT = /^\[!([\w-]{1,36})\]([+-])?(?:[ \t]+|$)/u
 const DEN_MD_CALLOUT_ICON = Object.freeze({ note: '◆', info: 'ℹ', abstract: '≡', summary: '≡', tip: '✧', hint: '✧', important: '✧', success: '✓', question: '?', warning: '!', caution: '!', danger: '!', failure: '×', bug: '×', example: '▤', quote: '❝' })
-const DEN_MD_TEXT = Object.freeze({ properties: 'Properties', task: 'Task', checked: 'Completed task', table: 'Table' })
+const DEN_MD_TEXT = Object.freeze({ properties: 'Properties', task: 'Task', checked: 'Completed task', table: 'Table', imageTooLarge: 'Image exceeds 2 MiB' })
 
 const denMdChildren = node => {
   const result = []
@@ -71,9 +73,9 @@ export function denMdSafeLink(target, label, embed = false, wiki = false) {
     } catch { return null }
   }
   if (/^[\p{L}][\w+.-]*:/u.test(clean) || /^(?:\/|\\|~)|\\/u.test(clean)) return null
-  let decoded
-  try { decoded = decodeURIComponent(clean.split('#', 1)[0]) } catch { return null }
-  if (/^(?:\/|\\|~)|[\\:]|[\u0000-\u001f\u007f]/u.test(decoded) || decoded.split('/').some(part => part === '..' || part.startsWith('.'))) return null
+  // Syntax recognition permits normal dot segments. The scoped or explicit
+  // local resolver decides whether normalization stays within its allowed base.
+  if (!denNoteRelativeParts(clean)) return null
   return { kind: embed ? 'embed' : wiki ? 'wiki' : 'local', target: clean, label }
 }
 
@@ -344,17 +346,17 @@ export function denMdStructure(state, tree) {
       const marks = children.filter(child => child.name === 'LinkMark')
       if (marks.length < 2) return
       const labelFrom = marks[0].to, labelTo = marks[1].from
-      if (labelFrom >= labelTo) return
+      const isImage = name === 'Image'
+      if (labelFrom > labelTo || (!isImage && labelFrom === labelTo)) return
       const label = doc.sliceString(labelFrom, labelTo)
       const url = denMdText(doc, children.find(child => child.name === 'URL'))
       const rawRef = denMdText(doc, children.find(child => child.name === 'LinkLabel')).slice(1, -1) || label
       const range = denMdSpan(node.from, node.to)
-      const isImage = name === 'Image'
       const emit = target => {
         const descriptor = denMdSafeLink(target, label, isImage)
         const raster = denMdEmbedInfo(descriptor)
         if (raster) marker(range, range.from, range.to, { widget: { type: 'embed', from: range.from, ...raster } })
-        else {
+        else if (labelFrom < labelTo) {
           marker(range, node.from, labelFrom)
           marker(range, labelTo, node.to)
           push(denMdSpan(labelFrom, labelTo), { className: isImage ? 'kden-md-link kden-md-embed-label' : 'kden-md-link', link: range.from })
@@ -593,6 +595,7 @@ const DEN_MD_THEME = {
   '.kden-md-link[data-den-md-link]': { cursor: 'text' },
   '.kden-md-embed-label::before,.kden-md-image-pending::before': { content: '"↳ "', color: 'var(--dsw-alias-label-secondary)' },
   '.kden-md-image': { display: 'inline-block', verticalAlign: 'middle', maxWidth: '100%', cursor: 'text' },
+  '.kden-md-image-oversize': { color: 'var(--dsw-alias-state-error-primary)', overflowWrap: 'anywhere' },
   '.kden-md-image img': { display: 'block', maxWidth: '100%', height: 'auto', objectFit: 'contain', maxHeight: 'min(60dvh, 750px)', borderRadius: '5px' },
   '.kden-md-footnote': { fontSize: '.72em', verticalAlign: 'super', lineHeight: '0', cursor: 'text' },
   '.kden-md-footnote-def': { color: 'var(--dsw-alias-label-secondary)', marginInlineEnd: '.4em', fontVariantNumeric: 'tabular-nums' },
@@ -676,7 +679,14 @@ export function createDenNoteMarkdown(assets, { getMathRanges = () => [], getMat
           // Renderer only receives safe local blobs from an injected scoped
           // provider. The original Markdown target is never an element src.
           Promise.resolve().then(() => loading.abort.signal.aborted ? null : loadEmbed({ target: model.target }, loading.abort.signal)).then(blob => {
-            if (loading.abort.signal.aborted || !blob || !DEN_MD_RASTER_MIME.has(blob.type) || !(blob.size > 0 && blob.size <= 10 * 1024 * 1024)) return
+            if (loading.abort.signal.aborted || !blob) return
+            if (blob === DEN_NOTE_RASTER_TOO_LARGE || (DEN_MD_RASTER_MIME.has(blob.type) && blob.size > DEN_RASTER_LIMIT)) {
+              fallback.classList.add('kden-md-image-oversize')
+              fallback.setAttribute('role', 'status')
+              fallback.textContent += ` · ${label('imageTooLarge')}`
+              return
+            }
+            if (!DEN_MD_RASTER_MIME.has(blob.type) || !(blob.size > 0 && blob.size <= DEN_RASTER_LIMIT)) return
             const image = document.createElement('img')
             image.alt = model.label || model.target
             image.decoding = 'async'

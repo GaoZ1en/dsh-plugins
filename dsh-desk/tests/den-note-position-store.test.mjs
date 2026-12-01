@@ -42,6 +42,17 @@ test('an unsaved Sheet viewport survives a switch without replacing its durable 
   assert.equal(store.get('note'), null)
 })
 
+test('opening more notes does not evict reading positions of Sheets still on the Desk', () => {
+  const storage = storageFixture(), store = createDenNotePositionStore(storage)
+  const position = denCaptureNotePosition(denPrepareNotePosition(text), { topLine: 5 })
+  const ids = Array.from({ length: 150 }, (_, i) => `note-${i}`)
+  for (const id of ids) store.set(id, position)
+  store.prune(ids.slice(0, -1))
+  const again = createDenNotePositionStore(storage)
+  assert.deepEqual(again.get(ids[0]), position)
+  assert.equal(again.get(ids.at(-1)), null)
+})
+
 test('malformed metadata and unavailable storage do not affect note access', () => {
   const storage = storageFixture()
   storage.data.set('koishi.desk.notePositions.v1', '[["board",{"v":1,"caret":"source"}]]')

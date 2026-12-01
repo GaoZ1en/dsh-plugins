@@ -61,5 +61,5 @@ test('undo to the old baseline after a real conflict cannot silently discard the
   assert.equal(runtime.canClose(id), true)
   assert.equal(runtime.hasDirty(), false)
   assert.equal(text, external)
-  assert.equal(attempts, 1, 'no retry overwrote genuine external content')
+  assert.equal(attempts, 0, 'explicit preflight did not attempt to write over divergent bytes')
 })

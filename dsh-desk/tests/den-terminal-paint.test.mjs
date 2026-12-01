@@ -3,7 +3,22 @@ import { getEventListeners } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { Script } from 'node:vm'
-import { denTerminalPaint as paint } from '../src/den-terminal-body.mjs'
+import { denActivateTerminalLink, denTerminalPaint as paint } from '../src/den-terminal-body.mjs'
+
+test('OSC links only activate from an intentional trusted primary click and have no unsafe fallback', () => {
+  const urls = []
+  const open = url => { urls.push(url); return true }
+  const click = { isTrusted: true, button: 0 }
+  for (const event of [null, {}, { ...click, isTrusted: false }, { ...click, button: 1 }, { ...click, defaultPrevented: true }]) {
+    assert.equal(denActivateTerminalLink(event, 'https://example.test', open), false)
+  }
+  for (const url of ['http:example.test', 'https:///example.test', 'http://@example.test/', 'https://user%20name@example.test',
+    'file:///private', 'data:text/plain,body', 'javascript:alert(1)', 'https://example.test/\\evil']) {
+    assert.equal(denActivateTerminalLink(click, url, open), false, url)
+  }
+  assert.equal(denActivateTerminalLink(click, 'HTTPS://example.test/a#b', open), true)
+  assert.deepEqual(urls, ['https://example.test/a#b'])
+})
 
 // Same local UMD as the bundle. Its parser, write queue and buffers all work without open()/DOM.
 const code = await readFile(new URL('../src/vendor/terminal/xterm.js', import.meta.url), 'utf8')

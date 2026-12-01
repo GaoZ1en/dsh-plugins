@@ -166,36 +166,39 @@ test('waits for ready without polling, and disposal cancels loading subscription
   assert.equal(edits(g).length, 0);
 });
 
-test('preflight rejects another custom command, fixed action, or preexisting custom non-target key without preference writes', async () => {
+test('a foreign or fixed binding blocks only its command without being displaced', async () => {
   const cases = [
-    { overrides: { 'other.keep': binding('KeyN') } },
-    { overrides: { 'session.new': binding('KeyN') } },
-    { overrides: { 'koishi.tab.new': binding('KeyG') } },
-    { overrides: { 'koishi.tab.new': binding('KeyN'), 'session.new': binding('KeyN') } },
-    { overrides: {}, options: { fixed: [{ id: 'fixed.thing', bindings: [binding('KeyW')] }] } },
-    { overrides: {}, options: { issue: 'reserved' } },
+    { overrides: { 'other.keep': binding('KeyN') }, changed: ['page.close', 'koishi.tab.close'] },
+    { overrides: {}, options: { fixed: [{ id: 'fixed.thing', bindings: [binding('KeyW')] }] }, changed: ['session.new', 'koishi.tab.new'] },
+    { overrides: {}, options: { issue: 'reserved' }, changed: [] },
   ];
-  for (const { overrides, options } of cases) {
+  for (const { overrides, options, changed } of cases) {
     const f = setup(overrides, options);
     const h = installTabShortcuts(f.s, f.storage, f.actions);
     assert.equal(await h.ready, false);
-    assert.equal(edits(f).length, 0);
-    assert.equal(f.values.has(KEY), false);
+    assert.deepEqual(edits(f).map(call => call.op.id), changed);
+    assert.equal(f.values.has(KEY), changed.length > 0);
     assert.ok(f.errors.includes('shortcuts.conflict'));
     await h.dispose();
     assert.deepEqual(f.profile(), overrides);
   }
 });
 
-test('non-target builtin custom bindings remain intact', async () => {
-  const initial = { 'session.new': binding('KeyG'), 'page.close': binding('KeyH') };
-  const f = setup(initial);
-  const h = installTabShortcuts(f.s, f.storage, f.actions);
-  assert.equal(await h.ready, true);
-  assert.equal(edits(f).length, 2);
-  assert.deepEqual(f.profile()['session.new'], initial['session.new']);
-  assert.deepEqual(f.profile()['page.close'], initial['page.close']);
-  await h.dispose(); assert.deepEqual(f.profile(), initial);
+test('explicit custom and null overrides for either stock or Desk commands are not replaced', async () => {
+  for (const initial of [
+    { 'session.new': binding('KeyG'), 'page.close': null },
+    { 'koishi.tab.new': null, 'koishi.tab.close': binding('KeyH') },
+    { 'session.new': binding('KeyN'), 'koishi.tab.close': null },
+  ]) {
+    const f = setup(initial);
+    const h = installTabShortcuts(f.s, f.storage, f.actions);
+    assert.equal(await h.ready, true);
+    assert.equal(edits(f).length, 0);
+    assert.deepEqual(f.profile(), initial);
+    assert.deepEqual(f.errors, []);
+    await h.dispose();
+    assert.deepEqual(f.profile(), initial);
+  }
 });
 
 test('preexisting matching custom overrides are retained without acquiring their ownership', async () => {
@@ -207,15 +210,18 @@ test('preexisting matching custom overrides are retained without acquiring their
   await h.dispose(); assert.deepEqual(f.profile(), initial);
 });
 
-test('single failed transfer compensates prior writes and removes unapplied journal entry', async () => {
+test('a failed transfer compensates only the affected command pair', async () => {
   let failed = false;
   const f = setup({}, { onEdit(op) { if (op.id === 'koishi.tab.close' && op.type === 'set' && !failed) { failed = true; return 'write-failed'; } } });
   const h = installTabShortcuts(f.s, f.storage, f.actions);
   assert.equal(await h.ready, false);
-  assert.deepEqual(f.profile(), {});
-  assert.equal(f.values.has(KEY), false);
+  assert.deepEqual(f.profile(), { 'session.new': null, 'koishi.tab.new': binding('KeyN') });
+  assert.deepEqual(JSON.parse(f.values.get(KEY)).entries.map(e => e.id), ['session.new', 'koishi.tab.new']);
+  assert.equal(f.commands.get('koishi.tab.new').resolve({ modal: null }).status, 'handled');
   assert.ok(f.errors.includes('shortcuts.write-failed'));
   await h.dispose();
+  assert.deepEqual(f.profile(), {});
+  assert.equal(f.values.has(KEY), false);
 });
 
 test('bounded stale retry preserves unrelated concurrent edits', async () => {
@@ -237,13 +243,14 @@ test('stale retry never steals a changed target and does not loop indefinitely',
   } });
   const h = installTabShortcuts(f.s, f.storage, f.actions);
   assert.equal(await h.ready, false);
-  assert.deepEqual(f.profile(), { 'session.new': binding('KeyG') });
-  assert.equal(edits(f).length, 1);
+  assert.deepEqual(f.profile(), { 'session.new': binding('KeyG'), 'page.close': null, 'koishi.tab.close': binding('KeyW') });
+  assert.deepEqual(edits(f).map(call => call.op.id), ['session.new', 'page.close', 'koishi.tab.close']);
   await h.dispose();
+  assert.deepEqual(f.profile(), { 'session.new': binding('KeyG') });
   const g = setup({}, { onEdit: () => 'stale' });
   const other = installTabShortcuts(g.s, g.storage, g.actions);
   assert.equal(await other.ready, false);
-  assert.equal(edits(g).length, 3);
+  assert.equal(edits(g).length, 6); // Three retries per pristine stock command.
   assert.ok(g.errors.includes('shortcuts.stale'));
   await other.dispose();
 });
@@ -260,9 +267,10 @@ test('a later custom ID changed while an earlier edit is in flight is not acquir
   } });
   const h = installTabShortcuts(f.s, f.storage, f.actions);
   assert.equal(await h.ready, false);
-  assert.deepEqual(f.profile(), { 'koishi.tab.new': binding('KeyG') });
+  assert.deepEqual(f.profile(), { 'koishi.tab.new': binding('KeyG'), 'page.close': null, 'koishi.tab.close': binding('KeyW') });
   assert.ok(f.errors.includes('shortcuts.changed'));
   await h.dispose();
+  assert.deepEqual(f.profile(), { 'koishi.tab.new': binding('KeyG') });
 });
 
 test('journal read/write failures cause no native preference writes', async () => {
@@ -406,27 +414,33 @@ test('new binding conflicts never unbind, disarm or rewrite the existing new/clo
     const before = f.profile(), journal = f.values.get(KEY), count = edits(f).length;
     const h = installTabSwitchShortcuts(f.s, f.storage, f.actions);
     assert.equal(await h.ready, false);
-    assert.equal(edits(f).length, count);
-    assert.deepEqual(f.profile(), before);
+    const blocked = options.fixed ? 'koishi.tab.select3' : 'koishi.tab.next';
+    assert.deepEqual(edits(f).slice(count).map(call => call.op.id), switchIds.filter(id => id !== blocked));
+    assert.equal(Object.hasOwn(f.profile(), blocked), false);
     assert.equal(f.values.get(KEY), journal);
     assert.equal(f.commands.get('koishi.tab.new').resolve({ modal: null }).status, 'handled');
     assert.equal(f.commands.get('koishi.tab.close').resolve({ modal: null }).status, 'handled');
-    await h.dispose(); await base.dispose();
+    await h.dispose();
+    assert.deepEqual(f.profile(), before);
+    await base.dispose();
   }
 });
 
-test('switch-group partial save failure rolls back only the new group', async () => {
+test('one switch-command save failure does not roll back other switches or the base group', async () => {
   const f = setup({}, { onEdit: op => op.id === 'koishi.tab.select5' && op.type === 'set' ? 'write-failed' : undefined });
   const base = installTabShortcuts(f.s, f.storage, f.actions);
   assert.equal(await base.ready, true);
   const before = f.profile(), journal = f.values.get(KEY);
   const h = installTabSwitchShortcuts(f.s, f.storage, f.actions);
   assert.equal(await h.ready, false);
-  assert.deepEqual(f.profile(), before);
+  assert.equal(Object.hasOwn(f.profile(), 'koishi.tab.select5'), false);
+  assert.deepEqual(f.profile()['koishi.tab.select6'], binding('Digit6'));
   assert.equal(f.values.get(KEY), journal);
-  assert.equal(f.values.has(SWITCH_KEY), false);
+  assert.deepEqual(JSON.parse(f.values.get(SWITCH_KEY)).entries.map(item => item.id), switchIds.filter(id => id !== 'koishi.tab.select5'));
   assert.equal(f.commands.get('koishi.tab.close').resolve({ modal: null }).status, 'handled');
-  await h.dispose(); await base.dispose();
+  await h.dispose();
+  assert.deepEqual(f.profile(), before);
+  await base.dispose();
 });
 
 test('switch-group disposal preserves later user edits and preexisting matching assignments', async () => {

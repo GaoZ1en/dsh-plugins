@@ -70,27 +70,46 @@ export function loadPinnedConfig(storage, forbiddenOrigins = []) {
   } catch { return { pins: [], error: 'configInvalid' } }
 }
 
-// Persist a return address, not a browsing history. Query/fragment values can
-// contain form contents or credentials, so they never enter this ledger.
-const WEB_AUTH_ROUTE = /(?:^|[/.!#_;=-])(?:auth(?:enticate|entication)?|oauth\d?|oidc|saml|sso|cas|login|log-in|logout|log-out|signin|sign-in|signon|signup|sign-up|signout|sign-out|callback|mfa|2fa|verify|password|token|reset|recover(?:y)?|activate|activation|invite|invitation|magic-link)(?=$|[/.!#_;=-])/iu
-const WEB_AUTH_PARAM = /(?:token|session|sso|credential|auth|signature|passwd|password|secret|jwt|saml|ticket|^code$|^state$|^sig$|^key$|^x-amz-|^x-goog-)/iu
+// Persist one return address, not history. Inspect explicitly named auth
+// endpoints and credential fields, but never reserialize the query/hash or
+// infer secrets from the length/shape of an ordinary URL value.
+const WEB_AUTH_PATH = /(?:^|\/)(?:auth(?:entication)?|oauth[12]?|oidc|saml2?|sso|cas)(?:\/[^/;]+)*\/(?:callback|redirect|return|authorize|acs|token|logout)(?:[/.;]|$)|(?:^|\/)(?:callback|oauth[-_]callback|auth[-_]callback|signin[-_]oidc|saml[-_]acs)(?:[/.;]|$)|^\/(?:login|log-in|logout|log-out|sign-in|signin|signout|sign-out|password-reset|reset-password|magic-link)(?:[/.;]|$)/iu
+const WEB_CREDENTIAL_FIELDS = new Set([
+  'access_token', 'refresh_token', 'id_token', 'token', 'oauth_token', 'oauth_token_secret', 'oauth_verifier',
+  'authorization_code', 'code_verifier', 'samlrequest', 'samlresponse',
+  'session_token', 'session_id', 'password', 'passwd', 'client_secret', 'api_key', 'apikey', 'credential',
+  'authorization', 'signature', 'sig', 'ticket', 'jwt', 'x-amz-signature', 'x-amz-credential', 'x-amz-security-token',
+  'x-goog-signature', 'x-goog-credential', 'x-goog-security-token',
+])
+
+// Decode only for classification. Preserve a literal percent or a malformed
+// escape in an otherwise valid browser address, and inspect nested encodings.
+function webInspectUrlPart(value) {
+  for (let depth = 0; depth < 4; depth++) {
+    const next = value.replace(/%[\da-f]{2}/giu, escape => String.fromCharCode(Number.parseInt(escape.slice(1), 16)))
+    if (next === value) break
+    value = next
+  }
+  return value
+}
 
 export function resumableWebUrl(value, forbiddenOrigins = []) {
-  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return null
+  if (typeof value !== 'string' || !/^https?:\/\//i.test(value) || /[\u0000-\u0020\u007f]/u.test(value)) return null
   try {
     const url = new URL(normalizeWebUrl(value, forbiddenOrigins))
-    const path = decodeURIComponent(url.pathname)
-    // Repeated encoding is not a useful return address, and makes an auth
-    // route or embedded credentials impossible to classify reliably.
-    if (/%[0-9a-f]{2}/iu.test(path) || /[@\s\x00-\x1F]/u.test(path)) return null
-    let fragment = url.hash
-    try { fragment = decodeURIComponent(fragment) } catch { return null }
-    if (WEB_AUTH_ROUTE.test(url.hostname) || WEB_AUTH_ROUTE.test(path) || WEB_AUTH_ROUTE.test(fragment)
-      || /[A-Za-z0-9_-]{48,}|(?:^|[/.])eyJ[A-Za-z0-9_-]{8,}\./u.test(path)
-      || [...url.searchParams.keys()].some(key => WEB_AUTH_PARAM.test(key))
-      || /(?:^|[?&#])[^/?&#=]*(?:token|credential|auth|signature|password|secret|jwt|saml|ticket|state)[^/?&#=]*=/iu.test(fragment)) return null
-    url.search = ''
-    url.hash = ''
+    const path = webInspectUrlPart(url.pathname)
+    const fragment = webInspectUrlPart(url.hash.slice(1))
+    const fragmentPath = fragment.split('?')[0]
+    // Fragment routers may carry either `#field=value`, `#/route?field=value`,
+    // or their percent-encoded equivalents. An ordinary anchor is left intact.
+    const fragmentFields = fragment.includes('?') ? fragment.slice(fragment.indexOf('?') + 1) : fragment
+    const fields = new Set([...url.searchParams.keys(), ...fragmentFields.split('&')
+      .filter(part => part.includes('=')).map(part => part.split('=')[0])]
+      .map(key => webInspectUrlPart(key).toLowerCase()))
+    const exchangeContext = ['redirect_uri', 'response_type', 'grant_type', 'code_challenge', 'client_id'].some(key => fields.has(key))
+    if (WEB_AUTH_PATH.test(path) || WEB_AUTH_PATH.test(fragmentPath.replace(/^!/u, ''))
+      || [...fields].some(key => WEB_CREDENTIAL_FIELDS.has(key))
+      || (exchangeContext && ['code', 'state', 'relaystate'].some(key => fields.has(key)))) return null
     return url.href
   } catch { return null }
 }
@@ -98,33 +117,45 @@ export function resumableWebUrl(value, forbiddenOrigins = []) {
 function createWebResumeLedger(storage, forbiddenOrigins) {
   function read() {
     const raw = storage?.getItem(WEB_RESUME_KEY)
-    if (raw == null) return new Map()
+    if (raw == null) return { pages: new Map(), dirty: false }
     if (typeof raw !== 'string' || raw.length > 5_000_000) return null
     const parsed = JSON.parse(raw)
     // Unknown formats are left alone instead of being overwritten on upgrade.
     if (parsed?.version !== 1 || !Array.isArray(parsed.pages)) return null
-    return new Map(parsed.pages.slice(-WEB_RESUME_MAX).flatMap(pair => {
-      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || !WEB_CARRIER_ID.test(pair[0])) return []
-      const url = resumableWebUrl(pair[1], forbiddenOrigins)
-      return url ? [[pair[0], url]] : []
-    }))
+    const pages = new Map()
+    let dirty = parsed.pages.length > WEB_RESUME_MAX
+    for (const pair of parsed.pages.slice(-WEB_RESUME_MAX)) {
+      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || !WEB_CARRIER_ID.test(pair[0])) { dirty = true; continue }
+      const [id, value] = pair
+      if (pages.delete(id)) dirty = true // The last record is authoritative, even if unsafe.
+      const url = resumableWebUrl(value, forbiddenOrigins)
+      if (url === null || url !== value) dirty = true
+      if (url) pages.set(id, url)
+    }
+    return { pages, dirty }
+  }
+  function save(pages) {
+    storage?.setItem(WEB_RESUME_KEY, JSON.stringify({ version: 1, pages: [...pages].slice(-WEB_RESUME_MAX) }))
   }
   function mutate(id, url) {
     if (typeof id !== 'string' || !WEB_CARRIER_ID.test(id)) return
     try {
-      const pages = read()
-      if (!pages || (url ? pages.get(id) === url : !pages.has(id))) return
+      const current = read()
+      if (!current) return
+      const { pages, dirty } = current
+      if (!dirty && (url ? pages.get(id) === url : !pages.has(id))) return
       pages.delete(id)
       if (url) pages.set(id, url)
-      storage?.setItem(WEB_RESUME_KEY, JSON.stringify({ version: 1, pages: [...pages].slice(-WEB_RESUME_MAX) }))
+      save(pages)
     } catch { /* An unavailable ledger must not block browser navigation. */ }
   }
+  try {
+    const current = read()
+    if (current?.dirty) save(current.pages)
+  } catch { /* An unreadable/unknown ledger must not be replaced on upgrade. */ }
   return {
-    get(id) { try { return read()?.get(id) } catch { return undefined } },
-    record(id, value) {
-      const url = resumableWebUrl(value, forbiddenOrigins)
-      if (url) mutate(id, url)
-    },
+    get(id) { try { return read()?.pages.get(id) } catch { return undefined } },
+    record(id, value) { mutate(id, resumableWebUrl(value, forbiddenOrigins)) },
     remove: id => mutate(id, null),
   }
 }
@@ -228,47 +259,48 @@ export function createWebWorkspace(options) {
     if (typeof change.title === 'string' && !r.pinned && change.title.trim()) r.title = change.title.trim().slice(0, 240)
     for (const key of ['loading', 'canGoBack', 'canGoForward']) if (typeof change[key] === 'boolean') r[key] = change[key]
     if (change.error === 'rendererStopped') r.replaceCarrier = true
-    if (change.error === null) r.nativeDiagnostic = null
-    if (typeof change.nativeDiagnostic === 'string' && /^(PDF:|NATIVE:)/.test(change.nativeDiagnostic)) r.nativeDiagnostic = change.nativeDiagnostic.slice(0, 800)
-    if ('error' in change) r.error = change.error ? (change.error === 'loadFailed' && r.nativeDiagnostic ? r.nativeDiagnostic : msg(change.error)) : null
+    if ('error' in change) r.error = change.error ? msg(change.error) : null
     publish()
   }
   function ensure(r) {
     if (disposed || records.get(r.id) !== r || !r.requested || !r.host) return Promise.resolve(null)
     if (r.opening) return r.opening
-    if (r.carrier) return r.carrier.ready.then(() => r.carrier)
+    if (r.carrier) return Promise.resolve(r.carrier)
+    const host = r.host
+    const ownership = r.carrierOwnership = {}
+    const owns = () => !disposed && records.get(r.id) === r && r.host === host && r.carrierOwnership === ownership
+    let carrier
+    const opening = Promise.resolve().then(async () => {
+      if (!owns()) return null
+      carrier = options.createCarrier(host, {
+        initialUrl: r.url,
+        onState: change => { if (owns()) patch(r, change) },
+        onCommitted: url => { if (owns()) resume.record(r.id, url) },
+        onOpen: url => {
+          void Promise.resolve().then(() => {
+            if (owns()) return options.onOpenRequested ? options.onOpenRequested(r.id, url) : api.open(url)
+          }).catch(() => { if (owns()) patch(r, { error: 'openFailed' }) })
+        },
+      })
+      if (!owns()) { void retireCarrier(carrier); return null }
+      r.carrier = carrier
+      await carrier.ready
+      if (!owns()) { void retireCarrier(carrier); return null }
+      return carrier
+    }).catch(error => {
+      if (owns()) {
+        r.carrier = null
+        r.carrierOwnership = null
+        patch(r, { loading: false, error: error?.code ?? 'loadFailed' })
+      }
+      if (carrier) void retireCarrier(carrier)
+      return null
+    }).finally(() => { if (r.opening === opening) r.opening = null })
+    r.opening = opening
     r.loading = true
     r.error = null
     publish()
-    r.opening = Promise.resolve().then(() => {
-      if (disposed || records.get(r.id) !== r || !r.requested || !r.host) return null
-      const ownership = r.carrierOwnership = {}
-      const carrier = options.createCarrier(r.host, {
-        initialUrl: r.url,
-        onState: change => patch(r, change),
-        onCommitted: url => {
-          if (!disposed && records.get(r.id) === r && r.carrierOwnership === ownership) resume.record(r.id, url)
-        },
-        onOpen: url => {
-          if (disposed || records.get(r.id) !== r) return
-          void Promise.resolve().then(() => options.onOpenRequested ? options.onOpenRequested(r.id, url) : api.open(url))
-            .catch(() => patch(r, { error: 'openFailed' }))
-        },
-      })
-      r.carrier = carrier
-      return carrier.ready.then(() => {
-        if (disposed || records.get(r.id) !== r) { void retireCarrier(carrier); return null }
-        return carrier
-      })
-    }).catch(async error => {
-      const failed = r.carrier
-      r.carrier = null
-      r.carrierOwnership = null
-      if (failed) await retireCarrier(failed)
-      patch(r, { loading: false, error: error?.code ?? 'loadFailed' })
-      return null
-    }).finally(() => { r.opening = null })
-    return r.opening
+    return opening
   }
   function activate(id) {
     const r = recordOf(id)
@@ -289,11 +321,12 @@ export function createWebWorkspace(options) {
     void ensure(r)
   }
   async function disposeRecord(r) {
-    const carrier = r.carrier
+    const { carrier, opening } = r
     r.carrier = null
     r.carrierOwnership = null
+    r.opening = null
     if (carrier) await retireCarrier(carrier)
-    if (r.opening) await r.opening.catch(() => {})
+    if (opening) await opening.catch(() => {})
   }
   async function navigate(id, url) {
     const r = recordOf(id)
@@ -426,10 +459,13 @@ export function createWebWorkspace(options) {
     openExternal(id) { const r = recordOf(id); options.openExternal?.(validUrl(r.url)) },
     attach(id, host) {
       const r = recordOf(id)
+      if (r.host && r.host !== host) void disposeRecord(r)
+      const attachment = r.hostAttachment = {}
       r.host = host
       void ensure(r)
       return () => {
-        if (r.host !== host) return
+        if (r.hostAttachment !== attachment) return
+        r.hostAttachment = null
         r.host = null
         void disposeRecord(r)
       }

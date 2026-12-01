@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import editor from '../src/vendor/note/editor.cjs'
+import { createDenNoteSource } from '../src/den-note-source.mjs'
 import { denNoteApplyChanges, denNoteProject, denNoteRawOffset, denNoteScan } from '../src/den-note-engine.mjs'
 
 test('a normalized editor projection preserves BOM, mixed endings, YAML, and wiki syntax when splicing', () => {
@@ -24,4 +26,56 @@ test('the math scanner distinguishes exact formulas from YAML, code, wiki links 
   assert.deepEqual(scan.protectedSpans.map(t => t.kind), ['yaml', 'code', 'wiki', 'code'])
   assert.equal(source.slice(scan.headings[0].from, scan.headings[0].content), '# ')
   for (const token of scan.math) assert.equal(source.slice(token.bodyFrom, token.bodyTo), token.latex)
+})
+
+function sourceFixture(raw, extras = {}) {
+  let record = Object.freeze({ id: 'sheet', opened: true, bindingGeneration: 1, text: raw, readOnly: false, ...extras })
+  const writes = []
+  const source = createDenNoteSource({ snapshot: record, readCurrent: () => record, commit(text, expected) {
+    assert.equal(expected, record)
+    writes.push(text); record = Object.freeze({ ...record, text, dirty: true }); return true
+  } })
+  let state = editor.EditorState.create({ doc: source.project.text, extensions: editor.history() })
+  const view = { get state() { return state }, update([tr]) { state = tr.state }, dispatch(tr) { return source.dispatch([tr], view) } }
+  const undo = editor.historyKeymap.find(binding => binding.key === 'Mod-z').run
+  return { source, writes, view, undo: () => undo(view), change: changes => view.dispatch(state.update({ changes })),
+    replace() { record = Object.freeze({ ...record, bindingGeneration: record.bindingGeneration + 1 }) } }
+}
+
+test('mixed EOL stays byte-exact until explicit normalization; subsequent editing and undo retain BOM and LF', () => {
+  const raw = '\uFEFFA\r\nB\rC\n', f = sourceFixture(raw)
+  assert.ok(f.source.mixed && f.source.normalizable())
+  assert.equal(f.source.selection({ from: 0, to: f.view.state.doc.length }).text, raw.slice(1))
+  assert.equal(f.change({ from: 0, insert: 'x' }), false)
+  assert.deepEqual(f.writes, [])
+  assert.equal(f.source.normalize(), true)
+  assert.equal(f.source.mixed, false)
+  assert.ok(f.source.editable())
+  assert.deepEqual(f.writes, ['\uFEFFA\nB\nC\n'])
+  assert.equal(f.change({ from: 1, to: 2, insert: 'β\nα' }), true)
+  assert.equal(f.source.project.raw, '\uFEFFAβ\nαB\nC\n')
+  assert.equal(f.undo(), true)
+  assert.equal(f.source.project.raw, '\uFEFFA\nB\nC\n')
+  assert.equal(f.undo(), false, 'the explicit full-file conversion is separate from editor history')
+})
+
+test('a read-only, stale, or conflicted holder cannot normalize the original', () => {
+  for (const extras of [{ readOnly: true }, { conflict: true }, { loading: true }]) {
+    const f = sourceFixture('a\r\nb\nc', extras)
+    assert.equal(f.source.normalizable(), false)
+    assert.equal(f.source.normalize(), false)
+    assert.deepEqual(f.writes, [])
+  }
+  const f = sourceFixture('a\rb\nc'); f.replace()
+  assert.equal(f.source.normalize(), false)
+  assert.deepEqual(f.writes, [])
+})
+
+test('ordinary undo restores exact bytes for every uniform separator including repeated empty lines', () => {
+  for (const sep of ['\r\n', '\r', '\n']) {
+    const raw = '\uFEFF' + ['甲', '', '乙', ''].join(sep), f = sourceFixture(raw)
+    assert.equal(f.change({ from: 0, to: f.view.state.doc.length, insert: 'Ω' }), true)
+    assert.equal(f.undo(), true)
+    assert.equal(f.source.project.raw, raw)
+  }
 })

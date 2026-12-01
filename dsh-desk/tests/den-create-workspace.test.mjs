@@ -114,6 +114,33 @@ test('an already-started create is not rolled back but its stale WorkspaceView i
   }
 })
 
+test('fallback modal can dismiss during Host creation and never apply the late Workspace', async () => {
+  const { options, workspace } = fixture({ native: false })
+  const writing = deferred(), started = deferred()
+  const dialog = new AbortController()
+  let acceptModal, selectDirectory, effect
+  options.createWorkspace = path => { started.resolve(path); return writing.promise }
+  const pending = denPickWorkspaceDirectory({ ...options, commitFallback({ signal, commit }) {
+    assert.equal(signal, options.signal)
+    selectDirectory = path => { effect = commit(path, dialog.signal) }
+    return new Promise(resolve => { acceptModal = resolve })
+  } })
+  selectDirectory(workspace.path)
+  assert.deepEqual(await started.promise, { path: workspace.path })
+  dialog.abort()
+  acceptModal(null)
+  assert.equal(await pending, null, 'the dialog returns before the Host reply')
+  assert.equal(await effect, null)
+  writing.resolve(workspace)
+})
+
+test('an active fallback commit returns the created Workspace, not a path to create twice', async () => {
+  const { options, workspace, calls } = fixture({ native: false })
+  const result = await denPickWorkspaceDirectory({ ...options, commitFallback({ signal, commit }) { return commit(workspace.path, signal) } })
+  assert.equal(result, workspace)
+  assert.deepEqual(calls, [['create', [{ path: workspace.path }]]])
+})
+
 test('active failures propagate unchanged and never trigger a second picker', async () => {
   const failure = new Error('picker failed')
   const { calls, options } = fixture()

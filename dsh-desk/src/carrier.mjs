@@ -1,35 +1,5 @@
 // Native guest setup is adapted from dsh-dots (MIT); the Desktop bridge owns
 // the lease, sandbox, partition, navigation policy and approved popup events.
-// Temporary PDF diagnosis: only static built-in resource identifiers and error
-// categories leave this function. Never forward console text or URL query data.
-export function pdfInternalDiagnostic(event, failedLoad = false) {
-  try {
-    const e = event?.details ?? event
-    if (!e || (!failedLoad && ![2, 3, 'warning', 'error'].includes(e.level))) return null
-    const u = new URL(failedLoad ? e.validatedURL : e.sourceId)
-    if (u.username || u.password || u.port) return null
-    if (!(u.protocol === 'chrome:' && u.host === 'resources') &&
-        !(u.protocol === 'chrome-extension:' && u.host === 'mhjfbmdgcfjbbpaeojofohoefgiehjai')) return null
-    if (!/^\/[a-zA-Z0-9_./-]{1,160}$/.test(u.pathname)) return null
-    const kinds = ['ERR_BLOCKED_BY_CLIENT', 'ERR_ACCESS_DENIED', 'ERR_FILE_NOT_FOUND',
-      'ERR_UNKNOWN_URL_SCHEME', 'ERR_FAILED', 'ReferenceError', 'TypeError', 'SyntaxError']
-    const kind = failedLoad ? (e.errorCode === -20 ? 'ERR_BLOCKED_BY_CLIENT' : 'LOAD_ERROR')
-      : kinds.find(value => typeof e.message === 'string' && e.message.includes(value)) ?? 'COMPONENT_ERROR'
-    const line = e.lineNumber ?? e.line
-    const suffix = Number.isInteger(line) && line > 0 && line < 2000000 ? ':' + line : ''
-    return 'PDF: ' + kind + ' ' + u.protocol + '//' + u.host + u.pathname + suffix
-  } catch { return null }
-}
-
-export function nativeLoadFailureName(error) {
-  const names = ['ERR_BLOCKED_BY_CLIENT', 'ERR_ABORTED', 'ERR_ACCESS_DENIED', 'ERR_NAME_NOT_RESOLVED',
-    'ERR_CONNECTION_REFUSED', 'ERR_CONNECTION_CLOSED', 'ERR_CONNECTION_RESET', 'ERR_CONNECTION_TIMED_OUT',
-    'ERR_TIMED_OUT', 'ERR_NETWORK_CHANGED', 'ERR_INTERNET_DISCONNECTED', 'ERR_CERT_AUTHORITY_INVALID',
-    'ERR_CERT_DATE_INVALID', 'ERR_SSL_PROTOCOL_ERROR', 'ERR_HTTP_RESPONSE_CODE_FAILURE',
-    'ERR_INVALID_RESPONSE', 'ERR_TOO_MANY_REDIRECTS', 'ERR_EMPTY_RESPONSE', 'ERR_FAILED']
-  return names.find(value => error?.code === value ||
-    (typeof error?.message === 'string' && error.message.startsWith(value))) ?? null
-}
 
 export function nativeGuestAttributes(reservation) {
   // Match the installed official carrier's keyboard routing marker. It is not
@@ -107,15 +77,7 @@ export function createWebCarrier(host, handlers, environment = globalThis) {
     rejectReady(error)
   }
   const state = change => { if (!disposed) handlers.onState(change) }
-  const pdfErrors = new Set()
-  const diagnose = (event, failedLoad = false) => {
-    const result = pdfInternalDiagnostic(event, failedLoad)
-    if (result && pdfErrors.size < 4) {
-      pdfErrors.add(result)
-      const diagnostic = [...pdfErrors].join(' · ')
-      state({ error: diagnostic, nativeDiagnostic: diagnostic })
-    }
-  }
+  let navigation = 0
   const observe = () => {
     if (!guest || disposed) return
     try {
@@ -127,11 +89,13 @@ export function createWebCarrier(host, handlers, environment = globalThis) {
     if (disposed || !guest || !url) return
     const parsed = new URL(url)
     if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('invalidUrl')
+    const own = ++navigation
     state({ loading: true, error: null })
     try { await guest.loadURL(parsed.href) }
     catch (error) {
-      const name = nativeLoadFailureName(error)
-      if (name) state({ loading: false, error: 'loadFailed', nativeDiagnostic: 'NATIVE: ' + name })
+      // Replacing a pending load is normal navigation, not a failed page. In
+      // particular an old promise must not put an error over its successor.
+      if (disposed || own !== navigation || error?.code === 'ERR_ABORTED' || error?.errno === -3 || /^ERR_ABORTED\b/u.test(error?.message ?? '')) return
       throw error
     }
   }
@@ -157,22 +121,13 @@ export function createWebCarrier(host, handlers, environment = globalThis) {
         else state({ loading: false, error: null })
       })
       guest.addEventListener('did-start-loading', () => state({ loading: true, error: null }))
-      guest.addEventListener('did-stop-loading', () => {
-        observe(); state({ loading: false, ...(pdfErrors.size ? { error: [...pdfErrors].join(' · ') } : {}) })
-      })
-      guest.addEventListener('did-start-navigation', event => {
-        if (event.isMainFrame && !event.isInPlace) pdfErrors.clear()
-      })
-      guest.addEventListener('console-message', event => diagnose(event))
+      guest.addEventListener('did-stop-loading', () => { observe(); state({ loading: false }) })
       guest.addEventListener('did-navigate', observe)
       guest.addEventListener('did-navigate-in-page', event => { if (event.isMainFrame !== false) observe() })
       guest.addEventListener('page-title-updated', observe)
       guest.addEventListener('page-favicon-updated', event => state({ favicons: event.favicons }))
       guest.addEventListener('did-fail-load', event => {
-        diagnose(event, true)
-        if (event.isMainFrame && event.errorCode !== -3) state({ loading: false, error: 'loadFailed',
-          ...(pdfInternalDiagnostic(event, true) ? { nativeDiagnostic: pdfInternalDiagnostic(event, true) }
-            : Number.isInteger(event.errorCode) ? { nativeDiagnostic: 'NATIVE: ' + event.errorCode } : {}) })
+        if (event.isMainFrame && event.errorCode !== -3) state({ loading: false, error: 'loadFailed' })
       })
       guest.addEventListener('render-process-gone', () => state({ loading: false, error: 'rendererStopped' }))
       if (typeof bridge.onOpenRequested === 'function') unsubscribe = bridge.onOpenRequested(lease, url => {

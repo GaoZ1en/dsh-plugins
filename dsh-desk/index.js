@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
-import { DenNoteCompletionConfig, mountDenNoteCompletion } from './src/den-host-note-completion.mjs'
-import { mountDenPromptLibrary } from './src/den-host-prompt-route.mjs'
+import { denDeskLocalWebOrigin, installDenDeskLocalOrigin } from './src/den-host-local-origin.mjs'
+import { DenNoteCompletionConfig, mountDenNoteCompletion, DEN_NOTE_COMPLETION_ROUTE, DEN_NOTE_COMPLETION_STATUS_ROUTE } from './src/den-host-note-completion.mjs'
+import { mountDenPromptLibrary, DEN_PROMPT_ROUTE } from './src/den-host-prompt-route.mjs'
 
 export const Config = DenNoteCompletionConfig
 
@@ -27,6 +28,8 @@ export function apply(ctx, config) {
         },
       }))
     }
+    scoped.inject(['connection'], local => local.effect(() => installDenDeskLocalOrigin(local, denDeskLocalWebOrigin(scoped.webServer),
+      [DEN_PROMPT_ROUTE, DEN_PROMPT_ROUTE + '/mutate', DEN_NOTE_COMPLETION_ROUTE, DEN_NOTE_COMPLETION_STATUS_ROUTE])))
     if (config?.completionProvider && config.completionModel) {
       scoped.inject(['connection', 'llm'], local => {
         local.effect(() => mountDenNoteCompletion(local, config))

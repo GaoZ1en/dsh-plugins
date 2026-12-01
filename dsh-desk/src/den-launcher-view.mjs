@@ -122,10 +122,14 @@ export function createDenLauncherView(React, { actions, sessionList, workspaceLi
     const label = t(mode === 'file' ? 'launcherOpenFile' : mode === 'home' ? 'launcherFind' : mode === 'workspace' ? 'workspace' : mode === 'web' ? 'address' : 'launcherTerminalTarget')
     const select = id => setHighlight(id)
     const switchMode = next => { setMode(next); setQuery(''); setHighlight(null); setError(false); input.current?.focus({ preventScroll: true }) }
-    const back = () => { if (mode !== baseMode) switchMode(baseMode); else actions.dismiss() }
+    const dismiss = () => {
+      chooser.current?.abort()
+      if (actions.modal.getSnapshot() === detail) actions.dismiss()
+    }
+    const back = () => { if (mode !== baseMode) switchMode(baseMode); else dismiss() }
     useLayoutEffect(() => {
       const node = dialog.current
-      try { node.showModal(); input.current?.focus({ preventScroll: true }) } catch { actions.dismiss() }
+      try { node.showModal(); input.current?.focus({ preventScroll: true }) } catch { dismiss() }
       return () => {
         chooser.current?.abort(); chooser.current = null
         focusFence.restoring = true
@@ -157,7 +161,7 @@ export function createDenLauncherView(React, { actions, sessionList, workspaceLi
           : row.kind === 'file' ? await openFilePicker(fileInput.current, { detail, deskId: desk?.id, fileBoardId: row.fileBoardId, signal: pending.signal })
           : row.kind === 'snippets' ? openSnippetSettings() : null
         if (actions.modal.getSnapshot() !== detail) return
-        if (result) actions.dismiss()
+        if (result) dismiss()
         else if (row.kind !== 'file' || result === false) setError(true)
       } catch (error) {
         if (actions.modal.getSnapshot() === detail && (row.kind !== 'file' || error?.name !== 'AbortError')) setError(true)
@@ -165,7 +169,7 @@ export function createDenLauncherView(React, { actions, sessionList, workspaceLi
       finally {
         if (chooser.current === pending) chooser.current = null
         busyRef.current = false
-        if (actions.modal.getSnapshot() === detail) { setBusy(false); input.current?.focus({ preventScroll: true }) }
+        if (actions.modal.getSnapshot() === detail) setBusy(false)
       }
     }
     const onKeyDown = event => {
@@ -183,7 +187,7 @@ export function createDenLauncherView(React, { actions, sessionList, workspaceLi
       : mode === 'workspace' && !query.trim() ? 'launcherNoWorkspace' : mode === 'terminal' && !query.trim() ? 'launcherNoTerminal'
       : mode === 'web' ? 'launcherInvalidAddress' : 'launcherEmpty')
     return h('dialog', { ref: dialog, className: 'kden-launcher', 'aria-label': t(baseMode === 'file' ? 'launcherOpenFile' : 'launcherNew'),
-      onCancel: event => { event.preventDefault(); if (chooser.current) { chooser.current.abort(); actions.dismiss() } else if (!busyRef.current) back() },
+      onCancel: event => { event.preventDefault(); if (busyRef.current) dismiss(); else back() },
     }, h('style', null, DEN_LAUNCHER_STYLE),
     openFilePicker ? h('input', { type: 'file', ref: fileInput, hidden: true, accept: '.pdf,application/pdf,.md,.markdown' }) : null,
     h('div', { className: 'kden-launcher-head' },
@@ -194,7 +198,7 @@ export function createDenLauncherView(React, { actions, sessionList, workspaceLi
         value: query, maxLength: 8192, readOnly: busy, autoComplete: 'off', spellCheck: false, autoCorrect: 'off', autoCapitalize: 'off',
         onChange: event => { setQuery(event.target.value); setHighlight(null); setError(false) }, onKeyDown,
       }),
-      h('button', { type: 'button', className: 'kden-btn', title: t('cancel'), 'aria-label': t('cancel'), disabled: busy && !chooser.current, onClick: () => { chooser.current?.abort(); actions.dismiss() } }, icon('close'))),
+      h('button', { type: 'button', className: 'kden-btn', title: t('cancel'), 'aria-label': t('cancel'), onClick: dismiss }, icon('close'))),
     h('div', { ref: list, id: listId, className: 'kden-launcher-results', role: 'listbox', 'aria-labelledby': labelId, 'aria-busy': busy },
       rows.map((row, index) => h(React.Fragment, { key: row.id },
         recents && row.kind === 'session' && rows[index - 1]?.kind !== 'session' ? h('div', { role: 'presentation', className: 'kden-launcher-group' }, t('launcherRecent')) : null,

@@ -1,39 +1,72 @@
-// A note may link to another workspace item. Never interpret its destination
-// as an absolute path, a protocol, or a path relative to the host process.
-export function denNoteLinkPath(source, value, { wiki = false, raster = false } = {}) {
-  if (source?.kind !== 'workspace' || typeof source.path !== 'string' || typeof value !== 'string' || value.length > 768) return null
-  const anchor = value.indexOf('#')
-  const target = (anchor === -1 ? value : value.slice(0, anchor)).trim()
+import { DEN_RASTER_LIMIT, denFileType, denLocalFilePath } from './den-file-model.mjs'
+
+export function denNoteRelativeParts(value) {
+  if (typeof value !== 'string' || value.length > 768) return null
+  const target = value.split('#', 1)[0].trim()
   if (!target || target.startsWith('/') || target.endsWith('/') || /[\\:\u0000-\u001f\u007f]/u.test(target)) return null
-  const parts = target.split('/')
-  const base = source.path.split('/').slice(0, -1)
-  for (const piece of parts) {
+  const parts = []
+  for (const piece of target.split('/')) {
     let segment
     try { segment = decodeURIComponent(piece) } catch { return null }
-    if (!segment || /[/\\:\u0000-\u001f\u007f]/u.test(segment)) return null
+    if (!segment || /[/\\:\u0000-\u001f\u007f]/u.test(segment) || (segment.startsWith('.') && segment !== '.' && segment !== '..')) return null
+    parts.push(segment)
+  }
+  // A final directory marker never becomes an implicit .md file.
+  return parts.at(-1) === '.' || parts.at(-1) === '..' ? null : parts
+}
+
+function denNoteResolveParts(base, parts, floor, { wiki = false, raster = false } = {}) {
+  if (!parts) return null
+  for (const segment of parts) {
     if (segment === '.') continue
-    if (segment === '..') { if (!base.pop()) return null; continue }
-    if (segment.startsWith('.')) return null
+    if (segment === '..') { if (base.length <= floor) return null; base.pop(); continue }
     base.push(segment)
   }
   const leaf = base.at(-1)
   if (!leaf) return null
-  if (raster ? !/\.(?:png|jpe?g|webp|gif)$/iu.test(leaf) : !/\.(?:md|markdown|pdf)$/iu.test(leaf)) {
+  if (raster ? !/\.(?:png|jpe?g|webp|gif)$/iu.test(leaf) : !denFileType(leaf)) {
     if (!wiki || raster || /\.[\w]{1,8}$/u.test(leaf)) return null
     base[base.length - 1] += '.md'
+    if (!denFileType(base.at(-1))) return null
   }
-  return base.join('/')
+  const path = base.join('/')
+  return path.length <= 4096 ? path : null
 }
 
-// The stock stat/read service can resolve symlinks. Compare its returned
-// canonical identity, not just a string prefix on the Markdown link. Restrict
-// this to the positively scoped original note and reject aliases.
+export function denNoteLinkPath(source, value, options) {
+  if (source?.kind !== 'workspace' || typeof source.path !== 'string') return null
+  const pieces = source.path.split('/')
+  if (pieces.some(piece => !piece || piece === '.' || piece === '..' || /[\\:\u0000-\u001f\u007f]/u.test(piece))) return null
+  return denNoteResolveParts(pieces.slice(0, -1), denNoteRelativeParts(value), 0, options)
+}
+
+// This is for clicks only. In a standalone native note a relative target may
+// descend from its own directory, never traverse an unrelated native parent.
+// Workspace paths have their own scoped parent resolution above.
+export function denLocalNoteLinkPath(original, value, wiki = false) {
+  if (!denLocalFilePath(original)) return null
+  const base = original.split('/').slice(0, -1)
+  const path = denNoteResolveParts(base, denNoteRelativeParts(value), base.length, { wiki })
+  return denLocalFilePath(path) ? path : null
+}
+
+export function denNoteWorkspaceScope(source, nativePath) {
+  if (typeof source?.root !== 'string' || !source.root.startsWith('/')) return false
+  const root = source.root.replace(/\/+$/u, '') + '/'
+  return !nativePath || nativePath === root + source.path
+}
+
+// Canonical stat identities close the symlink/alias path across the same
+// existing workspace read permission. No local-native capability is used.
 async function denVerifyNoteTarget(files, source, path, signal) {
-  if (!files || typeof files.stat !== 'function') return null
+  if (!files || typeof files.stat !== 'function' || !denNoteWorkspaceScope(source, source.nativePath)) return null
+  const root = source.root.replace(/\/+$/u, '') + '/'
+  signal?.throwIfAborted()
   const original = await files.stat(source.sessionId, source.path, signal)
-  const root = typeof source.root === 'string' && source.root.startsWith('/') ? source.root.replace(/\/+$/u, '') + '/' : null
-  if (!root || !original?.ok || original.value?.absolutePath !== root + source.path) return null
+  signal?.throwIfAborted()
+  if (!original?.ok || original.value?.absolutePath !== root + source.path) return null
   const result = await files.stat(source.sessionId, path, signal)
+  signal?.throwIfAborted()
   return result?.ok && result.value?.absolutePath === root + path ? result.value : null
 }
 
@@ -52,12 +85,15 @@ function denRasterMime(path, bytes) {
   return null
 }
 
+export const DEN_NOTE_RASTER_TOO_LARGE = Object.freeze({ kind: 'too-large' })
+
 export async function denLoadNoteRaster(files, source, target, signal) {
   const path = denNoteLinkPath(source, target, { raster: true })
   if (!path) return null
   try {
     const stat = await denVerifyNoteTarget(files, source, path, signal)
-    if (!stat || !Number.isSafeInteger(stat.bytes) || stat.bytes < 8 || stat.bytes > 2 * 1024 * 1024) return null
+    if (!stat || !Number.isSafeInteger(stat.bytes) || stat.bytes < 8) return null
+    if (stat.bytes > DEN_RASTER_LIMIT) return DEN_NOTE_RASTER_TOO_LARGE
     const bytes = new Uint8Array(stat.bytes)
     let offset = 0
     while (offset < bytes.length) {

@@ -44,7 +44,7 @@ test('legacy reservation wins before its first await; a sibling rebind and initi
   assert.equal(board(first).files.length, 2)
   assert.equal(board(first).fileId, first)
   assert.ok(actions.selectFileSheet(first, second))
-  assert.equal(file(first).path, undefined)
+  assert.equal(file(first).path, localPath(1))
   assert.equal(state(first).readOnly, true)
   slow.resolve(); assert.equal(await job, true)
   assert.equal(board(first).fileId, second, 'async completion must not refocus the winner')
@@ -53,7 +53,7 @@ test('legacy reservation wins before its first await; a sibling rebind and initi
   assert.ok(runtime.edit(first, 'draft')); assert.equal(await runtime.save(first), true)
   assert.equal(runtime.edit(second, 'wrong sheet'), false)
   assert.ok(actions.closeFileSheet(first, first))
-  assert.deepEqual(a.calls, { reads: 1, releases: 1, writes: 1 })
+  assert.deepEqual(a.calls, { reads: 2, releases: 1, writes: 1 }) // open + explicit preflight
   for (const loser of [b, c]) assert.deepEqual(loser.calls, { reads: 0, releases: 1, writes: 0 })
 })
 
@@ -67,7 +67,7 @@ test('initial picker owns a pending Sheet, while the same path on a different bo
   assert.equal(board(legacy).fileId, initial)
   const other = actions.openPickedFile(c.grant); await turn()
   assert.equal(file(other).path, localPath(2)); assert.equal(state(other).readOnly, false)
-  assert.equal(file(legacy, initial).path, undefined)
+  assert.equal(file(legacy, initial).path, localPath(2))
   slow.resolve(); await turn()
   assert.equal(file(legacy, initial).path, localPath(2))
   assert.equal(state(legacy).text, 'preview'); assert.equal(state(legacy).readOnly, true)
@@ -86,7 +86,7 @@ test('rejected commit keeps the old preview binding and releases the candidate; 
   assert.equal(file(id).path, undefined); assert.equal(state(id).boundLocalPath, undefined)
   assert.equal(state(id).text, 'preview'); assert.equal(state(id).readOnly, true)
   assert.equal(oldReleases, 0); assert.equal(runtime.edit(id, 'denied'), false)
-  assert.deepEqual(bad.calls, { reads: 1, releases: 1, writes: 0 })
+  assert.deepEqual(bad.calls, { reads: 0, releases: 1, writes: 0 })
   assert.equal(await runtime.reload(id), true, 'the old preview still has its reader')
   store.updateFilePath = update
   assert.equal(await actions.rebindPickedFile(id, id, retry.grant, true), true)
@@ -94,15 +94,15 @@ test('rejected commit keeps the old preview binding and releases the candidate; 
   assert.equal(retry.calls.releases, 0)
 })
 
-test('a mismatched original does not claim identity or revoke the preview, even with the expected name', async t => {
+test('an explicitly chosen original replaces a same-name preview even when current contents differ', async t => {
   const { actions, file, state, preview } = setup(t)
   const id = actions.openFile(note); await preview(id)
   const notOriginal = pick(4, { text: 'different' })
-  assert.equal(await actions.rebindPickedFile(id, id, notOriginal.grant, true), false)
-  assert.equal(file(id).path, undefined); assert.equal(state(id).text, 'preview')
-  assert.equal(state(id).readOnly, true); assert.equal(notOriginal.calls.releases, 1)
+  assert.equal(await actions.rebindPickedFile(id, id, notOriginal.grant, true), true)
+  assert.equal(file(id).path, localPath(4)); assert.equal(state(id).text, 'different')
+  assert.equal(state(id).readOnly, false); assert.equal(notOriginal.calls.releases, 0)
   const retry = actions.openPickedFile(pick(4).grant, id); await turn()
-  assert.notEqual(retry, id); assert.equal(file(id, retry).path, localPath(4))
+  assert.equal(retry, id); assert.equal(file(id).path, localPath(4))
 })
 
 test('a closed pending owner cannot commit late or unlock the next owner of the same path', async t => {
@@ -115,19 +115,19 @@ test('a closed pending owner cannot commit late or unlock the next owner of the 
   assert.notEqual(nextSheet, firstSheet)
   firstGate.resolve(); await turn()
   assert.equal(actions.openPickedFile(late.grant, id), nextSheet)
-  assert.equal(file(id, nextSheet).path, undefined)
+  assert.equal(file(id, nextSheet).path, localPath(5))
   nextGate.resolve(); await turn()
   assert.equal(file(id, nextSheet).path, localPath(5)); assert.equal(board(id).files.length, 2)
   assert.equal(first.calls.releases, 1); assert.equal(next.calls.releases, 0)
   assert.deepEqual(late.calls, { reads: 0, releases: 1, writes: 0 })
 })
 
-test('failed initial read leaves a retryable Sheet, not a committed identity or a writable binding', async t => {
+test('failed initial read retains the selected path without granting writable bytes', async t => {
   const { actions, board, state, file } = setup(t)
   const failure = pick(7), retry = pick(7)
   failure.grant.handle.getFile = async () => { throw Error('synthetic read failure') }
   const id = actions.openPickedFile(failure.grant); await turn()
-  assert.equal(file(id).path, undefined); assert.equal(state(id).readOnly, true)
+  assert.equal(file(id).path, localPath(7)); assert.equal(state(id).readOnly, true)
   assert.equal(state(id).opened, false); assert.equal(failure.calls.releases, 1)
   assert.equal(await actions.rebindPickedFile(id, id, retry.grant), true)
   assert.equal(board(id).files.length, 1); assert.equal(file(id).path, localPath(7))
@@ -146,14 +146,14 @@ test('reselecting a committed original preserves its draft; a mismatched grant d
   assert.equal(a.calls.releases, 0)
 })
 
-test('workspace preview uses live identity only; selection grants never rewrite the workspace descriptor', async t => {
+test('workspace preview persists the chosen original alongside scoped provenance', async t => {
   const { actions, runtime, board, file, row, state } = setup(t)
   const source = { kind: 'workspace', sessionId: 'synthetic-session', path: note.name }
   const id = actions.openFile({ ...note, source }), sibling = actions.openFile(note, id)
   assert.equal(await runtime.bind(row(id), { reader: async () => textFile('preview') }), true)
   const original = pick(6), duplicate = pick(6)
   assert.equal(await actions.rebindPickedFile(id, id, original.grant, true), true)
-  assert.equal(file(id).path, undefined); assert.deepEqual(file(id).source, source)
+  assert.equal(file(id).path, localPath(6)); assert.deepEqual(file(id).source, source)
   assert.equal(state(id).boundLocalPath, localPath(6)); assert.equal(state(id).readOnly, false)
   assert.equal(actions.openPickedFile(duplicate.grant, id), id)
   assert.equal(board(id).files.length, 2); assert.equal(file(id, sibling).path, undefined)

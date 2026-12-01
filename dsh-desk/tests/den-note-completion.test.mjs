@@ -15,7 +15,7 @@ function setup(doc = 'The result', { at = doc.length, selection, rules = [], per
   const preview = denNoteDecorations(editor), local = { current: { mathSettings: {}, snippetRules: rules } }
   const editing = denNoteEditing(editor, preview, local, {})
   const completion = createDenNoteCompletion(editor, {
-    getScan: state => state.field(preview.preview).scan, blocked: editing.completionBlocked,
+    getScan: state => state.field(preview.preview).scan,
     invalidated: tr => tr.effects.some(effect => effect.is(external) && effect.value === true),
   })
   const sent = [], status = [], announced = []
@@ -34,9 +34,9 @@ function setup(doc = 'The result', { at = doc.length, selection, rules = [], per
   }
   const control = completion.connect({ state: () => state, dispatch,
     binding: () => live ? { request, key, owner } : null,
-    report: (phase, text) => { status.push(phase); if (phase === 'shown') announced.push(text) } })
+    report: (phase, text) => { status.push(phase); if (phase === 'shown' || phase === 'shownLimited') announced.push(text) } })
   const ghost = () => state.field(completion.field)
-  const context = { get state() { return state }, dispatch }
+  const context = { get state() { return state }, dispatch, plugin: () => ({ controller: control }) }
   return { context, get state() { return state }, field: completion.field, sent, status, announced, ghost, control, local,
     metadata: () => dispatch({ effects: external.of(false) }), external: () => dispatch({ effects: external.of(true) }), readOnly: () => dispatch({ effects: permission.reconfigure(editor.EditorState.readOnly.of(true)) }),
     routeChange(refresh = true) { ++key; if (refresh) control.refresh() }, sheetChange() { owner += '!'; control.refresh() },
@@ -54,7 +54,8 @@ test('only the explicit request sends at most 2000 code units of prefix and show
   assert.equal(s.control.request(), true)
   assert.equal(s.control.request(), true) // repeat while pending
   assert.equal(s.sent.length, 1)
-  assert.equal(s.sent[0].args.length, 2)
+  assert.equal(s.sent[0].args.length, 3)
+  assert.equal(s.sent[0].args[2], 'prose')
   assert.equal(s.sent[0].args[0], '文'.repeat(1999))
   assert.ok(s.sent[0].args[1] instanceof AbortSignal)
   assert.equal(s.control.accept(), false)
@@ -164,27 +165,45 @@ test('a route generation change is checked before showing or inserting even with
   assert.equal(s.state.doc.toString(), 'The result')
 })
 
-test('read only, empty/multiple selections, note code/frontmatter/math and an available snippet suppress requests', () => {
+test('explicit completion in math, YAML and code sends the correct syntax and only prefix', async () => {
   const docs = [
-    ['prose $x+1$ end', '1$'], ['prose $unclosed', null], ['prose $ ', ' '], ['$$\nopen', null], ['$$\nx+1\n$$\nafter', '1'],
-    ['a `code\ncontinued` mark', 'tin'], ['```ts\nnot closed', null], ['    indented', null],
-    ['> 1. ```js\n>    hello()\n>    ```', '()'], ['---\ntitle: X\n---\ntext', 'X'], ['---\nunclosed: 1', null],
+    ['prose $x+1$ end', '1$', 'inline-math'], ['prose $unclosed', null, 'inline-math'],
+    ['$$\nopen', null, 'block-math'], ['$$\nx+1\n$$\nafter', '1', 'block-math'],
+    ['a `code` mark', 'de', 'inline-code'], ['```ts\nnot closed', null, 'code'], ['    indented', null, 'code'],
+    ['> 1. ```js\n>    hello()\n>    ```', '()', 'code'], ['---\ntitle: X\n---\ntext', 'X', 'yaml'], ['---\nunclosed: 1', null, 'yaml'],
   ]
-  for (const [doc, token] of docs) {
-    const at = token === null ? doc.length : doc === 'prose $ ' ? doc.length - 1 : doc.indexOf(token) + 1
+  for (const [doc, token, syntax] of docs) {
+    const at = token === null ? doc.length : doc.indexOf(token) + 1
     const s = setup(doc, { at })
-    assert.equal(s.control.request(), true, JSON.stringify({ doc, at }))
-    assert.equal(s.ghost().phase, 'blocked')
-    assert.equal(s.sent.length, 0)
+    assert.equal(s.control.request(), true)
+    assert.equal(s.sent.length, 1)
+    assert.equal(s.sent[0].args[0], doc.slice(0, at))
+    assert.equal(s.sent[0].args[2], syntax, doc)
+    s.sent[0].resolve({ text: '+a', limited: true }); await turn()
+    assert.equal(s.ghost().phase, 'shownLimited')
+    const tab = s.state.facet(editor.keymap).flat().find(binding => binding.key === 'Tab')
+    assert.equal(tab.run(s.context), true)
+    assert.equal(s.state.doc.toString(), doc.slice(0, at) + '+a' + doc.slice(at))
+    assert.equal(undo(s.context), true)
+    assert.equal(s.state.doc.toString(), doc)
   }
+})
+
+test('read only, empty or multiple/selected ranges remain local; an available snippet does not block manual completion', () => {
   const { rules, error } = denCompileNoteSnippets("{defaults:false,rules:[{trigger:'xyz',replacement:'proof',options:'t'}, {trigger:'abc',replacement:'proof',options:'t',triggerKey:'Tab'}]}")
   assert.equal(error, null)
   const Sel = setup().state.selection.constructor
   for (const s of [setup('   '), setup('read only', { permit: false }), setup('selection', { selection: { anchor: 1, head: 2 } }),
-    setup('several', { selection: Sel.create([Sel.cursor(1), Sel.cursor(3)]) }), setup('prose xyz', { rules }), setup('prose abc', { rules })]) {
+    setup('several', { selection: Sel.create([Sel.cursor(1), Sel.cursor(3)]) })]) {
     assert.equal(s.control.request(), true)
     assert.ok(['blocked', 'noContext'].includes(s.ghost().phase))
     assert.equal(s.sent.length, 0)
+  }
+  for (const doc of ['prose xyz', 'prose abc']) {
+    const s = setup(doc, { rules })
+    assert.equal(s.control.request(), true)
+    assert.equal(s.sent.length, 1)
+    s.control.dispose()
   }
 })
 
@@ -217,14 +236,14 @@ test('only a trusted non-repeating completion keystroke authorizes sending', () 
   assert.equal(denNoteCompletionKeydown({ ...key, altKey: true }, nav), null)
 })
 
-test('keymap keeps existing snippet/math Tab and Escape handlers before the ghost commands', () => {
+test('ghost Tab and Escape have priority and delegate when no ghost is present', () => {
   const s = setup()
   const keys = s.state.facet(editor.keymap).flat()
   for (const key of ['Tab', 'Escape']) {
     const positions = keys.flatMap((binding, i) => binding.key === key ? [i] : [])
     assert.equal(positions.length, 2)
-    assert.equal(keys[positions[0] - 1].key, key === 'Tab' ? 'Mod-s' : 'Shift-Tab')
-    assert.ok(positions[1] > positions[0])
+    assert.equal(keys[positions[0]].run(s.context), false)
+    assert.equal(keys[positions[1] - 1].key, key === 'Tab' ? 'Mod-s' : 'Shift-Tab')
   }
 })
 

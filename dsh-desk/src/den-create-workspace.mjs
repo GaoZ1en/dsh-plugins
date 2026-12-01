@@ -5,30 +5,54 @@ function denNativeDirectoryUnavailable(error) {
     error?.message === 'directory picker failed: directoryPicker.pick needs the native capability; the composed picker serves "browse"'
 }
 
+// The native dialog and a submitted Host write may not support cancellation.
+// Stop waiting for their UI result on abort; still observe late rejections.
+function denAwaitDirectoryResult(start, signal) {
+  if (!signal) return start()
+  if (signal.aborted) return null
+  return new Promise((resolve, reject) => {
+    const end = (finish, result) => {
+      signal.removeEventListener('abort', abort)
+      finish(result)
+    }
+    const abort = () => end(resolve, null)
+    signal.addEventListener('abort', abort, { once: true })
+    try {
+      Promise.resolve(start()).then(value => end(resolve, value), error => end(reject, error))
+    } catch (error) { end(reject, error) }
+  })
+}
+
 // supportsNative enables a native attempt; method presence alone is not a
-// capability check. pickFallback({ signal }) resolves to a Host path or null.
+// capability check. A fallback can either return a path, or own the commit UI
+// itself so its Cancel/Escape remains available during workspace creation.
 export async function denPickWorkspaceDirectory({
-  uiWorkspace, createWorkspace, supportsNative, pickFallback, guard = () => true, signal,
+  uiWorkspace, createWorkspace, supportsNative, pickFallback, commitFallback, guard = () => true, signal,
 }) {
   const current = () => !signal?.aborted && guard()
   if (!current()) return null
+  const commit = async (path, ownerSignal = signal) => {
+    if (!current() || ownerSignal?.aborted || typeof path !== 'string' || !path) return null
+    // The Workspace create API does not take a caller signal. After submission,
+    // only its UI result can be retired, not the committed Host write.
+    const workspace = await denAwaitDirectoryResult(() => createWorkspace({ path }), ownerSignal)
+    return current() && !ownerSignal?.aborted ? workspace : null
+  }
+  const fallback = async () => {
+    if (!current()) return null
+    if (commitFallback) return denAwaitDirectoryResult(() => commitFallback({ signal, commit }), signal)
+    return pickFallback ? commit(await denAwaitDirectoryResult(() => pickFallback({ signal }), signal)) : null
+  }
 
   try {
+    if (!supportsNative) return await fallback()
     let path
-    if (supportsNative) {
-      try { path = await uiWorkspace.pickDirectory() }
-      catch (error) {
-        if (!pickFallback || !denNativeDirectoryUnavailable(error)) throw error
-        if (!current()) return null
-        path = await pickFallback({ signal })
-      }
-    } else path = await pickFallback?.({ signal })
-    if (!current() || typeof path !== 'string' || !path) return null
-
-    // The native chooser and Workspace create API do not take a caller signal.
-    // Once creation starts, only its UI result can be discarded, not the write.
-    const workspace = await createWorkspace({ path })
-    return current() ? workspace : null
+    try { path = await denAwaitDirectoryResult(() => uiWorkspace.pickDirectory(), signal) }
+    catch (error) {
+      if ((!pickFallback && !commitFallback) || !denNativeDirectoryUnavailable(error)) throw error
+      return await fallback()
+    }
+    return await commit(path)
   } catch (error) {
     if (!current()) return null
     throw error

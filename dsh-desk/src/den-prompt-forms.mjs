@@ -1,10 +1,10 @@
-import { isDenPromptFieldName, isDenPromptFilePath, renderDenPrompt, validateDenPromptItem } from './den-prompt-model.mjs'
+import { isDenPromptFieldName, isDenPromptPickerPath, renderDenPrompt, validateDenPromptItem } from './den-prompt-model.mjs'
 
 const DEN_PROMPT_FORM_WORDS = {
-  zh: { remove: '移除字段', title: '名称', body: '正文', field: '字段', fields: '字段设置', type: '类型', text: '文本', file: '文件', required: '必填', optional: '可选', fallback: '默认值', scope: '范围', global: '全局', workspace: '当前工作区', pinned: '置顶', save: '保存', cancel: '取消', copy: '另存副本', copySuffix: '（副本）', insert: '插入草稿', preview: '预览', choose: '选择文件', parent: '上一级', close: '关闭', emptyList: '没有文件', loading: '加载中', retry: '重试', browseError: '无法列出文件', saveError: '无法保存', conflict: '模板已变更，可另存副本', variable: '设为字段', fieldName: '字段名称', apply: '应用', wrap: '包为可选段', badSelection: '请先在正文中选中段落',
-    errors: { unused: '正文中未使用该字段', item: '模板无效', id: '模板标识无效', title: '请填写有效名称（最多 200 字）', body: '正文为空或过长', scope: '工作区无效', syntax: '字段括号不匹配', name: '字段名无效', fieldLimit: '最多 32 个字段', fields: '字段定义不匹配', path: '需要可引用的工作区相对路径', required: '请填写', value: '字段值无效', length: '生成的正文过长', empty: '没有可插入的内容' } },
-  en: { remove: 'Remove field', title: 'Name', body: 'Body', field: 'Field', fields: 'Fields', type: 'Type', text: 'Text', file: 'File', required: 'Required', optional: 'Optional', fallback: 'Default value', scope: 'Scope', global: 'Global', workspace: 'Current workspace', pinned: 'Pinned', save: 'Save', cancel: 'Cancel', copy: 'Save as copy', copySuffix: ' (copy)', insert: 'Insert into draft', preview: 'Preview', choose: 'Choose file', parent: 'Parent folder', close: 'Close', emptyList: 'No files', loading: 'Loading', retry: 'Retry', browseError: 'Could not list files', saveError: 'Could not save', conflict: 'Template changed; save as a copy', variable: 'Make field', fieldName: 'Field name', apply: 'Apply', wrap: 'Wrap optional section', badSelection: 'Select a passage in the body first',
-    errors: { unused: 'Field not used in body', item: 'Invalid template', id: 'Invalid template ID', title: 'Enter a name (up to 200 characters)', body: 'Body is empty or too long', scope: 'Invalid workspace', syntax: 'Unmatched field brackets', name: 'Invalid field name', fieldLimit: 'Up to 32 fields', fields: 'Field definitions do not match', path: 'Expected a quotable workspace-relative path', required: 'Required', value: 'Invalid value', length: 'Rendered text is too long', empty: 'Nothing to insert' } },
+  zh: { remove: '移除字段', title: '名称', body: '正文', field: '字段', fields: '字段设置', type: '类型', text: '文本', file: '文件', required: '必填', optional: '可选', fallback: '默认值', scope: '范围', global: '全局', workspace: '当前工作区', pinned: '置顶', save: '保存', cancel: '取消', copy: '另存副本', copySuffix: '（副本）', insert: '插入草稿', preview: '预览', choose: '选择文件', parent: '上一级', close: '关闭', emptyList: '没有文件', loading: '加载中', retry: '重试', browseError: '无法列出文件', saveError: '无法保存', conflict: '模板已变更，可另存副本', readOnly: '模板库只读', variable: '设为字段', fieldName: '字段名称', apply: '应用', wrap: '包为可选段', badSelection: '请先在正文中选中段落',
+    errors: { unused: '正文中未使用该字段', item: '模板无效', id: '模板标识无效', title: '请填写有效名称（最多 200 字）', body: '正文为空或过长', scope: '工作区无效', syntax: '字段括号不匹配', name: '字段名无效', fieldLimit: '最多 32 个字段', fields: '字段定义不匹配', path: '路径不能包含引号或控制字符', required: '请填写', value: '字段值无效', length: '生成的正文过长', empty: '没有可插入的内容' } },
+  en: { remove: 'Remove field', title: 'Name', body: 'Body', field: 'Field', fields: 'Fields', type: 'Type', text: 'Text', file: 'File', required: 'Required', optional: 'Optional', fallback: 'Default value', scope: 'Scope', global: 'Global', workspace: 'Current workspace', pinned: 'Pinned', save: 'Save', cancel: 'Cancel', copy: 'Save as copy', copySuffix: ' (copy)', insert: 'Insert into draft', preview: 'Preview', choose: 'Choose file', parent: 'Parent folder', close: 'Close', emptyList: 'No files', loading: 'Loading', retry: 'Retry', browseError: 'Could not list files', saveError: 'Could not save', conflict: 'Template changed; save as a copy', readOnly: 'The template library is read-only', variable: 'Make field', fieldName: 'Field name', apply: 'Apply', wrap: 'Wrap optional section', badSelection: 'Select a passage in the body first',
+    errors: { unused: 'Field not used in body', item: 'Invalid template', id: 'Invalid template ID', title: 'Enter a name (up to 200 characters)', body: 'Body is empty or too long', scope: 'Invalid workspace', syntax: 'Unmatched field brackets', name: 'Invalid field name', fieldLimit: 'Up to 32 fields', fields: 'Field definitions do not match', path: 'Path cannot contain quotation marks or control characters', required: 'Required', value: 'Invalid value', length: 'Rendered text is too long', empty: 'Nothing to insert' } },
 }
 const DEN_PROMPT_FORMS_STYLE = `
 .kden-prompt-form{min-width:0;container-type:inline-size;display:flex;flex-direction:column;gap:0;margin:0;text-align:start;font:inherit;color:var(--dsw-alias-label-primary)}
@@ -105,7 +105,7 @@ export function createDenPromptForms(React) {
         await onSave(validateDenPromptItem({ ...next, fields }))
       } catch (err) {
         if (err?.code === 'conflict') { setConflict(true); setError('') }
-        else setError(denPromptError(err, w))
+        else setError(err?.code === 'read-only' ? w.readOnly : denPromptError(err, w))
       } finally { locked.current = false; setBusy(false) }
     }
     const scope = workspaceId || draft.workspaceId
@@ -133,7 +133,7 @@ export function createDenPromptForms(React) {
         if (task.signal.aborted) return
         const rows = await listFiles(path, task.signal)
         if (!Array.isArray(rows)) throw Error()
-        const entries = rows.filter(r => r && (r.type === 'directory' || r.type === 'file') && isDenPromptFilePath(r.name) && !r.name.includes('/') && isDenPromptFilePath(path ? path + '/' + r.name : r.name))
+        const entries = rows.filter(r => r && (r.type === 'directory' || r.type === 'file') && isDenPromptPickerPath(r.name) && !r.name.includes('/') && isDenPromptPickerPath(path ? path + '/' + r.name : r.name))
           .sort((a, b) => Number(b.type === 'directory') - Number(a.type === 'directory') || a.name.localeCompare(b.name))
         if (!task.signal.aborted) setState({ path, tries, entries })
       }).catch(() => { if (!task.signal.aborted) setState({ path, tries, failed: true }) })

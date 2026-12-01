@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, readdirSync, lstatSync, linkSync, unlinkSync, symlinkSync, chmodSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, readdirSync, lstatSync, linkSync, unlinkSync, symlinkSync, chmodSync, mkdirSync, renameSync, readlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -52,21 +52,76 @@ test('independent host processes merge independent saves and only one competing 
 
 test('reject malformed items and references, corrupt or unrecognized disk state; never replace it with empty data', async t => {
   const { store, base, path } = setup(t)
-  const wrong = [{ body: '{{typo}}' }, { fields: [{ ...item().fields[0], defaultValue: '../outside' }] }, { rev: -1 }, { lastUsedAt: 'time' }, { pinned: 'true' }]
+  const wrong = [{ body: '{{typo}}' }, { fields: [{ ...item().fields[0], defaultValue: 'un"representable' }] }, { rev: -1 }, { lastUsedAt: 'time' }, { pinned: 'true' }]
   for (const change of wrong) await assert.rejects(store.mutate('save', { ...item(), ...change }), { code: 'invalid' })
   await assert.rejects(store.mutate('remove', { id: 'one', rev: 1, path: '/' }), { code: 'invalid' })
   await assert.rejects(store.mutate('bogus', item()), { code: 'invalid' })
   await store.mutate('save', item())
-  for (const corrupt of ['{}', '[]', 'xxx', '{"version":2,"seq":0,"items":[]}', '{"version":1,"seq":0,"items":[null]}']) {
+  for (const corrupt of ['{}', '[]', 'xxx', '{"version":2,"seq":0,"items":[]}', '{"version":1,"seq":0,"items":null}']) {
     writeFileSync(path, corrupt); assert.throws(() => store.list(), { code: 'unavailable' })
     await assert.rejects(store.mutate('save', item()), { code: 'unavailable' }); assert.equal(readFileSync(path, 'utf8'), corrupt)
   }
   assert.deepEqual(readdirSync(base).sort(), ['library.json', 'writer.sqlite'])
 })
 
-test('unsafe directory modes, symlinks, shared-inode data are not accepted', async t => {
+test('ordinary permissions and linked aliases can be read; writes replace only the library entry atomically', async t => {
   const { store, base, path, dir } = setup(t)
-  await store.mutate('save', item()); chmodSync(base, 0o755); assert.throws(() => store.list()); chmodSync(base, 0o700)
-  const keep = join(dir, 'keep'); linkSync(path, keep); assert.throws(() => store.list()); unlinkSync(path); symlinkSync(keep, path)
-  await assert.rejects(store.mutate('save', item('two'))); assert.equal(JSON.parse(readFileSync(keep)).items.length, 1)
+  await store.mutate('save', item()); chmodSync(dir, 0o755); chmodSync(base, 0o755); chmodSync(path, 0o644)
+  const keep = join(dir, 'keep'); linkSync(path, keep)
+  assert.equal(store.list().length, 1); assert.equal(lstatSync(path).nlink, 2)
+  await store.mutate('save', item('two'))
+  assert.equal(store.list().length, 2)
+  assert.equal(JSON.parse(readFileSync(keep)).items.length, 1)
+  assert.notEqual(lstatSync(path).ino, lstatSync(keep).ino)
+  assert.equal(lstatSync(path).mode & 0o777, 0o644)
+})
+
+test('quarantine malformed rows and all ambiguous IDs without losing their original data', async t => {
+  const { store, path } = setup(t)
+  await store.mutate('save', item())
+  const existing = store.list()[0]
+  const bad = [{ ...item('bad'), rev: 1, fields: [{ ...item().fields[0], defaultValue: 'old"data' }], keep: [42] },
+    { ...item('duplicate'), rev: 1 }, { id: ' duplicate ', arbitrary: 'cannot disambiguate' }, null]
+  writeFileSync(path, JSON.stringify({ version: 1, seq: 1, items: [existing, ...bad], metadata: 'keep' }))
+  assert.deepEqual(store.snapshot(), { items: [existing], skipped: bad.length })
+  for (const id of ['bad', 'duplicate']) {
+    await assert.rejects(store.mutate('save', item(id)), { code: 'conflict' })
+    await assert.rejects(store.mutate('remove', { id, rev: 1 }), { code: 'conflict' })
+  }
+  await store.mutate('save', { ...existing, title: 'Healthy edit' })
+  await store.mutate('save', item('two'))
+  assert.deepEqual(store.list().map(x => x.id), ['one', 'two'])
+  const next = JSON.parse(readFileSync(path, 'utf8'))
+  assert.deepEqual(next.items.slice(1, 1 + bad.length), bad)
+  assert.equal(next.metadata, 'keep')
+})
+
+test('leaf and storage-directory symlinks allow bounded reads but never receive writes', async t => {
+  const { store, base, path, dir } = setup(t)
+  const external = join(dir, 'external.json'); const data = '{"version":1,"seq":0,"items":[]}'
+  mkdirSync(base, { mode: 0o755 }); writeFileSync(external, data, { mode: 0o644 }); symlinkSync('../external.json', path)
+  assert.deepEqual(store.list(), [])
+  await assert.rejects(store.mutate('save', item()), { code: 'read-only' })
+  assert.equal(readlinkSync(path), '../external.json'); assert.equal(readFileSync(external, 'utf8'), data)
+  assert.deepEqual(readdirSync(base), ['library.json'])
+  unlinkSync(external); assert.throws(() => store.list(), { code: 'ENOENT' })
+  writeFileSync(external, data); renameSync(base, join(dir, 'store-elsewhere')); symlinkSync('store-elsewhere', base)
+  assert.deepEqual(store.list(), []); await assert.rejects(store.mutate('save', item()), { code: 'read-only' })
+  assert.equal(readlinkSync(base), 'store-elsewhere')
+  assert.deepEqual(readdirSync(base), ['library.json'])
+})
+
+test('unsafe writer directory and lock stay closed without disabling readable library data', async t => {
+  const { store, base, path, dir } = setup(t)
+  await store.mutate('save', item()); chmodSync(base, 0o777)
+  assert.equal(store.list().length, 1); await assert.rejects(store.mutate('save', item('two')), { code: 'read-only' })
+  chmodSync(base, 0o755)
+  const lock = join(base, 'writer.sqlite'), alias = join(dir, 'lock-alias'); linkSync(lock, alias)
+  await assert.rejects(store.mutate('save', item('two')), { code: 'unavailable' }); assert.equal(store.list().length, 1)
+  unlinkSync(lock); symlinkSync(alias, lock)
+  await assert.rejects(store.mutate('save', item('two')), { code: 'ELOOP' }); assert.equal(store.list().length, 1)
+  if (typeof process.geteuid === 'function' && process.geteuid() !== 0) {
+    unlinkSync(lock); chmodSync(path, 0o444)
+    await assert.rejects(store.mutate('save', item('two')), { code: 'EACCES' }); assert.equal(store.list().length, 1)
+  }
 })

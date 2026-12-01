@@ -15,7 +15,7 @@ const init = { ready: true, sessionIds: [] }
 
 function fixture({ saved = JSON.stringify({ version: 1, activeDeskId: 'desk', desks: [{ id: 'desk', name: 'Desk', activeBoardId: 'board', anchorId: 'board', boards: [{
   id: 'board', kind: 'file', files: [{ id: 'board', file: note }, { id: 'pdf', file: pdf }], fileId: 'pdf', file: pdf,
-}] }] }), preserveLegacyPaths } = {}) {
+}] }] }) } = {}) {
   let blocked = false
   const storage = { getItem: k => k === DEN_STORAGE_KEY ? saved : null, setItem(k, value) {
     assert.equal(k, DEN_STORAGE_KEY)
@@ -25,8 +25,9 @@ function fixture({ saved = JSON.stringify({ version: 1, activeDeskId: 'desk', de
   const key = JSON.stringify(['board', 'note', note.name, 'native', id])
   const draft = Object.freeze({ format: 1, key, target: `native:${id}`, text: 'unsaved draft', baseline: 'disk', version: 'v1' })
   const recovery = new Map([['board', draft]])
-  const store = createDenState({ storage, preserveLegacyPaths })
-  return { store, recovery, draft, read: () => saved, block: () => { blocked = true } }
+  let sequence = 0
+  const store = createDenState({ storage, mint: () => `new-${++sequence}` })
+  return { store, recovery, draft, read: () => saved, block: () => { blocked = true }, unblock: () => { blocked = false } }
 }
 
 test('converts before clearing, keeps tabs and positions, and recovers the exact draft after conversion', async () => {
@@ -58,7 +59,7 @@ test('converts before clearing, keeps tabs and positions, and recovers the exact
 })
 
 for (const mode of ['partial map', 'write failure', 'invalid storage', 'unavailable v2', 'disposed']) test(`leaves legacy records intact when migration is not complete: ${mode}`, async () => {
-  const f = fixture(mode === 'invalid storage' ? { saved: '{bad-json' } : { preserveLegacyPaths: mode === 'unavailable v2' })
+  const f = fixture(mode === 'invalid storage' ? { saved: '{bad-json' } : {})
   let clear = 0, reads = 0
   const stop = startDenLocalPathMigration(f.store, mode === 'unavailable v2' ? null : {
     async legacyPaths() { reads++; return mode === 'partial map' ? new Map([[pdfId, pdfPath]]) : paths },
@@ -78,8 +79,64 @@ for (const mode of ['partial map', 'write failure', 'invalid storage', 'unavaila
   } else assert.equal(f.read(), before)
   if (mode === 'unavailable v2') {
     assert.equal(reads, 0)
-    f.store.closeBoard('board')
-    assert.equal(f.read(), before)
+    assert.equal(f.store.renameDesk('desk', 'Reading'), true)
+    const other = f.store.createDesk('Other')
+    assert.ok(other)
+    assert.equal(f.store.insertBoard(other, { kind: 'web', sheets: [{}] }) !== null, true)
+    const saved = JSON.parse(f.read())
+    assert.equal(saved.desks[0].name, 'Reading')
+    assert.deepEqual(saved.desks[0].boards[0].files.map(sheet => sheet.file), [note, pdf])
+    assert.equal(saved.desks[1].boards[0].kind, 'web')
+    assert.equal(f.store.getSnapshot().storageError, null)
+    assert.equal(f.store.closeBoard('board'), true)
+    assert.deepEqual(JSON.parse(f.read()).desks[0].boards, [])
   }
   stop()
+})
+
+test('after one migration write failure, a successful unrelated save retries the same map', async () => {
+  const f = fixture()
+  let reads = 0, clears = 0
+  const stop = startDenLocalPathMigration(f.store, {
+    async legacyPaths() { reads++; return paths }, async clearLegacyPaths() { clears++ },
+  }, f.recovery)
+  try {
+    f.store.init(init)
+    f.block()
+    await tick()
+    assert.equal(clears, 0)
+    assert.equal(f.store.getSnapshot().storageError, 'storageFailed')
+    assert.equal(f.recovery.get('board'), f.draft)
+    f.unblock()
+    assert.equal(f.store.renameDesk('desk', 'Keep this rename'), true)
+    await tick()
+    assert.equal(reads, 1)
+    assert.equal(clears, 1)
+    assert.equal(JSON.parse(f.read()).desks[0].name, 'Keep this rename')
+    assert.doesNotMatch(f.read(), /documentId/)
+    assert.equal(f.recovery.get('board').target, `local:${notePath}`)
+  } finally { stop() }
+})
+
+test('transient registry read and cleanup failures wait for later layout activity', async () => {
+  const f = fixture()
+  let reads = 0, clears = 0
+  const stop = startDenLocalPathMigration(f.store, {
+    async legacyPaths() { if (++reads === 1) throw Error('read failed'); return paths },
+    async clearLegacyPaths() { if (++clears === 1) throw Error('cleanup failed') },
+  }, f.recovery)
+  try {
+    f.store.init(init)
+    await tick()
+    assert.deepEqual([reads, clears], [1, 0])
+    assert.match(f.read(), /documentId/)
+    f.store.renameDesk('desk', 'Try migration')
+    await tick()
+    assert.deepEqual([reads, clears], [2, 1])
+    assert.doesNotMatch(f.read(), /documentId/)
+    f.store.renameDesk('desk', 'Try cleanup')
+    await tick()
+    assert.deepEqual([reads, clears], [2, 2])
+    assert.equal(JSON.parse(f.read()).desks[0].name, 'Try cleanup')
+  } finally { stop() }
 })

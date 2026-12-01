@@ -1,21 +1,12 @@
 import { isAbsolute } from 'node:path'
 import { createDenPromptStore } from './den-host-prompt-store.mjs'
-import { denIsLoopbackOrigin } from './den-host-local-origin.mjs'
+import { admitLocalDeskBrowser, denDeskLocalWebOrigin, hasLocalDeskRequestProof, isLocalDeskRequest } from './den-host-local-origin.mjs'
 
 export const DEN_PROMPT_ROUTE = '/api/koishi-desk/prompt-library'
 const LIMIT = 1024 * 1024
 const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin' }
 const reply = status => new Response(null, { status, headers })
 const failed = code => Object.assign(Error(code), { code })
-function localAuthority(request, web) {
-  const authority = request.headers.get('host'), origin = request.headers.get('origin'), site = request.headers.get('sec-fetch-site')
-  if (!/^(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?$/iu.test(authority ?? '')) return false
-  const local = new URL(`${web.protocol}//${authority}`)
-  // Desktop's authenticated local proxy strips Origin / Sec-Fetch-Site. Both
-  // carriers still must supply our non-simple header, even for reads.
-  return local.port === web.port && (!site || site === 'same-origin') && (!origin || origin === local.origin) &&
-    request.headers.get('x-koishi-desk-prompts') === '1'
-}
 async function readMutation(request, signal) {
   if (request.headers.has('content-encoding') || !/^application\/json(?:\s*;\s*charset=utf-8)?$/iu.test(request.headers.get('content-type') ?? '')) throw failed('media')
   const size = request.headers.get('content-length')
@@ -43,26 +34,32 @@ async function readMutation(request, signal) {
   finally { signal.removeEventListener('abort', release); release() }
 }
 export function mountDenPromptLibrary({ webServer, connection }, { profileDir } = {}) {
-  if (typeof profileDir !== 'string' || !isAbsolute(profileDir) || connection.allowsRemoteAuthorities !== false || !connection.fetch?.register || !denIsLoopbackOrigin(webServer.getOrigin())) return
-  const web = new URL(webServer.getOrigin()), life = new AbortController(), store = createDenPromptStore(profileDir)
+  const web = denDeskLocalWebOrigin(webServer)
+  if (typeof profileDir !== 'string' || !isAbsolute(profileDir) || !connection.fetch?.register || !web) return
+  const life = new AbortController(), store = createDenPromptStore(profileDir)
   const mutationPath = DEN_PROMPT_ROUTE + '/mutate'
   const handle = (method, path) => async request => {
-    if (life.signal.aborted || connection.allowsRemoteAuthorities !== false) return reply(404)
+    if (life.signal.aborted) return reply(404)
     try {
-      const { peer, rejection } = connection.admit(request)
-      if (rejection !== undefined || !peer || peer !== connection.browserPeer || peer.principal?.kind !== 'owner' || peer.signal.aborted) return reply(rejection ?? 403)
-      if (!localAuthority(request, web)) return reply(403)
+      const { peer, rejection } = admitLocalDeskBrowser(connection, request)
+      if (rejection !== undefined) return reply(rejection)
+      if (!hasLocalDeskRequestProof(request) || !isLocalDeskRequest(request, web) || request.headers.get('x-koishi-desk-prompts') !== '1') return reply(403)
       const url = new URL(request.url)
       if (url.pathname !== path || url.search || url.hash) return reply(400)
       if (request.method !== method) return reply(405)
-      if (method === 'GET') return Response.json(store.list(), { headers })
+      if (method === 'GET') {
+        const { items, skipped } = store.snapshot()
+        return Response.json(items, { headers: skipped ? { ...headers, 'X-Koishi-Desk-Prompts-Skipped': String(skipped) } : headers })
+      }
       const signal = AbortSignal.any([request.signal, life.signal, peer.signal, AbortSignal.timeout(15000)])
       const { op, item } = await readMutation(request, signal)
       signal.throwIfAborted()
       await store.mutate(op, item, signal)
       return reply(204)
     } catch (err) {
-      return reply(({ invalid: 400, conflict: 409, capacity: 413, media: 415 })[err?.code] ?? 503)
+      const code = err?.code
+      if (method === 'POST' && ['read-only', 'EACCES', 'EPERM', 'EROFS'].includes(code)) return reply(423)
+      return reply(({ invalid: 400, conflict: 409, capacity: 413, media: 415 })[code] ?? 503)
     }
   }
   // DSH's HTTP bridge attaches a ReadableStream to *every* streaming

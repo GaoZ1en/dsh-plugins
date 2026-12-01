@@ -10,46 +10,35 @@ const bytes = text => new TextEncoder().encode(text)
 const file = (text, name = 'page.pdf', v = 'one') => ({ name, size: bytes(text).length, lastModified: v, async arrayBuffer() { return bytes(text).buffer } })
 const snapshot = (runtime, b) => runtime.view(b).getSnapshot()
 
-for (const source of ['workspace', 'registered', 'reservation']) {
-  test(`hiding the first ${source} PDF read truncates old ranges but preserves the grant and reservation`, async () => {
+for (const source of ['workspace', 'registered']) {
+  test(`hiding the first ${source} PDF read truncates old ranges but preserves the existing identity`, async () => {
     const b = board('pdf', 'page.pdf', source === 'workspace' ? { source: { kind: 'workspace', sessionId: 'session', path: 'page.pdf' } }
       : source === 'registered' ? { path: localPath('page.pdf') } : {}), runtime = createDenFileRuntime({ pollMs: Infinity })
-    const range = gate(); let reads = 0, commits = 0, drops = 0, releases = 0
+    const range = gate(); let reads = 0, drops = 0, releases = 0
     const read = async () => ++reads === 1 ? { ...file('%PDF-test'), arrayBuffer: () => range.promise } : file('%PDF-second')
     const dropCache = () => { drops++; range.reject(Error('retired range')) }
     const grant = source === 'workspace' ? { reader: Object.assign(read, { dropCache }) }
       : { handle: { name: b.file.name, kind: 'file', isNativeDocument: true, path: localPath(b.file.name), getFile: read, dropCache } }
-    const commit = source === 'reservation' ? () => { commits++; return true } : undefined
     try {
-      const binding = runtime.bind(b, { ...grant, commit, release: () => releases++ }); await tick()
+      const binding = runtime.bind(b, { ...grant, release: () => releases++ }); await tick()
       await runtime.setActiveSheets([]); await tick()
-      assert.ok(drops > 0); assert.equal(reads, 1); assert.equal(commits, 0); assert.equal(releases, 0)
+      assert.ok(drops > 0); assert.equal(reads, 1); assert.equal(releases, 0)
       assert.equal(snapshot(runtime, b).bytes, undefined)
-      if (!commit) assert.ok(await binding, 'already authorized reader can be retained suspended')
+      assert.ok(await binding, 'already authorized reader can be retained suspended')
       await runtime.setActiveSheets([b.id]); assert.ok(await binding)
-      const ledger = commit ? board('pdf', 'page.pdf', { path: localPath('page.pdf') }) : b
-      assert.equal(reads, 2); assert.equal(commits, commit ? 1 : 0)
-      assert.equal(new TextDecoder().decode(snapshot(runtime, ledger).bytes), '%PDF-second')
+      assert.equal(reads, 2)
+      assert.equal(new TextDecoder().decode(snapshot(runtime, b).bytes), '%PDF-second')
     } finally { await runtime.dispose() }
     assert.equal(releases, 1)
   })
 }
 
-test('closing a hidden unvalidated picker reservation never commits or opens the file', async () => {
-  const b = board('pdf', 'page.pdf'), runtime = createDenFileRuntime(), read = gate(); let commits = 0, releases = 0
-  try {
-    const binding = runtime.bind(b, { reader: Object.assign(async () => read.promise, { dropCache: () => read.reject(Error('hidden')) }),
-      commit() { commits++; return true }, release() { releases++ } })
-    await runtime.setActiveSheets([]); await tick(); runtime.syncBoards([])
-    assert.equal(await binding, false); assert.equal(commits, 0); assert.equal(releases, 1)
-  } finally { await runtime.dispose() }
-})
-
 test('one runtime ticker covers all selected sheets, hidden notes stay writable, reselection checks the exact baseline', async () => {
   const jobs = new Set(), runtime = createDenFileRuntime({ autosaveMs: Infinity,
     setIntervalFn(fn) { jobs.add(fn); return fn }, clearIntervalFn(fn) { jobs.delete(fn) } })
   const a = board('a', 'a.md'), b = board('b', 'b.md'), p = board('p', 'page.pdf'); let disk = 'base', reads = 0
-  const grant = { kind: 'file', name: a.file.name, async getFile() { reads++; return file(disk, this.name) }, createWritable() { assert.fail('no write expected') } }
+  const grant = { kind: 'file', name: a.file.name, isNativeDocument: true, path: localPath(a.file.name),
+    async getFile() { reads++; return file(disk, this.name) }, saveVersion() { assert.fail('no write expected') } }
   try {
     await runtime.bind(a, { handle: grant, writeGranted: true }); await runtime.bind(b, { reader: async () => file('note', 'b.md') }); await runtime.bind(p, { reader: async () => file('%PDF-') })
     assert.equal(jobs.size, 1); await runtime.setActiveSheets([p.id]); assert.equal(jobs.size, 1)
@@ -92,7 +81,7 @@ test('a newer edit during native conflict verification is never replaced or resu
     saveVersion(v, text) { writes.push([v, text]); if (v === 'a') throw Object.assign(Error(), { code: 'fileConflict' }); return 'c' } }
   try {
     await runtime.bind(b, { handle, writeGranted: true }); runtime.edit(b.id, 'one')
-    const saving = runtime.save(b.id); await started.promise
+    const saving = runtime.save(b.id, true); await started.promise
     runtime.edit(b.id, 'one more'); read.resolve(file('base', handle.name, 'b'))
     assert.equal(await saving, false); assert.deepEqual(writes, [['a', 'one']]); assert.equal(snapshot(runtime, b).text, 'one more')
     assert.ok(await runtime.save(b.id)); assert.deepEqual(writes[1], ['b', 'one more'])
