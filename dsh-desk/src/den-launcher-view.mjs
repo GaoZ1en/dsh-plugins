@@ -1,3 +1,7 @@
+import { denActive } from './den-controller.mjs'
+import { denLauncherRows } from './den-launcher-model.mjs'
+import { createDenSignalHook } from './den-ui.mjs'
+
 const DEN_LAUNCHER_TEXT = {
   zh: {
     launcherFind: '搜索会话', launcherNew: '新建栏', launcherRecent: '最近会话', launcherMatches: '会话',
@@ -96,7 +100,7 @@ export function createDenLauncherView(React, { actions, sessionList, workspaceLi
     const workspaces = useSignal(workspaceList)
     const order = useSignal(workspaceOrder)
     const { desk } = denActive(state)
-    const baseMode = detail.mode === 'file' ? 'file' : 'home'
+    const baseMode = detail.mode === 'web' || detail.mode === 'file' ? detail.mode : 'home'
     const [mode, setMode] = useState(baseMode)
     const [query, setQuery] = useState('')
     const [highlight, setHighlight] = useState(null)
@@ -186,12 +190,12 @@ export function createDenLauncherView(React, { actions, sessionList, workspaceLi
     const noRows = rows.length || (mode === 'web' && !query.trim()) ? null : t(catalog.phase !== 'ready' && mode === 'home' ? 'loading'
       : mode === 'workspace' && !query.trim() ? 'launcherNoWorkspace' : mode === 'terminal' && !query.trim() ? 'launcherNoTerminal'
       : mode === 'web' ? 'launcherInvalidAddress' : 'launcherEmpty')
-    return h('dialog', { ref: dialog, className: 'kden-launcher', 'aria-label': t(baseMode === 'file' ? 'launcherOpenFile' : 'launcherNew'),
+    return h('dialog', { ref: dialog, className: 'kden-launcher', 'aria-label': t(baseMode === 'web' ? 'launcherOpenWeb' : baseMode === 'file' ? 'launcherOpenFile' : 'launcherNew'),
       onCancel: event => { event.preventDefault(); if (busyRef.current) dismiss(); else back() },
     }, h('style', null, DEN_LAUNCHER_STYLE),
     openFilePicker ? h('input', { type: 'file', ref: fileInput, hidden: true, accept: '.pdf,application/pdf,.md,.markdown' }) : null,
     h('div', { className: 'kden-launcher-head' },
-      mode === baseMode ? icon(mode === 'file' ? 'file' : 'search', 17) : h('button', { type: 'button', className: 'kden-btn', title: t('launcherBack'), 'aria-label': t('launcherBack'), disabled: busy, onClick: back }, icon('back')),
+      mode === baseMode ? icon(mode === 'home' ? 'search' : mode, 17) : h('button', { type: 'button', className: 'kden-btn', title: t('launcherBack'), 'aria-label': t('launcherBack'), disabled: busy, onClick: back }, icon('back')),
       h('label', { id: labelId, htmlFor: labelId + '-input' }, label),
       h('input', { ref: input, id: labelId + '-input', type: 'text', role: 'combobox', 'aria-autocomplete': 'list', 'aria-controls': listId,
         'aria-expanded': true, 'aria-activedescendant': selectedIndex >= 0 ? listId + '-' + selectedIndex : undefined,

@@ -3,11 +3,11 @@ import { denPdfBytes, denPdfDocumentOptions, denPdfFeedback, denPdfFitWidth, den
 export const DEN_PDF_I18N = {
   zh: { pdfPrevious: '上一页', pdfNext: '下一页', pdfPage: '页码', pdfZoomOut: '缩小', pdfZoomIn: '放大', pdfFit: '适合宽度',
     pdfOutline: '目录', pdfSearch: '查找', pdfFindInDocument: '搜索 PDF', pdfNoOutline: '此文件没有可用目录', pdfMore: '显示更多', pdfOutlineFailed: '目录读取失败', pdfNoMatches: '未找到匹配项',
-    pdfSearchPartial: '只搜索了前 1000 页', pdfSearchFailed: '搜索失败', pdfReload: '重新读取', pdfSendSelection: '将选中文本加入会话',
+    pdfSearchFailed: '搜索失败', pdfReload: '重新读取', pdfSendSelection: '将选中文本加入会话',
     pdfLoading: '正在打开 PDF', pdfUnavailable: '无法预览 PDF', pdfProtected: '暂不支持带密码的 PDF', pdfPageUnavailable: '无法显示此页' },
   en: { pdfPrevious: 'Previous page', pdfNext: 'Next page', pdfPage: 'Page', pdfZoomOut: 'Zoom out', pdfZoomIn: 'Zoom in', pdfFit: 'Fit width',
     pdfOutline: 'Outline', pdfSearch: 'Find', pdfFindInDocument: 'Search PDF', pdfNoOutline: 'No available outline', pdfMore: 'Show more', pdfOutlineFailed: 'Could not read outline', pdfNoMatches: 'No matches',
-    pdfSearchPartial: 'Search covered the first 1,000 pages only', pdfSearchFailed: 'Search failed', pdfReload: 'Reload file', pdfSendSelection: 'Add selected text to conversation',
+    pdfSearchFailed: 'Search failed', pdfReload: 'Reload file', pdfSendSelection: 'Add selected text to conversation',
     pdfLoading: 'Opening PDF', pdfUnavailable: 'Cannot preview PDF', pdfProtected: 'Password-protected PDF is not supported', pdfPageUnavailable: 'Cannot display this page' },
 }
 
@@ -297,10 +297,9 @@ export function createDenPdfView(React, loadPdfEngine) {
         'aria-label': translate('pdfFindInDocument'), spellCheck: false, onChange: event => { searchAbort.current?.abort(); setSearch(null); setQuery(event.target.value) } }),
       h('button', { type: 'submit', className: 'kden-pdf-btn', disabled: !query.trim() }, translate('pdfSearch'))),
       search ? h('div', { className: 'kden-pdf-results', 'aria-label': translate('pdfSearch') }, search.pending ? status(search.done ? `${search.done} / ${search.total}` : translate('pdfLoading'))
-        : search.failed ? status(translate('pdfSearchFailed'), 'alert') : h(React.Fragment, null,
-          search.matches.length ? search.matches.map(row => button(`${translate('pdfPage')} ${row.page} · ${row.count}`, `${translate('pdfPage')} ${row.page} · ${row.count}`, () => go(row.page),
-            { key: row.page, className: 'kden-pdf-btn kden-pdf-item', 'aria-current': page === row.page ? 'page' : undefined })) : status(translate('pdfNoMatches')),
-          search.partial ? status(translate('pdfSearchPartial')) : null)) : null) : null
+        : search.failed ? status(translate('pdfSearchFailed'), 'alert')
+          : search.matches.length ? search.matches.map(row => button(`${translate('pdfPage')} ${row.page} · ${row.count}`, `${translate('pdfPage')} ${row.page} · ${row.count}`, () => go(row.page),
+            { key: row.page, className: 'kden-pdf-btn kden-pdf-item', 'aria-current': page === row.page ? 'page' : undefined })) : status(translate('pdfNoMatches'))) : null) : null
     const contents = panel === 'outline' && doc ? h('div', { className: 'kden-pdf-results', 'aria-label': translate('pdfOutline') },
       outline === false ? status(translate('pdfOutlineFailed'), 'alert') : !outline ? status(translate('pdfLoading')) : !outline.length ? status(translate('pdfNoOutline')) : outline.slice(0, outlineCount).map((row, index) => button(row.title, row.title,
         () => goOutline(row.destination), { key: index, className: 'kden-pdf-btn kden-pdf-item', disabled: !row.destination, style: { '--kden-pdf-depth': row.depth } })),

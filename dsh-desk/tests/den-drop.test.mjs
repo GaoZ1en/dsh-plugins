@@ -200,7 +200,7 @@ function slotFixture({ slotsReady = true, withCodex = false } = {}) {
   return { slots, key, native, codex, readFileDrag, listeners, registerLog, update }
 }
 
-for (const version of ['0.2.2-rc.3', '0.2.2-rc.5']) test(`${version}: native attachment props and exact Den card ownership survive file drop`, () => {
+test('native attachment props and exact Den card ownership survive file drop', () => {
   const { native, slots, key, update, listeners, readFileDrag } = slotFixture({ slotsReady: false })
   const { root, right, dispatch } = fixture()
   const router = createDenDropRouter()
@@ -213,7 +213,7 @@ for (const version of ['0.2.2-rc.3', '0.2.2-rc.5']) test(`${version}: native att
     useRef: () => ({ current: marker }),
     useLayoutEffect(commit) { cleanup?.(); cleanup = commit() },
   }
-  const uninstall = installDenNativeDropSlot(React, slots, { router, scope, version })
+  const uninstall = installDenNativeDropSlot(React, slots, { router, scope })
   assert.equal(slots.entries(key).length, 0)
   update(entries => [...entries, native])
   const wrapper = slots.entriesOfSlot(key)[0]
@@ -255,7 +255,7 @@ for (const version of ['0.2.2-rc.3', '0.2.2-rc.5']) test(`${version}: native att
   assert.equal(listeners.size, 0)
 })
 
-for (const version of ['0.2.2-rc.3', '0.2.2-rc.5']) test(`${version}: installed Codex decoration delegates through Den exactly once`, () => {
+test('installed Codex decoration delegates through Den exactly once', () => {
   const { native, codex, slots, key, readFileDrag } = slotFixture({ withCodex: true })
   const { root, right, dispatch } = fixture()
   const router = createDenDropRouter()
@@ -266,7 +266,7 @@ for (const version of ['0.2.2-rc.3', '0.2.2-rc.5']) test(`${version}: installed 
     useContext: () => 'right', useRef: () => ({ current: right.child }),
     useLayoutEffect(commit) { cleanup = commit() },
   }
-  const uninstall = installDenNativeDropSlot(React, slots, { router, scope, version })
+  const uninstall = installDenNativeDropSlot(React, slots, { router, scope })
   assert.deepEqual(slots.entries(key).map(entry => entry.options.priority ?? 0), [-11, -10, 0])
   const adapter = slots.entriesOfSlot(key)[0]
   const calls = []

@@ -93,7 +93,8 @@ export function createDenDirectoryView(React) {
     const shownLevel = view.scan?.base ?? view.level
     const shownChild = view.scan?.base ? null : view.child
     const path = draft ?? listing?.path ?? ''
-    const pickable = !committing && (pathOnly ? isAbsolutePath(path) : Boolean(listing && draft === null && !view.scan))
+    const listed = Boolean(listing && draft === null && !view.scan)
+    const pickable = !committing && (draft !== null ? isAbsolutePath(path) : listed)
 
     useLayoutEffect(() => { api.current = { onPick, onCommit, listDirectory, createDirectory } })
 
@@ -157,15 +158,15 @@ export function createDenDirectoryView(React) {
     function pick() {
       const life = lifeRef.current
       if (!life?.tasks.active() || folder !== null || !pickable || life.committing) return
-      const selected = pathOnly ? path : listing.path
       const commit = api.current.onCommit
-      if (typeof commit !== 'function') { life.finish(selected); return }
+      if (typeof commit !== 'function') { life.finish(path); return }
       life.committing = true
+      setView(previous => ({ ...previous, scan: null, error: null }))
       setCommitting(true); setCreateError(null)
-      void life.tasks.run(commitSignal => commit(selected, commitSignal), result => life.finish(result), () => {
+      void life.tasks.run(commitSignal => commit(path, commitSignal), result => life.finish(result), reason => {
         life.committing = false
         setCommitting(false)
-        setCreateError('failed')
+        setCreateError(typeof reason?.message === 'string' && reason.message || t('failed'))
       })
     }
     function cancel() {
@@ -185,8 +186,8 @@ export function createDenDirectoryView(React) {
     function submitPath(event) {
       event.preventDefault()
       if (composing.current) return
-      if (pathOnly) pick()
-      else if (path.trim()) browse(path)
+      if (pickable) pick()
+      else if (!pathOnly && path.trim()) browse(path)
     }
     function submitFolder(event) {
       event.preventDefault()
@@ -206,13 +207,13 @@ export function createDenDirectoryView(React) {
       }, reason => {
         life.creating = false
         setCreating(false)
-        setCreateError(reason?.rpcError?.code === 'directory-picker/exists' ? 'directoryExists' : 'directoryCreateFailed')
+        setCreateError(t(reason?.rpcError?.code === 'directory-picker/exists' ? 'directoryExists' : 'directoryCreateFailed'))
       })
     }
 
     if (signal.aborted || ended === signal) return null
     const title = t('directoryTitle')
-    const status = (key, role = 'status') => h('div', { className: 'kden-directory-status' + (role === 'alert' ? ' kden-danger' : ''), role }, t(key))
+    const status = (message, role = 'status') => h('div', { className: 'kden-directory-status' + (role === 'alert' ? ' kden-danger' : ''), role }, message)
     const inputEvents = {
       onCompositionStart: () => { composing.current = true },
       onCompositionEnd: () => { composing.current = false },
@@ -240,15 +241,15 @@ export function createDenDirectoryView(React) {
           }))) : button(t('directoryHome'), { disabled: committing, onClick: () => goTo(undefined) })) : null,
       h('form', { className: 'kden-directory-path', onSubmit: submitPath },
         h('input', { ...inputEvents, className: 'kden-dialog-input', type: 'text', spellCheck: false, 'aria-label': t('directoryPath'), value: path, readOnly: committing, onChange: changePath }),
-        !pathOnly ? button(t('directoryGo'), { type: 'submit', disabled: committing || path.trim() === '' }) : null),
+        !pathOnly ? button(t('directoryGo'), { disabled: committing || path.trim() === '', onClick: () => browse(path) }) : null),
       !pathOnly && shownLevel ? h('div', { className: 'kden-directory-columns', 'aria-busy': Boolean(view.scan) },
         column(shownLevel, view.scan?.base ? view.scan.path : shownChild?.path), shownChild ? column(shownChild) : null) : null,
-      view.scan || committing ? status('loading') : null,
-      !pathOnly && (shownLevel?.truncated || shownChild?.truncated) ? status('directoryTruncated') : null,
-      view.error ? status(view.error, 'alert') : null,
+      view.scan || committing ? status(t('loading')) : null,
+      !pathOnly && (shownLevel?.truncated || shownChild?.truncated) ? status(t('directoryTruncated')) : null,
+      view.error ? status(t(view.error), 'alert') : null,
       folder === null && createError ? status(createError, 'alert') : null,
       folder === null ? h('div', { className: 'kden-directory-footer' },
-        typeof createDirectory === 'function' && !pathOnly ? button(t('directoryNew'), { disabled: !pickable, onClick: () => { setCreateError(null); setFolder('') } }) : null,
+        typeof createDirectory === 'function' && !pathOnly ? button(t('directoryNew'), { disabled: committing || !listed, onClick: () => { setCreateError(null); setFolder('') } }) : null,
         !pathOnly ? button(t('directoryHidden'), { 'aria-pressed': hidden, disabled: committing, onClick: () => setHidden(!hidden) }) : null,
         h('div', { className: 'kden-dialog-actions' }, button(t('cancel'), { ref: cancelButton, autoFocus: true, onClick: cancel }),
           button(t('open'), { className: 'kden-btn kden-primary', disabled: !pickable, onClick: pick }))) : null),

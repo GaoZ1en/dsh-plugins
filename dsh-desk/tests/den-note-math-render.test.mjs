@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { denNoteScan } from '../src/den-note-engine.mjs'
 import { DEN_NOTE_MATH_CSS, denPlanNoteMath, denRenderNoteMath } from '../src/den-note-math-render.mjs'
@@ -22,6 +23,9 @@ const all = note => {
 test('the pinned KaTeX asset loads without Node dependencies and uses only embedded WOFF2 fonts', () => {
   const code = readFileSync(new URL('../src/vendor/note/editor.cjs', import.meta.url), 'utf8')
   const offline = runInNewContext(`(function () { const module = { exports: {} }; const exports = module.exports;\n${code}\nreturn module.exports; })()`)
+  const provenance = readFileSync(new URL('../src/vendor/note/PROVENANCE.md', import.meta.url), 'utf8')
+  assert.equal(createHash('sha256').update(code).digest('hex'), /SHA-256: `([a-f0-9]{64})`/u.exec(provenance)?.[1])
+  assert.equal(Object.hasOwn(offline, 'snippet'), false)
   assert.equal(typeof offline.EditorState.create, 'function')
   assert.equal(typeof offline.EditorView, 'function')
   assert.equal(offline.katex.version, '0.19.1')

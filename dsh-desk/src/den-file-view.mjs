@@ -15,8 +15,12 @@ export const DEN_FILE_ZH = {
   noteEditor: 'Markdown 笔记', noteRaw: '只读 Markdown 源文', noteUnavailable: '编辑器不可用 · 只读', noteUnsupported: '格式无法原样保存 · 只读', noteEditBlocked: '修改未应用',
   noteCompletionPending: '正在续写…', noteCompletionShown: '续写建议', noteCompletionEmpty: '没有续写建议',
   noteCompletionError: '续写失败', noteCompletionNotConfigured: '尚未设置续写模型',
-  noteCompletionBlocked: '请在可编辑正文中续写', noteCompletionNoContext: '光标前没有正文', noteCompletionAccept: 'Tab 接受',
-  noteCompletionBusy: '续写暂不可用 · 请求过于频繁', noteCompletionTimeout: '续写超时', noteCompletionNoTextBudget: '模型达到输出上限，未返回正文',
+  noteCompletionBlocked: '请将光标移至可编辑位置', noteCompletionNoContext: '光标前没有正文', noteCompletionAccept: 'Tab 接受',
+  noteCompletionBusy: '已有续写在生成', noteCompletionTimeout: '续写超时', noteCompletionNoTextBudget: '模型达到输出上限，未返回正文',
+  noteCompletionProviderRateLimited: '模型暂时限流 · 稍后再试', noteCompletionProviderQuota: '模型额度不足',
+  noteCompletionShownLimited: '已达输出上限 · Tab 接受', noteCompletionAdapterStalled: '模型未结束旧请求 · 等待或重启 DSH', noteCompletionContextLimit: '模型上下文太短',
+  noteSaving: '正在保存', noteDirty: '未保存', noteReadOnly: '只读', noteMixedEndings: '行尾格式混用', noteNormalize: '统一为 LF',
+  noteConfirmNormalize: '统一为 LF 并开始编辑', noteConflict: '文件在磁盘上已更改', noteError: '文件操作失败',
 }
 export const DEN_FILE_EN = {
   fileMissing: 'File not found', file: 'File', fileBrowse: 'Browse files…', fileBrowsePdf: 'Open PDF…', fileBrowseNote: 'Open Markdown…', fileEditLocal: 'Choose local original to edit', openWorkspaceFile: 'Open workspace file', fileParent: 'Parent directory', openFile: 'Open local file', reopenFile: 'Choose file again', fileReload: 'Reload file', fileSave: 'Save',
@@ -31,8 +35,12 @@ export const DEN_FILE_EN = {
   noteEditor: 'Markdown note', noteRaw: 'Read-only Markdown source', noteUnavailable: 'Editor unavailable · read-only', noteUnsupported: 'Formatting cannot be preserved · read-only', noteEditBlocked: 'Edit not applied',
   noteCompletionPending: 'Generating completion…', noteCompletionShown: 'Suggested continuation', noteCompletionEmpty: 'No suggestion',
   noteCompletionError: 'Completion failed', noteCompletionNotConfigured: 'No completion model configured',
-  noteCompletionBlocked: 'Completion is available in editable prose', noteCompletionNoContext: 'No text before the caret', noteCompletionAccept: 'Tab to accept',
-  noteCompletionBusy: 'Completion busy · try again shortly', noteCompletionTimeout: 'Completion timed out', noteCompletionNoTextBudget: 'Model reached its output limit without text',
+  noteCompletionBlocked: 'Place the caret in editable text', noteCompletionNoContext: 'No text before the caret', noteCompletionAccept: 'Tab to accept',
+  noteCompletionBusy: 'A completion is already running', noteCompletionTimeout: 'Completion timed out', noteCompletionNoTextBudget: 'Model reached its output limit without text',
+  noteCompletionProviderRateLimited: 'Model rate limit · try again later', noteCompletionProviderQuota: 'Model quota exhausted',
+  noteCompletionShownLimited: 'Output limit · Tab to accept', noteCompletionAdapterStalled: 'Model requests are still stuck · wait or restart DSH', noteCompletionContextLimit: 'Model context is too small',
+  noteSaving: 'Saving', noteDirty: 'Unsaved', noteReadOnly: 'Read only', noteMixedEndings: 'Mixed line endings', noteNormalize: 'Normalize to LF',
+  noteConfirmNormalize: 'Normalize to LF and edit', noteConflict: 'File changed on disk', noteError: 'File operation failed',
 }
 
 const DEN_FILE_STYLE = `
@@ -189,7 +197,7 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
     const liveNote = noteState?.read === readCurrent && noteState.live() ? noteState : null
     const share = current.share?.live() ? current.share : null
     // A raw preview cannot edit. A draft already owned by the file runtime
-    // still needs its normal save/re-authorization actions after an editor error.
+    // still needs its normal save action after an editor error.
     const canWriteNote = () => {
       return visible && record === readCurrent() && record.dirty && record.writeReady && !record.loading && !record.saving
     }
@@ -301,12 +309,12 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
     const controls = h('div', { className: 'kden-file-head-actions' },
       status ? h('span', { role: error ? 'alert' : 'status', className: 'kden-file-head-status' + (error ? ' kden-file-head-error' : ''), title: t(status) }, t(status)) : null,
       choosing && record.opened ? btn(t('cancel'), t('cancel'), cancelPicker) : null,
-      savedOriginal && record.opened && (record.recoveryPending || (record.dirty && record.readOnly))
+      savedOriginal && record.recoveryPending
         ? btn(t('fileReload'), t('fileReload'), openSavedOriginal, record.loading, { ref: reopenButton }) : null,
-      !board.file.path && liveNote && (liveNote.mode === 'editor' || record.dirty) && record.readOnly && nativeDocument
+      !board.file.path && liveNote && (liveNote.mode === 'editor' || record.recoveryPending) && record.readOnly && nativeDocument
         ? btn(t('fileEditLocal'), t('fileEditLocal'), () => { if (liveNote.live()) void choose(true) }, record.loading || choosing,
           { ref: reopenButton }) : null,
-      record.dirty && !record.saving && !record.loading && (record.error || record.conflict || record.readOnly)
+      record.type === 'note' && record.dirty
         ? btn(t('fileSaveCopy'), t('fileSaveCopy'), saveCopy) : null,
       record.dirty && !record.readOnly && !record.saving && !record.loading
         && (record.error || record.conflict || liveNote?.mode === 'raw')

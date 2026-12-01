@@ -133,7 +133,11 @@ test('native autosave uses loaded version in the main-process compare-and-save',
     assert.equal(getSnapshot().error, 'fileConflict')
     assert.equal(getSnapshot().text, 'My draft')
     assert.equal(new TextDecoder().decode(files.get(notePath).bytes), 'Externally edited')
-    assert.deepEqual(calls.filter(([name]) => name === 'save').map(([, request]) => request.version), ['1'], 'explicit save detected divergent bytes before invoking CAS')
+    assert.deepEqual(calls.slice(ioLength + 1), [
+      ['save', { path: notePath, version: '2', text: 'My draft' }],
+      ['stat', { path: notePath }],
+      ['read', { path: notePath, version: '3', offset: 0, length: encode('Externally edited').length }],
+    ], 'explicit save checked the old version before reading the divergent bytes')
     assert.equal(await runtime.reload(board.id, true), true)
     assert.equal(getSnapshot().text, 'Externally edited')
   } finally { await runtime.dispose() }
@@ -143,7 +147,7 @@ test('a cold sibling waits for selection and a live sibling cannot erase a nativ
   const { create, calls } = nativeFixture(), native = create()
   const files = [{ id: 'note', file: { name: 'Example.md', type: 'note', path: notePath } },
     { id: 'pdf', file: { name: 'Example.pdf', type: 'pdf', path: pdfPath, page: 5, zoom: 1.25 } }]
-  const board = { id: 'reading', kind: 'file', files, fileId: 'note', file: files[0].file }
+  const board = { id: 'reading', kind: 'file', files, fileId: 'note' }
   const state = { activeDeskId: 'desk', desks: [{ id: 'desk', activeBoardId: board.id, boards: [board] }] }
   const runtime = createDenFileRuntime({ autosaveMs: Infinity })
   try {
@@ -151,7 +155,7 @@ test('a cold sibling waits for selection and a live sibling cannot erase a nativ
     assert.equal(await runtime.bind(note, native.restore(note.file)), true)
     assert.deepEqual(calls.filter(([kind]) => kind === 'stat').map(([, args]) => args.path), [notePath])
     assert.equal(runtime.edit(note.id, 'Draft kept when switching'), true)
-    board.fileId = 'pdf'; board.file = files[1].file
+    board.fileId = 'pdf'
     const [pdf] = denFileRuntimeBoards(state, true)
     assert.equal(await runtime.bind(pdf, native.restore(pdf.file)), true)
     assert.equal(runtime.view(pdf).getSnapshot().readOnly, true)

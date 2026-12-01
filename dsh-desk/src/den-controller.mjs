@@ -1,4 +1,4 @@
-import { DEN_STORAGE_KEY, DEN_DEFAULT_BOARD_WIDTH, denActiveFileSheet, denFileSheets } from './den-state.mjs'
+import { DEN_DEFAULT_BOARD_WIDTH, denActiveFileSheet, denFileSheets } from './den-state.mjs'
 import { denSheetCoreId } from './den-web.mjs'
 import { denFileMeta, denFileType } from './den-file-model.mjs'
 import { createDenFilePicks } from './den-file-picks.mjs'
@@ -107,7 +107,8 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
   let disposed = false
   let previousHost
   let previousPanel
-  let syncReady = false
+  let hostObserved = false
+  let deferredBoard = null, freshDesk = null
   const terminalStarts = new Map()
   const terminalCloses = new Map()
   let pendingHost = null
@@ -129,14 +130,18 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
     return denReadingPDFBoard(board) || board?.kind === 'web' && board.activeSheetKind !== 'file' ? board.id : undefined
   }
   const requestReveal = (id, immediate = false) => { if (id) reveal.set({ id, immediate, seq: ++revealSeq }) }
+  const confirmed = (sessionId, input) => input.ready && input.sessionIds.includes(sessionId)
+    && !input.archivedSessionIds.includes(sessionId) && !!sessionList.getSnapshot().byId?.[sessionId]
   const rememberHost = (sessionId, boardId) => {
-    if (!sessionId || disposed || (hostSelected() === sessionId && inMain())) return
+    if (!sessionId || disposed) return
+    const input = status()
+    if (!input.ready) { deferredBoard = boardId; return }
+    if (!confirmed(sessionId, input) || (input.activeSessionId === sessionId && inMain())) return
     pendingHost = { sessionId, boardId }
     try { uiWorkspace.openSession(sessionId) } catch { pendingHost = null; commandError() }
   }
   const locateOrInsert = (sessionId, deskId = deskOf()?.id) => {
-    const list = sessionList.getSnapshot()
-    if (!deskId || list.phase !== 'ready' || !list.byId?.[sessionId] || workspaceList.getSnapshot().archivedSessionIds?.includes(sessionId)) return null
+    if (!deskId || !confirmed(sessionId, status())) return null
     const old = locateSession(sessionId)
     const desk = read().desks.find(item => item.id === deskId)
     const index = desk?.boards.findIndex(item => item.id === desk.activeBoardId) ?? -1
@@ -146,6 +151,7 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
     const location = denLocate(read(), id)
     if (!location) return false
     const { desk, board } = location
+    freshDesk = null // Explicit focus supersedes a pending first-run Host selection.
     const active = denActive(read())
     if (active.desk?.id !== desk.id || active.board?.id !== id) {
       store.focusBoard(id)
@@ -170,45 +176,53 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
   }
   const routeSession = (id, deskId, host = true) => {
     if (disposed) return false
-    ensureMain()
     const boardId = locateOrInsert(id, deskId)
     if (!boardId) return false
+    ensureMain()
     focus(boardId, { host })
     return true
   }
   const status = () => {
     const list = sessionList.getSnapshot()
     const workspaces = workspaceList.getSnapshot()
-    return { ready: list.phase === 'ready' && workspaces.phase === 'ready', sessionIds: list.ids ?? [],
+    return { ready: list.phase === 'ready' && Array.isArray(list.ids) && workspaces.phase === 'ready', sessionIds: list.ids,
       archivedSessionIds: workspaces.archivedSessionIds ?? [], activeSessionId: hostSelected() }
   }
   function synchronizeHost() {
     if (disposed || rendering) return
     const input = status()
-    if (!input.ready) return
     rendering = true
     try {
       const panel = currentPanel()
       const returningToMain = previousPanel != null && panel === null
       previousPanel = panel
-      if (!syncReady) {
-        let existing = false
-        try { existing = JSON.parse(storage?.getItem(DEN_STORAGE_KEY) ?? 'null')?.version === 1 } catch {}
+      if (!read().ready) {
         const web = webState(), pins = web.tabs.filter(tab => tab.pinned)
         store.init({ ...input, legacySessions: denReadLegacy(storage), legacyPins: pins,
           confirmedPinIds: web.pinCatalogReady ? pins.map(tab => tab.id) : undefined })
         previousHost = input.activeSessionId
-        syncReady = true
-        const active = denActive(read()).board
+        hostObserved = input.ready
+        const { desk, board: active } = denActive(read())
+        // On first migration the Host's main Session may arrive after local
+        // startup. Only seed an untouched Desk, never replace newer local work.
+        if (store.layoutSource === 'new' && !input.ready) freshDesk = desk
         if (active) {
-          requestReveal(denActive(read()).desk?.anchorId ?? active.id, true)
-          if (existing && active.kind === 'session') rememberHost(active.sessionId, active.id)
+          requestReveal(desk.anchorId ?? active.id, true)
+          if (store.layoutSource === 'saved' && active.kind === 'session') rememberHost(active.sessionId, active.id)
           if (active.kind === 'web' && panel === null) requestSheet(active.id, active.sheetId)
         }
         return
       }
+      const seedMain = freshDesk && deskOf() === freshDesk
       store.reconcile(input)
-      if (input.activeSessionId !== previousHost) {
+      if (input.ready && (!hostObserved || deferredBoard)) {
+        const active = denActive(read()).board
+        previousHost = input.activeSessionId
+        hostObserved = true
+        if (panel === null && deferredBoard && active?.id === deferredBoard && active.kind === 'session') rememberHost(active.sessionId, active.id)
+        else if (seedMain && previousHost && panel === null) routeSession(previousHost, undefined, false)
+        deferredBoard = freshDesk = null
+      } else if (input.ready && input.activeSessionId !== previousHost) {
         previousHost = input.activeSessionId
         const expected = pendingHost?.sessionId === previousHost
         pendingHost = null
@@ -360,8 +374,8 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
   function canStartTerminal(sessionId) {
     const list = sessionList.getSnapshot()
     const row = list.byId?.[sessionId]
-    return !disposed && terminalRuntime && list.phase === 'ready' && typeof sessionId === 'string' && !sessionId.startsWith('web:')
-      && row && row.origin !== 'subagent' && row.removed !== true && !workspaceList.getSnapshot().archivedSessionIds?.includes(sessionId)
+    return !disposed && terminalRuntime && typeof sessionId === 'string' && !sessionId.startsWith('web:')
+      && confirmed(sessionId, status()) && row.origin !== 'subagent' && row.removed !== true
   }
   function startTerminal(id) {
     const board = target(id)
@@ -383,6 +397,7 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
   }
   function openDesk(id) {
     if (!store.selectDesk(id) && read().activeDeskId !== id) return false
+    freshDesk = null
     pendingHost = null
     const { desk, board } = denActive(read())
     if (board?.kind === 'session') rememberHost(board.sessionId, board.id)
@@ -446,7 +461,8 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
       if (board.kind !== 'web' || board.activeSheetKind === 'file') return !terminalCloses.has(board.id) && store.setBoardPinned(board.id, !board.pinned)
       const sheet = actualSheet(board)
       if (!sheet) return false
-      try { return sheet.pinId ? actions.unpinSheet(board.id, sheet.id) : actions.pinSheet(board.id, sheet.id) }
+      const pinned = sheet.pinId || webState().tabs.some(tab => tab.id === denSheetCoreId(sheet) && tab.pinned)
+      try { return pinned ? actions.unpinSheet(board.id, sheet.id) : actions.pinSheet(board.id, sheet.id) }
       catch { commandError(); return false }
     },
     adjustFocusedWidth(direction, railWidth, appWidth = railWidth) {
@@ -690,21 +706,21 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
       const id = denSheetCoreId(sheet)
       // The canonical catalog must exist before a reference to it is saved.
       const fixed = { pinId: id, url: null }
-      workspace.pin(id)
+      const added = workspace.pin(id)
       if (store.updateSheet(boardId, sheetId, fixed, { durable: true })) return true
-      try { workspace.unpin(id) } catch {
-        // Even rollback can be denied. The persisted catalog remains pinned;
-        // protect the live Sheet too. Restore normalizes this on next startup.
-        store.updateSheet(boardId, sheetId, fixed)
-      }
+      if (added) try { workspace.unpin(id); return false } catch { /* Rollback can be denied too. */ }
+      // Never roll back a pre-existing pin discovered during catalog recovery.
+      // Its persisted config remains authoritative even if saving the link failed.
+      store.updateSheet(boardId, sheetId, fixed)
       return false
     },
     unpinSheet(boardId, sheetId) {
       const sheet = actualSheet(target(boardId), sheetId)
-      if (!sheet?.pinId) return false
-      const web = webState(), id = sheet.pinId
-      if (!web.pinCatalogReady) return false
-      const saved = web.tabs.find(tab => tab.id === id)
+      if (!sheet) return false
+      workspace.ensurePinCatalog()
+      const id = denSheetCoreId(sheet)
+      const saved = webState().tabs.find(tab => tab.id === id)
+      if (!sheet.pinId && !saved?.pinned) return false
       // Put the usable ordinary Sheet on disk BEFORE removing its unique pin
       // config. Both old and new IDs keep the same live carrier and resume key.
       const ordinary = { pinId: null, url: saved?.startUrl, carrierId: id === `web:sheet:${sheet.id}` ? null : id }
@@ -717,8 +733,8 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
     },
     updatePinned(boardId, sheetId, input) {
       const sheet = actualSheet(target(boardId), sheetId)
-      if (!sheet?.pinId) return false
-      workspace.updatePinned(sheet.pinId, input)
+      if (!sheet) return false
+      workspace.updatePinned(denSheetCoreId(sheet), input)
       return true
     },
     requestWebFromCarrier(coreId, value) {

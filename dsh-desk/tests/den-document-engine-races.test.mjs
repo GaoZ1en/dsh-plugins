@@ -88,6 +88,32 @@ test('a newer edit during native conflict verification is never replaced or resu
   } finally { await runtime.dispose() }
 })
 
+test('conflict readback recognizing the saved snapshot advances the baseline but not the newer draft', async t => {
+  const b = board('note', 'edit.md', { path: localPath('edit.md') }), runtime = createDenFileRuntime({ pollMs: Infinity, autosaveMs: Infinity })
+  t.after(() => runtime.dispose())
+  const read = gate(), started = gate(), writes = []; let reads = 0
+  const handle = { ...b.file, kind: 'file', isNativeDocument: true,
+    getFile() { if (++reads === 1) return file('base', this.name, 'a'); started.resolve(); return read.promise },
+    saveVersion(v, text) { writes.push([v, text]); if (v === 'a') throw Object.assign(Error(), { code: 'fileConflict' }); return 'c' } }
+  await runtime.bind(b, { handle }); runtime.edit(b.id, 'one')
+  const saving = runtime.save(b.id); await started.promise
+  runtime.edit(b.id, 'two'); read.resolve(file('one', handle.name, 'b'))
+  assert.ok(await saving); assert.deepEqual(writes, [['a', 'one']]); assert.equal(snapshot(runtime, b).text, 'two'); assert.ok(snapshot(runtime, b).dirty)
+  assert.ok(await runtime.save(b.id)); assert.deepEqual(writes[1], ['b', 'two']); assert.equal(reads, 2)
+})
+
+test('a continuously changing native version retries only once and reports busy without losing the draft', async t => {
+  const b = board('note', 'busy.md', { path: localPath('busy.md') }), runtime = createDenFileRuntime({ pollMs: Infinity, autosaveMs: Infinity })
+  t.after(() => runtime.dispose())
+  const writes = []; let version = 1
+  const handle = { ...b.file, kind: 'file', isNativeDocument: true,
+    getFile() { return file('base', this.name, String(version)) },
+    saveVersion(v, text) { writes.push([v, text]); ++version; throw Object.assign(Error(), { code: 'fileConflict' }) } }
+  await runtime.bind(b, { handle }); runtime.edit(b.id, 'mine')
+  assert.equal(await runtime.save(b.id), false); assert.deepEqual(writes, [['1', 'mine'], ['2', 'mine']])
+  const state = snapshot(runtime, b); assert.equal(state.error, 'fileBusy'); assert.equal(state.text, 'mine'); assert.ok(state.dirty)
+})
+
 test('a native poll raced by metadata neither reports an edit nor loses a dirty draft; next stable poll adopts the checked version', async () => {
   let poll, version = 'a', busy = false, writes = []
   const b = board('note', 'poll.md', { path: localPath('poll.md') }), runtime = createDenFileRuntime({ autosaveMs: Infinity,
@@ -104,14 +130,17 @@ test('a native poll raced by metadata neither reports an edit nor loses a dirty 
   } finally { await runtime.dispose() }
 })
 
-test('expired native grant is not a live boundLocalPath; close clears even the last view reference', async () => {
+test('write denial preserves the binding and draft; closing retires even the last view reference', async () => {
   const b = board('note', 'one.md', { path: localPath('one.md') }), runtime = createDenFileRuntime({ pollMs: Infinity })
   const view = runtime.view(b), grant = { isNativeDocument: true, kind: 'file', name: 'one.md', path: localPath(b.file.name),
-    getFile: () => file('baseline', 'one.md'), saveVersion: () => { throw Object.assign(Error('denied'), { code: 'fileWriteDenied', expired: true }) } }
+    getFile: () => file('baseline', 'one.md'), saveVersion: () => { throw Object.assign(Error('denied'), { code: 'fileWriteDenied' }) } }
   try {
     await runtime.bind(b, { handle: grant, writeGranted: true }); assert.equal(view.getSnapshot().boundLocalPath, localPath('one.md'))
-    runtime.edit(b.id, 'draft'); assert.equal(await runtime.save(b.id), false); assert.equal(view.getSnapshot().boundLocalPath, undefined)
-    assert.equal(view.getSnapshot().text, 'draft'); assert.equal(view.getSnapshot().readOnly, true)
+    runtime.edit(b.id, 'draft'); assert.equal(await runtime.save(b.id), false)
+    const denied = view.getSnapshot()
+    assert.equal(denied.boundLocalPath, b.file.path); assert.equal(denied.error, 'fileWriteDenied'); assert.ok(denied.dirty)
+    assert.equal(denied.text, 'draft'); assert.equal(denied.readOnly, false)
+    assert.equal(await runtime.bind(b, { handle: grant }), false, 'a dirty draft cannot be rebound after a write denial')
     runtime.syncBoards([]); assert.equal(view.getSnapshot().opened, false); assert.equal(view.getSnapshot().boundLocalPath, undefined)
   } finally { await runtime.dispose() }
 })

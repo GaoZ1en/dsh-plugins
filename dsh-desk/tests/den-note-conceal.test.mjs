@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { denMathCompactProjection } from '../src/den-note-conceal.mjs'
-import { denMathConcealPlan, denMathEquationAt, denMathStructure } from '../src/den-note-math-input.mjs'
+import { denMathEquationAt, denMathStructure } from '../src/den-note-math-input.mjs'
 
 function fixture(source) {
   const bodyStart = source.indexOf('$') + (source.includes('$$') ? 2 : 1)
@@ -9,10 +9,7 @@ function fixture(source) {
   assert.ok(range)
   const ctx = { range, ...denMathStructure(source, range) }
   function plan(positions = [], linewise = false, vulgarFractions = false) {
-    const legacy = denMathConcealPlan(source, ctx, positions, linewise)
-    const before = JSON.stringify(legacy)
-    const spans = denMathCompactProjection(source, ctx, positions, linewise, legacy, [], vulgarFractions)
-    assert.equal(JSON.stringify(legacy), before)
+    const spans = denMathCompactProjection(source, ctx, positions, linewise, [], vulgarFractions)
     let end = range.bodyFrom
     for (const span of spans) {
       assert.ok(end <= span.from && span.from < span.to && span.to <= range.bodyTo)

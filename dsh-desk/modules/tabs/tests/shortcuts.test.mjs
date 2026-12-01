@@ -273,6 +273,27 @@ test('a later custom ID changed while an earlier edit is in flight is not acquir
   assert.deepEqual(f.profile(), { 'koishi.tab.new': binding('KeyG') });
 });
 
+test('existing custom keys execute despite an unreadable journal and stop on disposal', async () => {
+  const initial = { 'koishi.tab.new': binding('KeyG'), 'koishi.tab.close': binding('KeyH') };
+  const f = setup(initial, { failRead: true });
+  const original = JSON.stringify({ version: 1, profile: 'desktop:macos', entries: [] });
+  f.values.set(KEY, original);
+  const handle = installTabShortcuts(f.s, f.storage, f.actions);
+  assert.equal(await handle.ready, false);
+  assert.ok(f.errors.includes('shortcuts.storage'));
+  const commands = ['KeyG', 'KeyH'].map(code => {
+    const [owner] = f.s.describeBinding(binding(code)).conflicts;
+    return f.commands.get(owner);
+  });
+  for (const command of commands) command.resolve({ modal: null }).run();
+  assert.deepEqual(f.counts, { new: 1, close: 1 });
+  await handle.dispose();
+  for (const command of commands) assert.equal(command.resolve({ modal: null }).status, 'blocked');
+  assert.deepEqual(f.profile(), initial);
+  assert.equal(edits(f).length, 0);
+  assert.equal(f.values.get(KEY), original);
+});
+
 test('journal read/write failures cause no native preference writes', async () => {
   for (const options of [{ failRead: true }, { failWrite: true }]) {
     const f = setup({}, options);

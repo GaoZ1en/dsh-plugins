@@ -1,6 +1,5 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { normalizeWebFavicon, createWebWorkspace } from '../src/core.mjs'
 
 test('favicon metadata accepts only bounded HTTP(S) addresses without credentials', () => {
@@ -35,13 +34,4 @@ test('actual model publishes native favicon metadata but never persists it with 
   assert.equal(disposed, 0)
   await api.dispose()
   assert.equal(disposed, 1)
-})
-
-test('native adapter observes the public favicon event, not page DOM or an icon service', () => {
-  const source = readFileSync(new URL('../src/carrier.mjs', import.meta.url), 'utf8')
-  assert.ok(source.includes("guest.addEventListener('page-favicon-updated', event => state({ favicons: event.favicons }))"))
-  assert.ok(!source.includes('executeJavaScript'))
-  assert.ok(!source.includes('querySelector'))
-  assert.ok(!source.includes('favicon.ico'))
-  assert.ok(!source.includes('google.com/s2'))
 })

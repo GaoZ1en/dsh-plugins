@@ -39,7 +39,7 @@ function fixture(t, { existing = false, delayed = false } = {}) {
   }
   const submit = (workspace = 'wb', guard = () => true) => actions.switchBlankWorkspace(id, 'a', workspace, guard)
   t.after(() => actions.dispose())
-  return { actions, active, store, id, desk, other, calls, live, input, submit, layoutSelection, complete: () => resolve('b') }
+  return { actions, active, store, storage, id, desk, other, calls, live, input, submit, layoutSelection, complete: () => resolve('b') }
 }
 
 test('workspace switch keeps the pinned Desk board and uses the same preset; native sync cannot append a second board', async t => {
@@ -51,6 +51,18 @@ test('workspace switch keeps the pinned Desk board and uses the same preset; nat
   const { desk, board } = f.active()
   assert.equal(desk.boards.length, 1); assert.equal(desk.anchorId, f.id)
   assert.deepEqual(board, { id: f.id, kind: 'session', sessionId: 'b', width: .72, pinned: true })
+  assert.deepEqual(f.calls, [['connect', 'wb', { agentPreset: 'research' }], ['open', 'b']])
+})
+
+test('an already-connected Host Session is shown even when the Desk layout write fails', async t => {
+  const f = fixture(t)
+  f.storage.setItem = () => { throw Error('quota') }
+  assert.equal(await f.submit(), true)
+  await Promise.resolve()
+  assert.equal(f.active().board.id, f.id)
+  assert.equal(f.active().board.sessionId, 'b')
+  assert.equal(f.active().desk.boards.length, 1)
+  assert.equal(f.store.getSnapshot().storageError, 'storageFailed')
   assert.deepEqual(f.calls, [['connect', 'wb', { agentPreset: 'research' }], ['open', 'b']])
 })
 

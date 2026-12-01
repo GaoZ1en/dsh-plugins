@@ -71,7 +71,7 @@ test('a file board offers an explicit in-board destination and a separate new bo
 
 test('the Web launcher honors explicit destination and offers a standalone override beside a PDF', () => {
   const input = denLauncherFixture(), file = { name: 'Paper.pdf', type: 'pdf' }
-  const desk = { activeBoardId: 'pdf', boards: [{ id: 'pdf', kind: 'file', file }] }
+  const desk = { activeBoardId: 'pdf', boards: [{ id: 'pdf', kind: 'file', fileId: 'paper', files: [{ id: 'paper', file }] }] }
   const options = { ...input, desk, mode: 'web', query: 'example.com', resolveWeb: () => 'https://example.com/' }
   const project = rows => rows.map(row => [row.title, row.webBoardId])
   assert.deepEqual(project(denLauncherRows(options)), [['launcherOpenWebHere', undefined], ['launcherOpenWebNewBoard', null]])

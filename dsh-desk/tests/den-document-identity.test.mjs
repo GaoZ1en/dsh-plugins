@@ -17,8 +17,8 @@ function pick(n, { gate, text = 'preview' } = {}) {
       async saveVersion() { calls.writes++; return 'version-2' } } }
   return { grant, calls }
 }
-function setup(t) {
-  const entries = new Map(), storage = { getItem: k => entries.get(k) ?? null, setItem: (k, v) => entries.set(k, v) }
+function setup(t, entries = new Map()) {
+  const storage = { getItem: k => entries.get(k) ?? null, setItem: (k, v) => entries.set(k, v) }
   let serial = 0
   const store = createDenState({ storage, mint: () => `synthetic-${++serial}` })
   const runtime = createDenFileRuntime({ pollMs: Infinity, autosaveMs: Infinity })
@@ -53,7 +53,7 @@ test('legacy reservation wins before its first await; a sibling rebind and initi
   assert.ok(runtime.edit(first, 'draft')); assert.equal(await runtime.save(first), true)
   assert.equal(runtime.edit(second, 'wrong sheet'), false)
   assert.ok(actions.closeFileSheet(first, first))
-  assert.deepEqual(a.calls, { reads: 2, releases: 1, writes: 1 }) // open + explicit preflight
+  assert.deepEqual(a.calls, { reads: 1, releases: 1, writes: 1 }) // bind reads once; explicit save goes straight to CAS
   for (const loser of [b, c]) assert.deepEqual(loser.calls, { reads: 0, releases: 1, writes: 0 })
 })
 
@@ -73,6 +73,37 @@ test('initial picker owns a pending Sheet, while the same path on a different bo
   assert.equal(state(legacy).text, 'preview'); assert.equal(state(legacy).readOnly, true)
   assert.equal(board(legacy).files.length, 2)
   assert.deepEqual(b.calls, { reads: 0, releases: 1, writes: 0 })
+})
+
+test('failed layout writes do not block native reads or versioned saves for new boards, sheets, or rebound previews', async t => {
+  const entries = new Map()
+  const { actions, store, runtime, file, state, preview } = setup(t, entries)
+  const placeholder = actions.openFile(note)
+  await preview(placeholder)
+  const saved = [...entries]
+  const setItem = entries.set.bind(entries)
+  entries.set = () => { throw Error('quota') }
+  const cas = []
+  for (const [i, target] of ['new board', 'new sheet', 'rebind'].entries()) {
+    const { grant, calls } = pick(i)
+    grant.handle.saveVersion = async (version, draft) => { cas.push([grant.path, version, draft]); return 'saved' }
+    const sheet = target === 'rebind' ? placeholder : actions.openPickedFile(grant, target === 'new sheet' ? placeholder : undefined)
+    const board = target === 'new board' ? sheet : placeholder
+    assert.ok(sheet)
+    if (target === 'rebind') assert.equal(await actions.rebindPickedFile(board, sheet, grant, true), true)
+    await turn()
+    assert.equal(file(board, sheet).path, grant.path)
+    assert.equal(calls.reads, 1)
+    assert.equal(state(board, sheet).text, 'preview')
+    assert.equal(store.getSnapshot().storageError, 'storageFailed')
+    assert.ok(runtime.edit(sheet, target))
+    assert.ok(await runtime.save(sheet))
+    assert.deepEqual(cas.at(-1), [grant.path, 'version-1', target])
+    assert.deepEqual([...entries], saved)
+  }
+  entries.set = setItem
+  assert.ok(store.retryStorage())
+  assert.equal(store.getSnapshot().storageError, null)
 })
 
 test('rejected commit keeps the old preview binding and releases the candidate; retry can store the path', async t => {

@@ -1,10 +1,22 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { denNoteLinkPath, denLoadNoteRaster, denVerifyNoteLink } from '../src/den-note-links.mjs'
+import { denLocalNoteLinkPath, denNoteLinkPath, denLoadNoteRaster, denVerifyNoteLink } from '../src/den-note-links.mjs'
 
 const source = { kind: 'workspace', path: 'Notes/current.md', sessionId: 'owner', root: '/work' }
 
-test('local note anchors cannot turn into absolute or out-of-workspace paths', () => {
+test('explicit native links resolve dot segments and hidden names up to the filesystem root', () => {
+  const note = '/notes/ch1/current.md'
+  for (const [value, expected] of [['../shared.md', '/notes/shared.md'], ['.private.md', '/notes/ch1/.private.md'],
+    ['./sub/a%20b.pdf#page', '/notes/ch1/sub/a b.pdf'], ['../../at-root.md', '/at-root.md'], ['../../../at-root.md', '/at-root.md']]) {
+    assert.equal(denLocalNoteLinkPath(note, value), expected)
+  }
+  for (const invalid of ['/private.md', 'file:///private.md', 'https://x.invalid/a.md', '%2fprivate.md', 'alias%5cevil.md', 'dir/', 'bad%00.md']) {
+    assert.equal(denLocalNoteLinkPath(note, invalid), null)
+  }
+  assert.equal(denLocalNoteLinkPath('not-native.md', 'sibling.md'), null)
+})
+
+test('workspace note anchors cannot turn into absolute or out-of-workspace paths', () => {
   assert.equal(denNoteLinkPath(source, '../Images/example%20one.png', { raster: true }), 'Images/example one.png')
   assert.equal(denNoteLinkPath(source, 'Reference#Section', { wiki: true }), 'Notes/Reference.md')
   for (const path of ['../../private.md', '/secret.md', 'https://ex.invalid/test.md', '%2fsecret.md', '../.private.md', 'alias%5cevil.md']) assert.equal(denNoteLinkPath(source, path), null)

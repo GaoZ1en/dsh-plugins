@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import assets from '../src/vendor/note/editor.cjs'
-import { denNoteCustomTabstops } from '../src/den-note-view.mjs'
-import { createDenNoteMathInput, denMathConcealPlan, denMathEnlargeChanges, denMathEquationAt,
+import { denMathCompactProjection } from '../src/den-note-conceal.mjs'
+import { denNoteScan } from '../src/den-note-engine.mjs'
+import { createDenNoteSource } from '../src/den-note-source.mjs'
+import { denNoteDecorations, denNoteEditing } from '../src/den-note-view.mjs'
+import { createDenNoteMathInput, denNoteFieldStack, denMathEnlargeChanges, denMathEquationAt,
   denMathEquationPlan, denMathFractionPlan, denMathKeyPlan, denMathSourceTones, denMathStructure } from '../src/den-note-math-input.mjs'
 
 const at = marked => { const p = marked.indexOf('▮'); assert.ok(p >= 0); return [marked.slice(0, p) + marked.slice(p + 1), p] }
@@ -128,14 +131,14 @@ test('opt-in conceal changes display plans, not bytes, and reveals source beneat
   const [source, position] = at('$\\dot{x}^{2}+\\beta▮+\\text{\\gamma}$')
   const range = denMathEquationAt(source, position)
   const ctx = { range, ...denMathStructure(source, range) }
-  const mask = denMathConcealPlan(source, ctx, [{ from: position, to: position }])
-  assert.deepEqual(mask.map(m => m.glyph), ['ẋ', '²'])
-  assert.deepEqual(denMathConcealPlan(source, ctx, [{ from: position, to: position }], true), [])
+  const mask = denMathCompactProjection(source, ctx, [{ from: position, to: position }])
+  assert.deepEqual(mask.map(m => [m.glyph, m.script]), [['ẋ', undefined], ['2', 'sup']])
+  assert.deepEqual(denMathCompactProjection(source, ctx, [{ from: position, to: position }], true), [])
 })
 
 function editor(marked, settings, readOnly = false) {
   const [doc, anchor] = at(marked)
-  const customStops = denNoteCustomTabstops(assets)
+  const customStops = denNoteFieldStack(assets)
   const math = createDenNoteMathInput(assets, { getSettings: () => settings, customStops })
   const view = { composing: false, compositionStarted: false, dispatch(spec) { this.state = this.state.update(spec).state } }
   view.state = assets.EditorState.create({ doc, selection: { anchor }, extensions: [customStops.fields, ...math.extensions, assets.history(), assets.EditorState.readOnly.of(readOnly)] })
@@ -256,7 +259,82 @@ test('inline preview is an anchored CodeMirror tooltip only while focused and en
   assert.deepEqual(tip(), [])
 })
 
-test('composition, read-only, and unrelated text do not intercept typing, keys or commands', () => {
+test('selection and widget entry on a read-only sheet require a live owner, not an edit grant', () => {
+  const text = 'see $x+y$ here', anchor = text.indexOf('$') - 1
+  let record = { id: 'sheet', opened: true, bindingGeneration: 1, readOnly: true, text }
+  const source = createDenNoteSource({ snapshot: record, readCurrent: () => record, commit: () => assert.fail('read-only write') })
+  const view = { update([tr]) { assert.equal(tr.docChanged, false); this.state = tr.state },
+    dispatch(spec) { return source.dispatch([this.state.update(spec)], this) },
+    moveByChar() { return this.state.selection.constructor.cursor(text.lastIndexOf('$') + 1) },
+    focus() { this.hasFocus = true } }
+  let click
+  class CaptureHandlers extends assets.EditorView {
+    static domEventHandlers(handlers) { if (handlers.mousedown) click = handlers.mousedown; return super.domEventHandlers(handlers) }
+  }
+  const preview = denNoteDecorations({ ...assets, EditorView: CaptureHandlers }, editor => editor === view && source.live())
+  const editing = denNoteEditing(assets, preview, { current: {} }, source), commands = editing.commands(view)
+  view.state = assets.EditorState.create({ doc: text, selection: { anchor }, extensions: [preview.preview, preview.inputs, ...editing.extensions, assets.EditorState.readOnly.of(true)] })
+  const token = view.state.field(preview.preview).scan.math[0]
+  assert.equal(preview.enterMath(view, 1), false, 'arrow entry requires focus')
+  view.dispatch({ effects: preview.focusedEffect.of(true) })
+  assert.equal(preview.enterMath(view, 1), true)
+  assert.equal(view.state.selection.main.head, token.bodyFrom)
+  assert.equal(commands.selectEquation(), true)
+  assert.equal(source.selection(view.state.selection.main).text, 'x+y')
+  assert.equal(commands.boxEquation(), false)
+  const target = { dataset: { denNoteOffset: String(token.bodyTo) }, closest: () => target }
+  view.contentDOM = { contains: node => node === target }
+  const event = { button: 0, target, preventDefault() { this.handled = true } }
+  view.dispatch({ selection: { anchor } }); assert.equal(click(event, view), true)
+  assert.equal(view.state.selection.main.head, token.bodyTo)
+  assert.ok(view.hasFocus && event.handled)
+  target.dataset.denNoteOffset = String(text.length + 1); assert.equal(click(event, view), false)
+  target.dataset.denNoteOffset = String(token.bodyTo); view.composing = true
+  assert.equal(click(event, view), false); assert.equal(commands.selectEquation(), false)
+  view.composing = false; view.dispatch({ selection: { anchor: token.bodyFrom } })
+  record = { ...record, bindingGeneration: 2 }; const before = view.state
+  assert.equal(commands.selectEquation(), false); assert.equal(click(event, view), false)
+  assert.equal(view.state, before)
+  view.dispatch({ selection: { anchor } }); assert.equal(preview.enterMath(view, 1), false)
+  assert.equal(source.project.raw, text)
+})
+
+test('scanner bounds select over-budget bodies without enabling expensive editing or rendering', () => {
+  const body = '𝛼'.repeat(6000) + 'x', { view, math } = editor(`$$\n▮${body}\n$$`, { concealEnabled: true }, true)
+  assert.equal(body.length, 12001)
+  const before = view.state.doc, doc = before.toString(), [token] = denNoteScan(doc).math
+  assert.equal(token.latex, undefined)
+  assert.equal(math.selectEquation(view), true)
+  assert.equal(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to), body)
+  assert.equal(view.state.doc, before)
+  assert.equal(denMathEquationPlan(doc, 'box', token.bodyFrom), null)
+  assert.deepEqual(denMathStructure(doc, token).tokens, [])
+  assert.deepEqual(denMathCompactProjection(doc, { range: token }), [])
+})
+
+test('short explicit dollar recovery is line-scoped regardless of note length', () => {
+  for (const prefix of ['', 'p'.repeat(350001) + '\n']) {
+    const { view, math } = editor(prefix + '$▮ x $', undefined, true)
+    const doc = view.state.doc
+    assert.equal(math.selectEquation(view), true)
+    assert.equal(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to), ' x ')
+    assert.equal(view.state.doc, doc)
+    for (const row of ['`$▮ x $`', '$▮ ' + 'x'.repeat(12000) + ' $']) {
+      const [src, pos] = at(prefix + row)
+      assert.equal(denMathEquationPlan(src, 'select', pos), null)
+    }
+  }
+})
+
+test('real Tab command exits only at the end of a complete formula', () => {
+  for (const [marked, handled] of [['a $x▮$ $yy', true], ['a $▮x$ $yy', false], ['a $x$ $yy▮', false]]) {
+    const { view, math } = editor(marked), doc = view.state.doc, pos = view.state.selection.main.head
+    assert.equal(math.key(view, 'Tab'), handled)
+    assert.equal(view.state.selection.main.head, pos + Number(handled)); assert.equal(view.state.doc, doc)
+  }
+})
+
+test('composition, read-only, and unrelated text do not intercept writing or authoring keys', () => {
   for (const fixture of [editor('$x▮$', undefined, true), editor('$x▮$'), editor('x▮')]) {
     if (fixture.view.state.doc.toString() === '$x$' && !fixture.view.state.readOnly) fixture.view.composing = true
     const { view, math } = fixture, position = view.state.selection.main.head

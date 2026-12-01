@@ -137,7 +137,6 @@ export function createDenTerminalBody(React, runtime, assets) {
         const rows = Math.min(size.rows, live.environment.maxRows)
         if (cols < 2 || rows < 1) return
         model.resize(cols, rows)
-        if (xterm.cols !== cols || xterm.rows !== rows) xterm.resize(cols, rows)
       }
       const schedule = () => {
         if (frame !== null) return

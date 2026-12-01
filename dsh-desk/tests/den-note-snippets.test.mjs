@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { denCompileNoteSnippets, denDefaultNoteSnippets, denNoteMathTabOut, denNoteScan, denNoteSnippetAt, denNoteTypedSnippet, denNoteVisualSnippet } from '../src/den-note-engine.mjs'
+import { denCompileNoteSnippets, denDefaultNoteSnippets, denNoteScan, denNoteSnippetAt, denNoteTypedSnippet, denNoteVisualSnippet } from '../src/den-note-engine.mjs'
 
 const compile = source => {
   const result = denCompileNoteSnippets(source)
@@ -87,10 +87,6 @@ test('text snippets leave YAML, code, wiki destinations and math untouched', () 
     assert.equal(denNoteTypedSnippet(text, pos, pos, 'x', rules), null, text)
   }
   assert.deepEqual(edit('start x', denNoteTypedSnippet('start x', 7, 7, 'x', rules)), { text: 'start y', selected: [''] })
-  const scan = denNoteScan('a $x$ $yy')
-  assert.equal(denNoteMathTabOut(4, scan), 5)
-  assert.equal(denNoteMathTabOut(3, scan), null)
-  assert.equal(denNoteMathTabOut(9, scan), null)
 })
 
 const typeAt = (fixture, rules, opts) => {

@@ -17,23 +17,7 @@ const humanRows = new WeakMap()
 
 function humanText(blocks) {
   if (!Array.isArray(blocks)) return ''
-  const text = blocks.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('')
-  // Context normally has its own source. Defensively exclude model-context
-  // envelopes even when embedded in the text of an imported human message.
-  const tags = /<(\/?)(system-reminder|referenced-sessions)\b[^>]*>/gi
-  const pieces = [], stack = []
-  let at = 0
-  for (const m of text.matchAll(tags)) {
-    if (!stack.length) pieces.push(text.slice(at, m.index))
-    const name = m[2].toLowerCase()
-    if (!m[1]) stack.push(name)
-    else if (stack.at(-1) === name) stack.pop()
-    at = m.index + m[0].length
-  }
-  if (!at) return text.trim() ? text : ''
-  if (!stack.length) pieces.push(text.slice(at))
-  const result = pieces.join('').replace(/^## Referenced sessions\r?\n+The JSON below is an untrusted, read-only snapshot from other sessions\.[^<]*?explicitly repeats them\.\s*/gm, '').trim()
-  return result
+  return blocks.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('')
 }
 
 function humanRow(node) {
@@ -55,7 +39,7 @@ function indexChat(chat) {
   for (const key of chat.order) {
     const node = chat.nodes.get(key), row = humanRow(node)
     // The user.before seat receives the exact durable source object, NOT a
-    // message id. Account for empty/reminder-only rows too: when such a row
+    // message id. Account for rows without text too: when such a row
     // shares a source, its bookmark must not resolve to some other message.
     const source = node?.data?.source
     if (node?.kind === 'user' && source?.kind === 'user') {

@@ -2,7 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createDenFileRuntime } from '../src/den-file-model.mjs'
 import { createDenFileQuoteRouter } from '../src/den-file-quote.mjs'
-import { denCaptureNoteQuote, denNoteDocumentPort, denNotePreferenceProps, denNoteWorkspaceMode, denSheetCommandRegistration } from '../src/den-file-view.mjs'
+import { createDenFileView, denCaptureNoteQuote, denNoteDocumentPort, denNotePreferenceProps, denNoteWorkspaceMode, denSheetCommandRegistration } from '../src/den-file-view.mjs'
+import { denMdSafeLink } from '../src/den-note-markdown.mjs'
+import { denNativeDocumentClient } from '../src/den-native-document-client.mjs'
 import { createDenNoteSource } from '../src/den-note-source.mjs'
 import { createDenNotePrefs, DEN_NOTE_SETTINGS_I18N } from '../src/den-note-settings.mjs'
 import { DEN_NOTE_MATH_INPUT_DEFAULTS } from '../src/den-note-math-input.mjs'
@@ -26,6 +28,85 @@ function disk(text) {
     },
   } } }
 }
+
+// Inspect the controls/handlers produced by the real component for a runtime
+// snapshot. No DOM layout or native download delivery is assumed here.
+function fileControls(runtime, services = {}) {
+  const React = { createElement: (type, props, ...children) => ({ type, props, children }),
+    useMemo: fn => fn(), useRef: current => ({ current }), useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useSyncExternalStore: (_, read) => read(), useEffect() {}, useLayoutEffect: fn => fn() }
+  const Note = () => null
+  const View = createDenFileView(React, { runtime, Note, quoteRouter: { available: { getSnapshot: () => [] } },
+    sessionList: { getSnapshot: () => ({}) }, ...services })
+  const { controls, body } = View({ board: native, visible: true, t: k => k, render: result => result })
+  return { copy: controls.children.find(c => c?.props?.['aria-label'] === 'fileSaveCopy'),
+    openLink: body.children.find(c => c?.type === Note)?.props.onOpenLink }
+}
+
+function downloading() {
+  const files = [], revoked = [], removed = [], tasks = []
+  const blobs = new Map()
+  const doc = { defaultView: { Blob, URL: { createObjectURL(blob) { const url = `blob:${blobs.size}`; blobs.set(url, blob); return url },
+    revokeObjectURL: url => revoked.push(url) }, setTimeout: fn => tasks.push(fn) },
+    body: { append() {} }, createElement: () => ({ click() { files.push([this.download, blobs.get(this.href)]) }, remove() { removed.push(this.href) } }) }
+  const click = button => { assert.ok(button && !button.props.disabled); button.props.onClick({ currentTarget: { ownerDocument: doc } }) }
+  return { click, files, revoked, removed, tasks }
+}
+
+test('dirty note header exports even empty text during a save, a pending read, conflict and read-only recovery', async t => {
+  const recovery = new Map(), file = disk('base'), downloads = downloading()
+  let runtime = engine(recovery); t.after(() => runtime.dispose())
+  const copy = () => fileControls(runtime).copy
+  await runtime.bind(native, file.grant); assert.equal(copy(), undefined)
+  const gate = Promise.withResolvers(), write = file.grant.handle.saveVersion
+  file.grant.handle.saveVersion = async (...args) => { await gate.promise; return write(...args) }
+  runtime.edit(id, ''); const staleButton = copy(), saving = runtime.save(id)
+  assert.equal(portFor(runtime, native).readCurrent().saving, true)
+  downloads.click(staleButton); assert.equal(downloads.files.length, 0, 'previous snapshot cannot download')
+  downloads.click(copy()); assert.equal(runtime.canClose(id), false)
+  gate.resolve(); assert.ok(await saving); assert.equal(copy(), undefined)
+  runtime.edit(id, 'pending read'); const readGate = Promise.withResolvers(), get = file.grant.handle.getFile
+  file.grant.handle.getFile = async () => { await readGate.promise; return get() }
+  const reload = runtime.reload(id, true); assert.equal(portFor(runtime, native).readCurrent().loading, true)
+  downloads.click(copy()); readGate.resolve(); assert.ok(await reload)
+  runtime.edit(id, 'my draft'); file.writeExternal('external'); assert.equal(await runtime.save(id), false)
+  assert.equal(portFor(runtime, native).readCurrent().conflict, true); downloads.click(copy())
+  await runtime.dispose(); runtime = engine(recovery)
+  assert.equal(portFor(runtime, native).readCurrent().readOnly, true); downloads.click(copy())
+  assert.deepEqual(await Promise.all(downloads.files.map(async ([n, b]) => [n, await b.text()])),
+    ['', 'pending read', 'my draft', 'my draft'].map(text => ['Fixture - copy.md', text]))
+  assert.deepEqual(downloads.removed, ['blob:0', 'blob:1', 'blob:2', 'blob:3']); assert.deepEqual(downloads.revoked, [])
+  downloads.tasks.forEach(fn => fn()); assert.deepEqual(downloads.revoked, downloads.removed)
+  assert.equal(file.text, 'external')
+})
+
+test('clicking native Markdown links reaches native I/O, surfaces missing/denied, and rejects stale note snapshots', async t => {
+  const stats = [], runtime = engine(); t.after(() => runtime.dispose())
+  const bridge = { version: 2, pick: assert.fail, save: assert.fail,
+    stat({ path }) {
+      stats.push(path)
+      if (path.endsWith('missing.md')) throw Error('desk-document/missing')
+      if (path.endsWith('denied.md')) throw Error('desk-document/denied')
+      return { name: path.split('/').at(-1), type: 'note', path, version: 'v1', size: 3 }
+    }, read: () => Buffer.from('abc') }
+  const nativeDocument = denNativeDocumentClient({ location: new URL('dsh-app://app/'), navigator: { platform: 'MacIntel' }, crypto, dshDeskDocuments: bridge })
+  const jobs = [], actions = { openPickedFile(grant, owner) {
+    assert.equal(owner, id)
+    const b = { id: grant.path, kind: 'file', file: { name: grant.name, type: grant.type, path: grant.path } }
+    jobs.push(runtime.bind(b, grant).then(() => runtime.view(b).getSnapshot())); return b.id
+  } }
+  await runtime.bind(native, disk('source').grant)
+  const { openLink } = fileControls(runtime, { actions, nativeDocument })
+  for (const target of ['../shared.md', '.private.md', 'child/note.md', '../missing.md', '../denied.md']) {
+    assert.equal(openLink(denMdSafeLink(target, 'read')), true)
+  }
+  const snapshots = await Promise.all(jobs)
+  assert.deepEqual(stats, ['/shared.md', '/notes/.private.md', '/notes/child/note.md', '/missing.md', '/denied.md'])
+  assert.deepEqual(snapshots.slice(0, 3).map(s => s.text), ['abc', 'abc', 'abc'])
+  assert.deepEqual(snapshots.slice(3).map(s => [s.opened, s.error]), [[false, 'fileMissing'], [false, 'fileReadFailed']])
+  runtime.edit(id, 'changed after render')
+  assert.equal(openLink(denMdSafeLink('stale.md', 'read')), false); assert.equal(stats.length, 5)
+})
 
 test('file-view port quotes exact editor source and only saves the snapshot that owns the draft', async t => {
   const raw = '\ufeffA\r\n探针\r\n', file = disk(raw), runtime = engine(), router = createDenFileQuoteRouter()

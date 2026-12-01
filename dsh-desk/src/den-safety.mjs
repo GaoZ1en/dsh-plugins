@@ -161,8 +161,3 @@ export function installDenNativeDropSlot(React, slots, { router, scope } = {}) {
     return () => { disposed = true; unsubscribe?.(); active?.dispose(); active = undefined }
   })
 }
-
-// Backward-compatible fail-closed guard when no native card registered intake.
-export function installDenDropGuard(root, onBlocked) {
-  return createDenDropRouter().install(root, onBlocked)
-}

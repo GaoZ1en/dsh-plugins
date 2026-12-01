@@ -1,4 +1,3 @@
-export const WEB_PANEL = 'koishi-web'
 export const WEB_STORAGE_KEY = 'koishi.web.pins.v1'
 export const WEB_PREFERENCES_KEY = 'koishi.web.preferences.v1'
 export const WEB_RESUME_KEY = 'koishi.web.resume.v1'
@@ -162,21 +161,22 @@ function createWebResumeLedger(storage, forbiddenOrigins) {
 
 export function createWebWorkspace(options) {
   const forbidden = options.forbiddenOrigins ?? []
-  const initial = loadPinnedConfig(options.storage, forbidden)
-  const initialPreferences = loadWebPreferences(options.storage)
+  let { preferences, error: preferenceReadError } = loadWebPreferences(options.storage)
   const resume = createWebResumeLedger(options.storage, forbidden)
-  let preferences = initialPreferences.preferences
   const listeners = new Set()
   const records = new Map()
-  const retiredCarriers = new WeakMap()
-  function retireCarrier(carrier) {
-    if (!retiredCarriers.has(carrier)) retiredCarriers.set(carrier, Promise.resolve().then(() => carrier.dispose()).catch(() => {}))
-    return retiredCarriers.get(carrier)
+  const retiredCarriers = new WeakSet()
+  async function retireCarrier(carrier) {
+    if (retiredCarriers.has(carrier)) return
+    retiredCarriers.add(carrier)
+    // Remove the guest now; a pending or rejected native release is not a Desk teardown barrier.
+    try { await carrier.dispose() } catch { /* Optional remote cleanup. */ }
   }
   let order = []
   let activeTabId = null
   let disposed = false
-  let storageError = initial.error || initialPreferences.error
+  let pinCatalogError
+  let storageError = null
   let snapshot
   let sequence = 0
   const msg = code => options.message?.(code) ?? code
@@ -193,27 +193,46 @@ export function createWebWorkspace(options) {
       host: null, carrier: null, opening: null,
     }
   }
-  for (const pin of initial.pins) {
-    const record = makeRecord({ ...pin, pinned: true })
-    records.set(record.id, record)
-    order.push(record.id)
+  function loadPins() {
+    const { pins, error } = loadPinnedConfig(options.storage, forbidden)
+    pinCatalogError = options.storage ? error : 'storageFailed'
+    if (pinCatalogError) return
+    for (const pin of pins) {
+      const r = records.get(pin.id)
+      if (!r) records.set(pin.id, makeRecord({ ...pin, pinned: true }))
+      else {
+        // Layout may already have opened this exact carrier while storage was unavailable.
+        r.pinned = true
+        r.startUrl = pin.startUrl
+        r.customTitle = pin.title
+        r.title = pin.title || titleOf(r.url || pin.startUrl)
+        if (!r.requested) r.url = resume.get(pin.id) || pin.startUrl
+      }
+    }
+    order = [...pins.map(pin => pin.id), ...order.filter(id => !records.get(id).pinned)]
+  }
+  function ensurePinCatalog() {
+    if (disposed) fail('unavailable')
+    if (!pinCatalogError) return
+    loadPins()
+    if (preferenceReadError) ({ preferences, error: preferenceReadError } = loadWebPreferences(options.storage))
+    publish()
+    if (pinCatalogError) fail(pinCatalogError)
   }
   function publish() {
+    const error = pinCatalogError || storageError || preferenceReadError
     snapshot = Object.freeze({
       tabs: Object.freeze(order.map(id => {
         const r = records.get(id)
         return Object.freeze({ id: r.id, title: r.title, url: r.url, startUrl: r.startUrl, pinned: r.pinned,
           loading: r.loading, error: r.error, canGoBack: r.canGoBack, canGoForward: r.canGoForward, requested: r.requested, favicon: r.favicon })
       })),
-      activeTabId, ready: !disposed, preferences, pinCatalogReady: !initial.error && Boolean(options.storage),
-      storageError: storageError ? msg(storageError) : null,
+      activeTabId, ready: !disposed, preferences, pinCatalogReady: !pinCatalogError,
+      storageError: error ? msg(error) : null,
     })
     for (const fn of [...listeners]) fn()
   }
   function persist(pins) {
-    // An unreadable pin catalog is not an empty one. Keep the original bytes
-    // intact until a fresh activation can read them.
-    if (initial.error) fail(initial.error)
     try {
       options.storage?.setItem(WEB_STORAGE_KEY, JSON.stringify({ version: 1, initialized: true, pinnedPages: pins }))
       if (!options.storage) throw Error()
@@ -228,6 +247,7 @@ export function createWebWorkspace(options) {
       options.storage.setItem(WEB_PREFERENCES_KEY, JSON.stringify({ version: 1, ...next }))
     } catch { storageError = 'storageFailed'; publish(); fail('storageFailed') }
     preferences = next
+    preferenceReadError = null
     storageError = null
     publish()
   }
@@ -320,13 +340,12 @@ export function createWebWorkspace(options) {
     }
     void ensure(r)
   }
-  async function disposeRecord(r) {
-    const { carrier, opening } = r
+  function disposeRecord(r) {
+    const { carrier } = r
     r.carrier = null
     r.carrierOwnership = null
     r.opening = null
-    if (carrier) await retireCarrier(carrier)
-    if (opening) await opening.catch(() => {})
+    if (carrier) void retireCarrier(carrier)
   }
   async function navigate(id, url) {
     const r = recordOf(id)
@@ -344,10 +363,11 @@ export function createWebWorkspace(options) {
   const api = {
     getSnapshot: () => snapshot,
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+    ensurePinCatalog,
     // A Den Sheet has a durable UI identity; the backing carrier is created
     // only on request, never during restoration of the layout.
     restoreSheet(id, url = '') {
-      if (disposed || typeof id !== 'string' || !/^web:[A-Za-z0-9:._-]{1,256}$/.test(id)) fail('unavailable')
+      if (disposed || typeof id !== 'string' || !WEB_CARRIER_ID.test(id)) fail('unavailable')
       if (records.has(id)) return id
       const startUrl = url ? validUrl(url) : ''
       records.set(id, makeRecord({ id, title: titleOf(startUrl), startUrl }))
@@ -397,11 +417,12 @@ export function createWebWorkspace(options) {
         if (next) activate(next)
         else options.onEmpty?.()
       }
-      await disposeRecord(r)
+      disposeRecord(r)
     },
     pin(id) {
+      ensurePinCatalog()
       const r = recordOf(id)
-      if (r.pinned) return
+      if (r.pinned) return false // Existing canonical pin; a caller must not roll it back.
       const startUrl = validUrl(r.url)
       const pin = { id, title: r.title, startUrl }
       persist([...pinnedRecords(), pin])
@@ -410,8 +431,10 @@ export function createWebWorkspace(options) {
       r.startUrl = startUrl
       order = [...order.filter(key => records.get(key).pinned), ...order.filter(key => !records.get(key).pinned)]
       publish()
+      return true
     },
     unpin(id) {
+      ensurePinCatalog()
       const r = recordOf(id)
       if (!r.pinned) return
       persist(pinnedRecords().filter(pin => pin.id !== id))
@@ -421,6 +444,7 @@ export function createWebWorkspace(options) {
       publish()
     },
     updatePinned(id, input) {
+      ensurePinCatalog()
       const r = recordOf(id)
       if (!r.pinned) fail('missingPage')
       const startUrl = validUrl(input.startUrl)
@@ -436,6 +460,7 @@ export function createWebWorkspace(options) {
       publish()
     },
     reorderPinned(ids) {
+      ensurePinCatalog()
       const previous = pinnedRecords().map(pin => pin.id)
       if (!Array.isArray(ids) || ids.length !== previous.length || new Set(ids).size !== ids.length || ids.some(id => !previous.includes(id))) fail('invalidOrder')
       persist(ids.map(id => { const r = records.get(id); return { id, title: r.customTitle || r.title, startUrl: r.startUrl } }))
@@ -448,7 +473,7 @@ export function createWebWorkspace(options) {
       r.requested = true
       if (r.replaceCarrier) {
         r.replaceCarrier = false
-        await disposeRecord(r)
+        disposeRecord(r)
       }
       const existing = r.carrier
       const carrier = await ensure(r)
@@ -459,7 +484,7 @@ export function createWebWorkspace(options) {
     openExternal(id) { const r = recordOf(id); options.openExternal?.(validUrl(r.url)) },
     attach(id, host) {
       const r = recordOf(id)
-      if (r.host && r.host !== host) void disposeRecord(r)
+      if (r.host && r.host !== host) disposeRecord(r)
       const attachment = r.hostAttachment = {}
       r.host = host
       void ensure(r)
@@ -467,10 +492,10 @@ export function createWebWorkspace(options) {
         if (r.hostAttachment !== attachment) return
         r.hostAttachment = null
         r.host = null
-        void disposeRecord(r)
+        disposeRecord(r)
       }
     },
-    async dispose() {
+    dispose() {
       if (disposed) return
       disposed = true
       const all = [...records.values()]
@@ -479,12 +504,13 @@ export function createWebWorkspace(options) {
       activeTabId = null
       publish()
       listeners.clear()
-      await Promise.all(all.map(disposeRecord))
+      all.forEach(disposeRecord)
     },
   }
+  loadPins()
   publish()
   // Record initialization once, including an explicitly empty pinned list.
-  if (!storageError) {
+  if (!pinCatalogError && !preferenceReadError) {
     try { persist(pinnedRecords()) } catch { /* The view remains usable with an explicit storage failure. */ }
   }
   return api

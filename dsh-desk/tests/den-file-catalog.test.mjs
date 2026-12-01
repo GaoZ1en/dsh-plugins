@@ -43,15 +43,15 @@ test('a retired cold read cannot block another Desk or strand a never-bound PDF 
       return { name: file.name, size: 5, lastModified: '1', arrayBuffer: async () => new TextEncoder().encode('%PDF-').buffer }
     } } }
   } } })
-  const [a,b,c] = files.map(s => ({ kind: 'file', id: s.id, file: s.file, files: [s], fileId: s.id }))
+  const [a,b,c] = files.map(s => ({ kind: 'file', id: s.id, files: [s], fileId: s.id }))
   const desks = [{ id: 'desk', boards: [a,b], activeBoardId: a.id }, { id: 'other', boards: [c], activeBoardId: c.id }]
   const select = activeDeskId => coordinator.sync({ ready: true, desks, activeDeskId })
   try {
     select('desk'); files.forEach(s => runtime.view({ ...s, kind: 'file' })); await next()
-    assert.deepEqual(started, [a.file.name]); select('other'); await next()
-    assert.ok(started.includes(c.file.name), 'new Desk must start before retired read settles')
+    assert.deepEqual(started, [files[0].file.name]); select('other'); await next()
+    assert.ok(started.includes(files[2].file.name), 'new Desk must start before retired read settles')
     gate.resolve(); await next(); select('desk'); await next()
-    assert.ok(runtime.view(b).getSnapshot().bytes, 'second never-bound pane must still restore')
+    assert.ok(runtime.view(files[1]).getSnapshot().bytes, 'second never-bound pane must still restore')
   } finally { gate.resolve(); coordinator.dispose(); await runtime.dispose() }
 })
 

@@ -22,10 +22,6 @@ const DEN_MATH_MATRIX_ENVS = Object.freeze(['pmatrix', 'cases', 'align', 'gather
 const DEN_MATH_TEXT_CMDS = new Set(['text', 'textrm', 'textbf', 'textit', 'textsf', 'texttt', 'mbox', 'operatorname', 'color', 'label', 'tag'])
 const DEN_MATH_GREEK = Object.freeze({ alpha: 'α', beta: 'β', gamma: 'γ', Gamma: 'Γ', delta: 'δ', Delta: 'Δ', epsilon: 'ϵ', varepsilon: 'ε', zeta: 'ζ', eta: 'η', theta: 'θ', vartheta: 'ϑ', Theta: 'Θ', iota: 'ι', kappa: 'κ', lambda: 'λ', Lambda: 'Λ', mu: 'μ', nu: 'ν', xi: 'ξ', Xi: 'Ξ', pi: 'π', Pi: 'Π', varpi: 'ϖ', rho: 'ρ', varrho: 'ϱ', sigma: 'σ', Sigma: 'Σ', varsigma: 'ς', tau: 'τ', upsilon: 'υ', Upsilon: 'Υ', phi: 'ϕ', varphi: 'φ', Phi: 'Φ', chi: 'χ', psi: 'ψ', Psi: 'Ψ', omega: 'ω', Omega: 'Ω' })
 const DEN_MATH_CONCEAL = Object.freeze({ ...DEN_MATH_GREEK, infty: '∞', partial: '∂', nabla: '∇', cdot: '·', times: '×', div: '÷', to: '→', mapsto: '↦', le: '≤', leq: '≤', ge: '≥', geq: '≥', neq: '≠', equiv: '≡', approx: '≈', pm: '±', mp: '∓', in: '∈', notin: '∉', subset: '⊂', subseteq: '⊆', supset: '⊃', cap: '∩', cup: '∪', bigcap: '⋂', bigcup: '⋃', sum: '∑', prod: '∏', int: '∫', iint: '∬', oint: '∮', sqrt: '√', forall: '∀', exists: '∃', emptyset: '∅', varnothing: '∅', ldots: '…', cdots: '⋯', lvert: '|', rvert: '|', lVert: '‖', rVert: '‖', lbrace: '{', rbrace: '}', lbrack: '[', rbrack: ']', langle: '⟨', rangle: '⟩', lfloor: '⌊', rfloor: '⌋', lceil: '⌈', rceil: '⌉' })
-const DEN_MATH_SUPER = Object.freeze({ 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹', '+': '⁺', '-': '⁻', '=': '⁼', n: 'ⁿ', i: 'ⁱ', '(': '⁽', ')': '⁾' })
-const DEN_MATH_SUB = Object.freeze({ 0: '₀', 1: '₁', 2: '₂', 3: '₃', 4: '₄', 5: '₅', 6: '₆', 7: '₇', 8: '₈', 9: '₉', '+': '₊', '-': '₋', '=': '₌', a: 'ₐ', e: 'ₑ', h: 'ₕ', i: 'ᵢ', j: 'ⱼ', k: 'ₖ', l: 'ₗ', m: 'ₘ', n: 'ₙ', o: 'ₒ', p: 'ₚ', r: 'ᵣ', s: 'ₛ', t: 'ₜ', u: 'ᵤ', v: 'ᵥ', x: 'ₓ', '(': '₍', ')': '₎' })
-const DEN_MATH_ACCENTS = Object.freeze({ dot: '\u0307', ddot: '\u0308', bar: '\u0304', hat: '\u0302', tilde: '\u0303', vec: '\u20d7' })
-
 export const DEN_NOTE_MATH_INPUT_DEFAULTS = Object.freeze({
   autofractionEnabled: true, autofractionSymbol: '\\frac', autofractionBreakingChars: '+-=\t',
   matrixShortcutsEnabled: true, matrixShortcutsEnvNames: DEN_MATH_MATRIX_ENVS,
@@ -84,19 +80,20 @@ function denMathExplicitContext(source, position, protectedSpans) {
   return open && open.bodyFrom <= position ? { ...open, bodyTo: line.to, to: line.to } : null
 }
 
-export function denMathEquationAt(source, position, suppliedScan) {
+function denMathEquationRange(source, position, suppliedScan) {
   if (typeof source !== 'string' || !Number.isSafeInteger(position) || position < 0 || position > source.length) return null
   const scan = suppliedScan ?? denNoteScan(source)
   const spans = scan.protectedSpans ?? []
   const candidates = (scan.math ?? []).filter(r => r.bodyFrom <= position && position <= r.bodyTo)
-  let range = candidates.sort((a, b) => b.bodyFrom - a.bodyFrom || a.bodyTo - b.bodyTo)[0]
-  if (!range) {
-    // Don't infer a dollar context in an unparsed part of a large input.
-    if (source.length > 350_000) return null
-    range = denMathExplicitContext(source, position, spans)
-  }
+  const range = candidates.sort((a, b) => b.bodyFrom - a.bodyFrom || a.bodyTo - b.bodyTo)[0]
+    ?? denMathExplicitContext(source, position, spans)
+  if (!range || spans.some(s => s.from <= range.from && range.to <= s.to && !['math', 'math-code'].includes(s.kind))) return null
+  return range
+}
+
+export function denMathEquationAt(source, position, suppliedScan) {
+  const range = denMathEquationRange(source, position, suppliedScan)
   if (!range || range.bodyTo - range.bodyFrom > DEN_MATH_STRUCTURE_LIMIT) return null
-  if (spans.some(s => s.from <= range.from && range.to <= s.to && !['math', 'math-code'].includes(s.kind))) return null
   const opening = range.opening ?? /(?:\$\$?|\\\(|\\\[)$/u.exec(source.slice(range.from, range.bodyFrom))?.[0] ?? ''
   const closer = range.closer ?? (opening === '\\(' ? '\\)' : opening === '\\[' ? '\\]' : opening)
   const from = opening ? range.bodyFrom - opening.length : range.from
@@ -381,40 +378,18 @@ export function denMathEnlargeChanges(source, position, opts, scan) {
 }
 
 export function denMathEquationPlan(source, action, position, scan) {
-  const range = denMathEquationAt(source, position, scan)
+  const range = denMathEquationRange(source, position, scan)
   if (!range) return null
   const { bodyFrom, bodyTo } = range
-  const raw = source.slice(bodyFrom, bodyTo)
-  const left = raw.startsWith('\n') ? 1 : 0, right = raw.endsWith('\n') && raw.length > left ? 1 : 0
+  const left = bodyFrom < bodyTo && source[bodyFrom] === '\n' ? 1 : 0
+  const right = bodyTo > bodyFrom + left && source[bodyTo - 1] === '\n' ? 1 : 0
   const from = bodyFrom + left, to = bodyTo - right
   if (action === 'select') return { selection: denMathSelection(from, to), scrollIntoView: true }
-  if (action !== 'box' || from === to) return null
+  if (action !== 'box' || from === to || bodyTo - bodyFrom > DEN_MATH_STRUCTURE_LIMIT) return null
   const leading = range.kind === 'block' && left === 0 ? '\n' : ''
   const trailing = range.kind === 'block' && right === 0 ? '\n' : ''
   const insert = leading + '\\boxed{' + source.slice(from, to) + '}' + trailing
   return denMathChange(from, to, insert, Math.max(from, Math.min(to, position)) + leading.length + '\\boxed{'.length)
-}
-
-export function denMathConcealPlan(source, ctx, positions = [], linewise = false) {
-  const hidden = []
-  const revealed = (from, to) => positions.some(({ from: a, to: b }) => a <= to && b >= from
-    || linewise && denMathLine(source, a).from <= to && denMathLine(source, b).to >= from)
-  const add = (from, to, glyph) => { if (!revealed(from, to) && !denMathTextScope(ctx, from)) hidden.push({ from, to, glyph }) }
-  const pattern = /(?<![\\])(?:([_^])(?:\{([0-9a-z=+()\-]+)\}|([0-9a-z=+()\-]))|\\(dot|ddot|bar|hat|tilde|vec)\{([\p{L}]|\\[A-Za-z]+)\}|\\([A-Za-z]+))/gu
-  const limit = ctx.range.bodyFrom
-  for (const m of source.slice(limit, ctx.range.bodyTo).matchAll(pattern)) {
-    const from = limit + m.index
-    if (denMathCommentAt(source, from, ctx)) continue
-    if (m[1]) {
-      const map = m[1] === '^' ? DEN_MATH_SUPER : DEN_MATH_SUB
-      const chars = [...(m[2] ?? m[3])]
-      if (chars.every(c => Object.hasOwn(map, c))) add(from, from + m[0].length, chars.map(c => map[c]).join(''))
-    } else if (m[4]) {
-      const c = m[5].startsWith('\\') ? DEN_MATH_GREEK[m[5].slice(1)] : m[5]
-      if (c) add(from, from + m[0].length, (c + DEN_MATH_ACCENTS[m[4]]).normalize('NFC'))
-    } else if (Object.hasOwn(DEN_MATH_CONCEAL, m[6])) add(from, from + m[0].length, DEN_MATH_CONCEAL[m[6]])
-  }
-  return hidden
 }
 
 // Color is a projection of the existing lexer, not another parser or a
@@ -530,7 +505,7 @@ export function createDenNoteMathInput(assets, { getSettings, getScan, getStateS
   const settings = () => denMathOptions(getSettings?.())
   const focus = StateEffect.define()
   const refresh = StateEffect.define()
-  const guards = view => !view.composing && !view.compositionStarted && !view.state.readOnly
+  const guards = (view, writing = true) => !view.composing && !view.compositionStarted && (!writing || !view.state.readOnly)
   const scan = view => getScan?.(view)
   const selectState = range => ({ anchor: range.anchor, head: range.head })
   class Glyph extends WidgetType {
@@ -622,9 +597,8 @@ export function createDenNoteMathInput(assets, { getSettings, getScan, getStateS
     mark(range.from, range.to, 'kden-math-input-source')
     if (opts.concealEnabled) {
       for (const { from, to, tone } of denMathSourceTones(current.tokens)) mark(from, to, `kden-math-ink-${tone}`)
-      const legacy = denMathConcealPlan(source, current, ranges, opts.concealLinewise)
       const styles = []
-      for (const { from, to, glyph, tone, script, parts, font } of denMathCompactProjection(source, current, ranges, opts.concealLinewise, legacy, styles, opts.concealVulgarFractions)) {
+      for (const { from, to, glyph, tone, script, parts, font } of denMathCompactProjection(source, current, ranges, opts.concealLinewise, styles, opts.concealVulgarFractions)) {
         output.push(Decoration.replace({ widget: new Glyph(glyph, tone ?? denMathGlyphTone(source.slice(from, to)), script, parts, font) }).range(from, to))
       }
       for (const { from, to, font, line, color } of styles) {
@@ -762,8 +736,8 @@ export function createDenNoteMathInput(assets, { getSettings, getScan, getStateS
     return true
   }
   function command(view, action) {
-    if (!guards(view)) return false
-    const spec = denMathEquationPlan(view.state.doc.toString(), action, view.state.selection.main.head, scan(view))
+    if (!guards(view, action !== 'select') || view.state.selection.ranges.length !== 1) return false
+    const spec = denMathEquationPlan(view.state.field(display).source, action, view.state.selection.main.head, scan(view))
     if (!spec) return false
     view.dispatch({ ...spec, ...(spec.changes ? { userEvent: 'input.math.command' } : {}) })
     return true

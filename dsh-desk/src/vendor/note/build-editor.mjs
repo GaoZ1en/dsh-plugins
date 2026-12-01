@@ -19,4 +19,4 @@ fs.writeFileSync(offline, css)
 fs.copyFileSync(resolve(vendor, 'editor-entry.mjs'), resolve(scratch, 'editor-entry.mjs'))
 execFileSync(resolve(scratch, 'node_modules/@esbuild/darwin-arm64/bin/esbuild'), ['./editor-entry.mjs', '--bundle', '--platform=browser',
   '--format=cjs', '--minify', '--target=chrome120', '--legal-comments=eof', `--alias:katex-offline=${offline}`, '--loader:.txt=text',
-  `--outfile=${resolve(vendor, 'editor.cjs')}`], { cwd: scratch, stdio: 'inherit' })
+  '--log-level=warning', `--outfile=${resolve(vendor, 'editor.cjs')}`], { cwd: scratch, stdio: 'inherit' })

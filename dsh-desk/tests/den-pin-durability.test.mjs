@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createDenActions, createDenSignal, denActive } from '../src/den-controller.mjs'
 import { createDenState, DEN_STORAGE_KEY } from '../src/den-state.mjs'
-import { createWebWorkspace, normalizeWebUrl, WEB_RESUME_KEY, WEB_STORAGE_KEY } from '../src/core.mjs'
-import { denSheetCoreId } from '../src/den-web.mjs'
+import { createWebWorkspace, normalizeWebUrl, WEB_PREFERENCES_KEY, WEB_RESUME_KEY, WEB_STORAGE_KEY } from '../src/core.mjs'
+import { createDenWebUI, denSheetCoreId } from '../src/den-web.mjs'
+import { createComponentHarness, nodes } from './support/dialog-component.mjs'
 
 const url = 'https://example.test/research/starting-address'
 const reading = 'https://example.test/reading/chapter-2'
@@ -102,6 +103,37 @@ test('pin refuses an unsaved reference, and interrupted pin is normalized in pla
   assert.equal(mid.store.getSnapshot().desks[0].boards.length, 1)
   await mid.done(); await x.done()
 })
+test('a recovered pre-existing pin survives layout write refusal on an ordinary sheet', async () => {
+  const disk = memory(), first = boot(disk)
+  first.actions.openWeb(url)
+  const id = denSheetCoreId(page(first)), saved = pins([pin(id)])
+  await first.done()
+  disk.setItem(WEB_STORAGE_KEY, '{broken')
+  const second = boot(disk)
+  disk.setItem(WEB_STORAGE_KEY, saved); disk.deny = key => key === DEN_STORAGE_KEY
+  assert.equal(switchPin(second), false)
+  assert.equal(disk.getItem(WEB_STORAGE_KEY), saved, 'rollback may remove only a pin created by this operation')
+  assert.equal(page(second).pinId, id); assert.equal(second.tab(id).pinned, true)
+  await second.done()
+})
+
+test('Retry in the web board rereads the pin catalog and requests the active page without restarting', async () => {
+  const { s, x, id } = start(true); await x.done()
+  const raw = s.getItem(WEB_STORAGE_KEY), read = s.getItem
+  s.setItem(WEB_PREFERENCES_KEY, JSON.stringify({ version: 1, toolbarAutoHide: true, searchEngine: 'bing' }))
+  s.getItem = key => { if ([WEB_STORAGE_KEY, WEB_PREFERENCES_KEY].includes(key)) throw Error('storage unavailable'); return read(key) }
+  const next = boot(s), { React, mount } = createComponentHarness()
+  const { WebBoard } = createDenWebUI(React, { workspace: next.web, actions: next.actions })
+  const view = mount(WebBoard, { board: next.active(), t: key => key })
+  const retry = () => nodes(view.render(), n => n.props['aria-label'] === 'denWebRetry')[0]
+  assert.equal(next.tab(id), undefined)
+  retry().props.onClick(); assert.ok(retry()); assert.equal(read(WEB_STORAGE_KEY), raw)
+  s.getItem = read; retry().props.onClick()
+  assert.equal(next.tab(id).requested, true); assert.equal(next.tab(id).url, url); assert.equal(retry(), undefined)
+  assert.equal(next.web.getSnapshot().preferences.searchEngine, 'bing'); assert.equal(next.web.getSnapshot().storageError, null)
+  view.unmount(); await next.done()
+})
+
 test('a historical dangling reference stays closable, reuses its resume entry and does not invent a homepage', async () => {
   const { s, x, id } = start(true), oldSheet = page(x).id
   s.setItem(WEB_STORAGE_KEY, pins([])); s.setItem(WEB_RESUME_KEY, JSON.stringify({ version: 1, pages: [[id, reading]] }))
@@ -118,8 +150,13 @@ test('orphaned authoritative pins regain an entry without changing the active bo
   assert.equal(repaired.active().id, board); assert.equal(repaired.active().sheetId, oldSheet)
   assert.deepEqual(repaired.store.getSnapshot().desks[0].boards.map(b => b.sheets[0].pinId), [id, 'web:other'])
   assert.equal(repaired.web.getSnapshot().tabs.every(t => !t.requested), true)
-  s.setItem(WEB_STORAGE_KEY, '{broken'); const unreadable = boot(memory(s.db))
+  s.setItem(WEB_STORAGE_KEY, '{broken'); const disk = memory(s.db), unreadable = boot(disk)
   assert.equal(page(unreadable).pinId, id); assert.equal(switchPin(unreadable), false)
-  assert.equal(page(unreadable).pinId, id)
+  assert.equal(page(unreadable).pinId, id); assert.equal(disk.getItem(WEB_STORAGE_KEY), '{broken')
+  disk.setItem(WEB_STORAGE_KEY, pins([pin(), pin('web:other')]))
+  assert.equal(switchPin(unreadable), true, 'unpin itself retries the read before composing the ordinary sheet')
+  assert.equal(page(unreadable).pinId, undefined); assert.equal(denSheetCoreId(page(unreadable)), id)
+  assert.equal(page(unreadable).url, url); assert.equal(unreadable.tab(id).pinned, false)
+  assert.deepEqual(JSON.parse(disk.getItem(WEB_STORAGE_KEY)).pinnedPages, [pin('web:other')])
   await unreadable.done(); await repaired.done(); await x.done()
 })

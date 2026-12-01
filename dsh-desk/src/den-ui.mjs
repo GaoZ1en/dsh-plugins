@@ -7,10 +7,10 @@ export const DEN_ZH = {
   name: '名称', save: '保存', cancel: '取消', addBoard: '新建栏', closeBoard: '关闭栏', narrow: '缩窄栏', widen: '加宽栏',
   sheetPicker: '切换页签', sheetMenu: '页签操作', addWebSheet: '添加网页…', addFileSheet: '添加文件…', closeFileSheet: '关闭当前文件', closeFileGroup: '关闭含未保存笔记的栏',
   previous: '上一栏', next: '下一栏', moveBoard: '移动栏', pin: '固定', unpin: '取消固定', togglePin: '固定／取消固定当前栏',
-  sidebar: '左侧栏', rightbar: '右侧栏', strip: '栏', width: '栏宽', tools: '工具', preset: '预设', sessionMore: '更多操作', subagentOne: ' 个子智能体', subagentMany: ' 个子智能体',
+  sidebar: '左侧栏', strip: '栏', width: '栏宽', tools: '工具', preset: '预设', sessionMore: '更多操作', subagentOne: ' 个子智能体', subagentMany: ' 个子智能体',
   session: '会话', web: '网页', terminal: '终端', untitled: '未命名会话', workspace: '工作区', newSession: '新建会话', findSession: '查找会话',
-  sessionUnavailable: '会话不可用', loading: '加载中', retry: '重试', failed: '操作失败', storageFailed: '保存失败', invalidStorage: '桌面布局无效',
-  retryPresets: '重新加载预设', shortcutsFailed: '快捷键不可用', presetStandardName: '标准模式', presetPtcName: 'PTC 模式', presetMinimalName: '极简模式', presetCordisName: '创造模式',
+  sessionUnavailable: '会话不可用', loading: '加载中', retry: '重试', failed: '操作失败', storageFailed: '桌面布局未保存', invalidStorage: '桌面布局无效',
+  retryPresets: '重新加载预设', shortcutsFailed: '快捷键配置失败', presetStandardName: '标准模式', presetPtcName: 'PTC 模式', presetMinimalName: '极简模式', presetCordisName: '创造模式',
   workspaceAttachments: '含未发送附件，无法切换工作区', defaultWorkspace: '默认工作区', addWorkspace: '添加工作区…',
   terminalUnavailable: '终端不可用', removeTerminalBoard: '仅移除栏（不结束终端）', open: '打开', address: '网址或搜索',
   'quick.title': '查找会话', 'quick.query': '搜索会话', 'quick.close': '关闭', 'quick.loading': '加载中', 'quick.empty': '没有会话',
@@ -22,10 +22,10 @@ export const DEN_EN = {
   name: 'Name', save: 'Save', cancel: 'Cancel', addBoard: 'New board', closeBoard: 'Close board', narrow: 'Narrow board', widen: 'Widen board',
   sheetPicker: 'Switch sheet', sheetMenu: 'Sheet actions', addWebSheet: 'Add web page…', addFileSheet: 'Add file…', closeFileSheet: 'Close current file', closeFileGroup: 'Close board with unsaved notes',
   previous: 'Previous board', next: 'Next board', moveBoard: 'Move board', pin: 'Pin', unpin: 'Unpin', togglePin: 'Toggle pin on the focused item',
-  sidebar: 'Left sidebar', rightbar: 'Right sidebar', strip: 'Boards', width: 'Board width', tools: 'Tools', preset: 'Preset', sessionMore: 'More actions', subagentOne: ' subagent', subagentMany: ' subagents',
+  sidebar: 'Left sidebar', strip: 'Boards', width: 'Board width', tools: 'Tools', preset: 'Preset', sessionMore: 'More actions', subagentOne: ' subagent', subagentMany: ' subagents',
   session: 'Session', web: 'Web', terminal: 'Terminal', untitled: 'Untitled session', workspace: 'Workspace', newSession: 'New session', findSession: 'Find session',
-  sessionUnavailable: 'Session unavailable', loading: 'Loading', retry: 'Retry', failed: 'Operation failed', storageFailed: 'Could not save', invalidStorage: 'Invalid desk layout',
-  retryPresets: 'Retry loading presets', shortcutsFailed: 'Shortcuts unavailable', presetStandardName: 'Standard mode', presetPtcName: 'PTC mode', presetMinimalName: 'Minimal mode', presetCordisName: 'Creator mode',
+  sessionUnavailable: 'Session unavailable', loading: 'Loading', retry: 'Retry', failed: 'Operation failed', storageFailed: 'Desk layout not saved', invalidStorage: 'Invalid desk layout',
+  retryPresets: 'Retry loading presets', shortcutsFailed: 'Shortcut setup failed', presetStandardName: 'Standard mode', presetPtcName: 'PTC mode', presetMinimalName: 'Minimal mode', presetCordisName: 'Creator mode',
   workspaceAttachments: 'Remove attachments first', defaultWorkspace: 'Default workspace', addWorkspace: 'Add workspace…',
   terminalUnavailable: 'Terminal unavailable', removeTerminalBoard: 'Remove board without stopping terminal', open: 'Open', address: 'Address or search',
   'quick.title': 'Find session', 'quick.query': 'Search sessions', 'quick.close': 'Close', 'quick.loading': 'Loading', 'quick.empty': 'No sessions',
@@ -210,7 +210,7 @@ export function createDenUI(React, deps) {
     terminalAvailable: Boolean(TerminalBody), resolveWeb: deps.resolveWeb, focusFence: launcherFocus, openFilePicker: deps.pickFile, openSnippetSettings })
   const icon = (d, size = 15) => h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.35, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d }))
   const icons = { left: 'M10 3 5 8l5 5', right: 'm6 3 5 5-5 5', plus: 'M8 3v10M3 8h10', close: 'm4 4 8 8m0-8-8 8',
-    search: 'M10.5 6.5a4 4 0 1 1-8 0 4 4 0 1 1 8 0Zm-1 3 4 4', sidebar: 'M2 3h12v10H2zm4 0v10', rightbar: 'M2 3h12v10H2zm8 0v10', more: 'M4 8h.1M8 8h.1M12 8h.1',
+    search: 'M10.5 6.5a4 4 0 1 1-8 0 4 4 0 1 1 8 0Zm-1 3 4 4', sidebar: 'M2 3h12v10H2zm4 0v10', more: 'M4 8h.1M8 8h.1M12 8h.1',
     desk: 'M2 3.5h12v7H2zm4 9h4m-2-2v2', file: 'M4 2.5h5l3 3v8H4zm5 0v3h3', session: 'M3 3.5h10v7H7l-3 2v-2H3z', web: 'M2.5 4h11v8h-11zm0 2.5h11M4 5.3h.1', terminal: 'M2.5 3.5h11v9h-11zM5 6l2 2-2 2m3 0h3',
     folder: 'M2 4.5h4l1.5 1.5H14v6.5H2z', preset: 'M8 2.5 13 5.3v5.4L8 13.5l-5-2.8V5.3zM5.5 8h5M8 5.5v5', down: 'm4 6 4 4 4-4' }
   const button = (text, label, run, opts = {}) => h('button', { type: 'button', className: 'kden-btn', title: label, 'aria-label': label, onClick: run, ...opts }, text)
@@ -717,7 +717,7 @@ export function createDenUI(React, deps) {
             h('button', { type: 'submit', disabled, className: 'kden-btn kden-primary' }, t(fileDialog ? 'fileDiscard' : detail.kind === 'deleteDesk' ? 'deleteDesk' : 'save')))))
   }
 
-  const Pane = memo(function Pane({ board, title, webTabs, width, viewport, active, onDesk, visible, warmed, stripRef, overlayMeasure, t, SessionProvider, renderSlot, renderFactorySlot, register, rail, railOrder, badges, toolsOwner, toolsOpen, useSessionAccess, sessionSummary, mainSessionId, archived }) {
+  const Pane = memo(function Pane({ board, title, webTabs, width, viewport, active, onDesk, visible, warmed, stripRef, overlayMeasure, t, SessionProvider, renderSlot, renderFactorySlot, register, rail, railOrder, badges, toolsOwner, toolsOpen, useSessionAccess, sessionSummary, sessionConfirmed, catalogError, mainSessionId, archived }) {
     const [delta, setDelta] = useState(null)
     const [settled, setSettled] = useState(false)
     const [chosen, setChosen] = useState('chat')
@@ -767,13 +767,15 @@ export function createDenUI(React, deps) {
       ? h(TerminalBody, { board, visible: onDesk && visible, language: locale(), onRetryTerminal: actions.retryTerminal, onOpenLink: actions.openTerminalLink, onRemoveTerminal: actions.removeUnavailableTerminal })
       : h('div', { className: 'kden-empty', role: 'alert' }, t('terminalUnavailable'),
         button(t('removeTerminalBoard'), t('removeTerminalBoard'), () => actions.removeUnavailableTerminal(board.id)))
-    const menuProps = denNativeSessionMenu(board, sessionSummary, onDesk, t('sessionMore'))
+    const menuProps = sessionConfirmed && denNativeSessionMenu(board, sessionSummary, onDesk, t('sessionMore'))
     const sessionMenu = menuProps ? renderFactorySlot?.('contextMenu.button', menuProps) : null
-    if (board.kind === 'session' && (warmed || active)) body = h(SessionBoard, { SessionProvider, renderSlot, t, view,
-      headerTarget: onDesk && (visible || active) ? headerTarget : null, boardWidth,
-      showOverlay: active && onDesk && visible && !toolsOpen, area, stripRef, overlayMeasure,
-      pane: { boardId: board.id, sessionId: board.sessionId, summary: sessionSummary, focused: active && onDesk, archived, mainSessionId,
-        canInteract: !bodyHidden && !toolsOpen, presetName: badges?.presetName } })
+    if (board.kind === 'session' && (warmed || active)) body = !sessionConfirmed
+      ? h('div', { className: 'kden-empty', role: 'status' }, t(catalogError ? 'sessionUnavailable' : 'loading'))
+      : h(SessionBoard, { SessionProvider, renderSlot, t, view,
+        headerTarget: onDesk && (visible || active) ? headerTarget : null, boardWidth,
+        showOverlay: active && onDesk && visible && !toolsOpen, area, stripRef, overlayMeasure,
+        pane: { boardId: board.id, sessionId: board.sessionId, summary: sessionSummary, focused: active && onDesk, archived, mainSessionId,
+          canInteract: !bodyHidden && !toolsOpen, presetName: badges?.presetName } })
     const focusPane = event => { if (denShouldFocusPane(event)) focusOnContent() }
     const fileBody = fileSheet && FileView ? h(PaneBoundary, { t, key: fileSheet.id },
       h(FileView, { board: { id: fileSheet.id, kind: 'file', file: fileSheet.file },
@@ -795,7 +797,7 @@ export function createDenUI(React, deps) {
            fileSheet ? h('div', { className: 'kden-file-head-target', ref: setFileHeadTarget }) : null, sessionMenu, sheetControls,
           protectedBoard ? h('span', { className: 'kden-pin', role: 'img', 'aria-label': t('pin') }, '◆')
             : glyph('close', t('closeBoard'), () => actions.closeBoard(board.id)))),
-      board.kind === 'session' && (knownViews.length || toolsOwner) ? h(Tabs, {
+      sessionConfirmed && (knownViews.length || toolsOwner) ? h(Tabs, {
          variant: 'view', label: t('view'), items: [{ id: 'chat', label: t('chat') }, ...knownViews,
            ...(toolsOwner ? [{ id: 'koishi.den.tools', label: t('tools') }] : [])],
          selected: toolsOpen ? 'koishi.den.tools' : view,
@@ -828,7 +830,10 @@ export function createDenUI(React, deps) {
     const shortcutError = useSignal(deps.shortcutError)
     const rows = useSessions(snapshot => snapshot.byId)
     const mainSessionId = useSessions(denMainSession)
-    const archivedSessions = useSignal(workspaceList).archivedSessionIds ?? []
+    const sessionsPhase = useSignal(sessionList).phase
+    const workspaces = useSignal(workspaceList)
+    const archivedSessions = workspaces.archivedSessionIds ?? []
+    const catalogError = sessionsPhase === 'error' || workspaces.phase === 'error'
     const projections = useSessions(snapshot => snapshot.projectionsBySession)
     const { options: presetOptions } = useSignal(deps.presets)
     const layoutPanel = usePanelInfo(info => info.activePanelId)
@@ -871,7 +876,8 @@ export function createDenUI(React, deps) {
       setWarmed(prev => prev.has(board.id) ? prev : new Set([...prev, board.id]))
     }, [board?.id])
     useLayoutEffect(() => observeDenTools(anchorTools ? railNode : null, setToolsPanel), [anchorTools, railNode])
-    const toolsOwnerId = denInlineToolsOwner(board, visibleIds.has(board?.id), mainSessionId, mountedSession, toolsPanel)
+    const toolsOwnerId = store.sessionConfirmed(board?.sessionId)
+      ? denInlineToolsOwner(board, visibleIds.has(board?.id), mainSessionId, mountedSession, toolsPanel) : null
     useLayoutEffect(() => () => rail.cancel(), [rail])
     const register = React.useCallback((id, node) => {
       const previous = nodes.current.get(id)
@@ -958,6 +964,7 @@ export function createDenUI(React, deps) {
         active: pane.id === board?.id, onDesk: item.id === desk?.id, visible: visibleIds.has(pane.id), warmed: warmed.has(pane.id) || pane.id === board?.id,
         stripRef: strip, overlayMeasure, t, SessionProvider, renderSlot, renderFactorySlot, register, rail, railOrder: index,
         sessionSummary: pane.kind === 'session' ? rows?.[pane.sessionId] : null, mainSessionId,
+        sessionConfirmed: pane.kind === 'session' && store.sessionConfirmed(pane.sessionId), catalogError,
         archived: pane.kind === 'session' && archivedSessions.includes(pane.sessionId),
         badges: pane.kind === 'session' ? denSessionBadges(rows?.[pane.sessionId], projections?.[pane.sessionId], presetOptions) : null,
         toolsOwner, toolsOpen: toolsOwner && toolsPanel.expanded, useSessionAccess,

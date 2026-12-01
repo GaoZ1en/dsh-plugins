@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { nativeGuestAttributes } from '../src/carrier.mjs'
+import { createWebCarrier, nativeGuestAttributes } from '../src/carrier.mjs'
 
 // Compatibility contract checked against the installed 0.2.2-rc.1 official
 // ElectronWebviewPresentation and installNativeKeyboard. No DOM emulation.
@@ -26,11 +25,28 @@ test('keyboard classification never invents a persistent partition or another ow
   }
 })
 
-test('shipped carrier applies the same attributes without guest-script injection or keyboard hooks', () => {
-  const source = readFileSync(new URL('../src/carrier.mjs', import.meta.url), 'utf8')
-  assert.ok(source.includes("bridge.acquire('dsh-dots:personal-browser')"))
-  assert.ok(source.includes('Object.entries(nativeGuestAttributes(reservation))) guest.setAttribute(name, value)'))
-  assert.ok(source.includes('bridge.release(retired)'))
-  for (const forbidden of ['executeJavaScript', 'sendInputEvent', "addEventListener('keydown'", "setAttribute('preload'"])
-    assert.ok(!source.includes(forbidden), forbidden)
+test('attached guest has host routing attributes, forwards favicon events and retires its lease', async t => {
+  const attrs = {}, calls = [], changes = []
+  const reservation = { lease: 'owned', partition: 'host-scope' }
+  class Guest extends EventTarget {
+    setAttribute(key, value) { attrs[key] = value }
+    remove() { calls.push('remove') }
+  }
+  const guest = new Guest()
+  const web = createWebCarrier({ append(node) {
+    assert.equal(node, guest); assert.deepEqual(attrs, nativeGuestAttributes(reservation))
+    guest.dispatchEvent(new Event('dom-ready'))
+  } }, { onState: change => changes.push(change) }, {
+    document: { createElement(tag) { assert.equal(tag, 'webview'); return guest } },
+    dshDesktop: { browser: { async acquire(scope) { calls.push(scope); return reservation }, async release(id) { calls.push(id) } } },
+  })
+  t.after(() => web.dispose())
+  await web.ready
+  const emit = url => guest.dispatchEvent(Object.assign(new Event('page-favicon-updated'), { favicons: [url] }))
+  emit('https://example.test/icon.png')
+  assert.deepEqual(changes.at(-1), { favicons: ['https://example.test/icon.png'] })
+  await web.dispose(); await web.dispose()
+  assert.deepEqual(calls, ['dsh-dots:personal-browser', 'remove', 'owned'])
+  const count = changes.length
+  emit('https://example.test/stale.png'); assert.equal(changes.length, count)
 })

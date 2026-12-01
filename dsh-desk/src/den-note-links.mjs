@@ -8,18 +8,23 @@ export function denNoteRelativeParts(value) {
   for (const piece of target.split('/')) {
     let segment
     try { segment = decodeURIComponent(piece) } catch { return null }
-    if (!segment || /[/\\:\u0000-\u001f\u007f]/u.test(segment) || (segment.startsWith('.') && segment !== '.' && segment !== '..')) return null
+    if (!segment || /[/\\:\u0000-\u001f\u007f]/u.test(segment)) return null
     parts.push(segment)
   }
   // A final directory marker never becomes an implicit .md file.
   return parts.at(-1) === '.' || parts.at(-1) === '..' ? null : parts
 }
 
-function denNoteResolveParts(base, parts, floor, { wiki = false, raster = false } = {}) {
+function denNoteResolveParts(base, parts, local, { wiki = false, raster = false } = {}) {
   if (!parts) return null
   for (const segment of parts) {
     if (segment === '.') continue
-    if (segment === '..') { if (base.length <= floor) return null; base.pop(); continue }
+    if (segment === '..') {
+      if (!base.length && !local) return null // An out-of-workspace request cannot be redirected into the workspace.
+      base.pop() // Native paths stop at the filesystem root.
+      continue
+    }
+    if (!local && segment.startsWith('.')) return null
     base.push(segment)
   }
   const leaf = base.at(-1)
@@ -37,17 +42,16 @@ export function denNoteLinkPath(source, value, options) {
   if (source?.kind !== 'workspace' || typeof source.path !== 'string') return null
   const pieces = source.path.split('/')
   if (pieces.some(piece => !piece || piece === '.' || piece === '..' || /[\\:\u0000-\u001f\u007f]/u.test(piece))) return null
-  return denNoteResolveParts(pieces.slice(0, -1), denNoteRelativeParts(value), 0, options)
+  return denNoteResolveParts(pieces.slice(0, -1), denNoteRelativeParts(value), false, options)
 }
 
-// This is for clicks only. In a standalone native note a relative target may
-// descend from its own directory, never traverse an unrelated native parent.
-// Workspace paths have their own scoped parent resolution above.
+// Explicit clicks resolve relative to the original. Only native I/O decides
+// whether the resulting path exists and can be opened; embeds stay scoped.
 export function denLocalNoteLinkPath(original, value, wiki = false) {
   if (!denLocalFilePath(original)) return null
-  const base = original.split('/').slice(0, -1)
-  const path = denNoteResolveParts(base, denNoteRelativeParts(value), base.length, { wiki })
-  return denLocalFilePath(path) ? path : null
+  const base = original.slice(1).split('/').slice(0, -1)
+  const path = denNoteResolveParts(base, denNoteRelativeParts(value), true, { wiki })
+  return path && denLocalFilePath('/' + path) ? '/' + path : null
 }
 
 export function denNoteWorkspaceScope(source, nativePath) {

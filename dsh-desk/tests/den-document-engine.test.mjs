@@ -51,7 +51,7 @@ test('discard reload applies to the revision the user confirmed; later input sur
     const read = deferred(); grant.handle.getFile = () => read.promise
     const reload = runtime.reload(b.id, true)
     assert.ok(runtime.edit(b.id, 'new input while reading'))
-    read.resolve(snapshot('new on disk', 'v2'))
+    file.external('new on disk'); read.resolve(snapshot(file.text, 'v2'))
     assert.equal(await reload, true)
     assert.equal(state(b).text, 'new input while reading'); assert.equal(state(b).dirty, true); assert.equal(state(b).conflict, true)
     assert.equal(state(b).loading, false); assert.equal(saves.size, 0); assert.equal(await runtime.save(b.id), false)
@@ -73,7 +73,7 @@ test('read completion with unchanged baseline rearms autosave only after leaving
   } finally { await runtime.dispose() }
 })
 
-test('explicit local original persists before the first byte read, never grants early editing', async () => {
+test('explicit local original claims its sheet identity before the first byte read, never grants early editing', async () => {
   const { runtime, state } = clock(), b = sheet(workspace), file = disk(), gate = deferred(), grant = file.grant()
   const reader = async () => snapshot('original')
   const registered = sheet({ ...workspace, path: ID })
@@ -95,7 +95,7 @@ test('explicit local original persists before the first byte read, never grants 
 })
 
 for (const reason of ['CAS-false', 'CAS-throw', 'close-during-CAS']) {
-  test(`rejected path storage retains no candidate capability or lease: ${reason}`, async () => {
+  test(`rejected sheet identity retains no candidate capability or lease: ${reason}`, async () => {
     const { runtime, state } = clock(), b = sheet(plain), f = disk(), g = f.grant()
     let oldReleased = 0, commits = 0
     try {
@@ -150,9 +150,10 @@ test('a failed flush hands off only text, baseline and identity; cold conflict i
   assert.equal(recovery.size, 0)
 })
 
-test('fresh exact binding can save restored edits only when still authorized and baseline (including native version) matches', async () => {
-  for (const scenario of ['same', 'version-changed', 'read-only', 'confirmed-close']) {
-    const b = sheet(), f = disk(), recovery = new Map(), first = clock({ recovery })
+test('recovered edits adopt the freshly read token only for the exact baseline bytes', async () => {
+  const original = '\ufefforiginal\r\n'
+  for (const scenario of ['same', 'version-changed', 'BOM-changed', 'EOL-changed', 'read-only', 'confirmed-close']) {
+    const b = sheet(), f = disk(original), recovery = new Map(), first = clock({ recovery })
     await first.runtime.bind(b, f.grant()); first.runtime.edit(b.id, 'pending'); f.fail = 'fileWriteDenied'; await first.runtime.dispose(); f.fail = null
     const later = clock({ recovery })
     try {
@@ -160,12 +161,28 @@ test('fresh exact binding can save restored edits only when still authorized and
         later.runtime.syncBoards([b]); assert.equal(later.runtime.canClose(b.id), false)
         later.runtime.syncBoards([]); assert.equal(recovery.size, 0); assert.ok(later.runtime.canClose(b.id)); continue
       }
-      if (scenario === 'version-changed') f.external('original')
+      const content = scenario === 'BOM-changed' ? original.slice(1) : scenario === 'EOL-changed' ? original.replace('\r\n', '\n') : original
+      if (scenario === 'version-changed' || content !== original) f.external(content)
       assert.ok(await later.runtime.bind(b, f.grant(scenario !== 'read-only')))
-      assert.equal(await later.runtime.save(b.id, true), scenario === 'same')
-      assert.equal(f.text, scenario === 'same' ? 'pending' : 'original')
-      assert.equal(later.state(b).conflict, scenario === 'version-changed')
+      assert.equal(later.state(b).conflict, content !== original)
+      const canSave = content === original && scenario !== 'read-only', reads = f.reads, writes = f.saves
+      assert.equal(await later.runtime.save(b.id, true), canSave)
+      assert.equal(f.text, canSave ? 'pending' : content)
+      assert.equal(f.reads, reads); assert.equal(f.saves, writes + Number(canSave), 'uses the newly read token on the first CAS')
     } finally { await later.runtime.dispose() }
+  }
+})
+
+test('a recovered draft never uses a missing or contradicted baseline token to overwrite a known disk edit', async () => {
+  for (const version of [undefined, null, 'v1']) {
+    const b = sheet(), f = disk('external'), key = JSON.stringify([b.id, 'note', b.file.name, 'local', ID])
+    const recovery = new Map([[b.id, { format: 1, target: `local:${ID}`, key, baseline: 'old', text: 'draft', version }]])
+    const { runtime, state } = clock({ recovery })
+    try {
+      assert.ok(await runtime.bind(b, f.grant())); assert.equal(state(b).conflict, true)
+      assert.equal(await runtime.save(b.id), false); assert.equal(state(b).error, 'fileConflict')
+      assert.equal(f.saves, 0); assert.equal(f.text, 'external'); assert.equal(state(b).text, 'draft')
+    } finally { await runtime.dispose() }
   }
 })
 

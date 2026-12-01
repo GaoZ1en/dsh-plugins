@@ -53,8 +53,8 @@ export function createDenNoteSource({ snapshot, readCurrent, commit, save, limit
       return to > from ? { text: project.raw.slice(from, to), from, to } : null
     },
     save() {
-      // This is a user request. The provider re-reads the original and checks
-      // the exact disk bytes; a stale conflict marker must not block that retry.
+      // A stale conflict marker must not block a user-requested retry. The
+      // provider conditionally writes and checks disk bytes on a CAS conflict.
       if (!editable() || !expected.dirty || expected.saving) return false
       return save?.(expected)
     },

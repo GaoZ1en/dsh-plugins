@@ -5,7 +5,6 @@ export { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirr
 export { HighlightStyle, syntaxHighlighting, syntaxTree, syntaxTreeAvailable, ensureSyntaxTree } from '@codemirror/language'
 export { tags } from '@lezer/highlight'
 export { markdown } from '@codemirror/lang-markdown'
-export { snippet } from '@codemirror/autocomplete'
 export { GFM } from '@lezer/markdown'
 export { default as katex } from 'katex'
 export { default as katexCss } from 'katex-offline'

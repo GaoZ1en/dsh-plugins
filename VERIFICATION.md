@@ -4,7 +4,7 @@
 
 | 插件 | 从对应子目录验证 |
 | --- | --- |
-| [Desk](dsh-desk/README.md) | `0.28.2-public.1` 两次离线构建客户端逐字节一致。Node：588 项通过，4 项需 Desktop 工件；使用 rc.5 Electron/ASAR 的隔离测试：全部 592 项通过，无跳过。新增回归检查顶栏不再提供右侧栏按钮，同时保留左侧栏按钮与会话「工具」标签 |
+| [Desk](dsh-desk/README.md) | `0.29.0-public.1` 两次离线构建客户端逐字节一致。Node：619 项通过，4 项需 Desktop 工件；使用 rc.5 Electron/ASAR 的隔离测试：623 项全部通过。覆盖目录失效时的布局恢复、草稿导出与条件保存、网页回收与固定页恢复、快捷键及终端尺寸确认。未在实际窗口手动验收下载交付或原生网页遮挡。 |
 | [研究预设](koishi-research-preset/README.md) | 语法检查与 151 项测试通过，含离线 Desktop SDK 测试 |
 | [智能会话分组](smart-session-groups/README.md) | 重建客户端；`0.3.0-rc.7.public.1` 在 DSH rc.5 SDK 下 290 项通过、4 项仅适用 rc.1 而跳过；52 项离线 Chromium 检查通过，包括模拟另一处保存后重载：保留本地 77、显示远端 55，只有再次确认才写入 |
 | [Markdown 复制](markdown-copy/VERIFICATION.md) | 重建客户端；提供 Desktop 工件时 81 项测试通过 |

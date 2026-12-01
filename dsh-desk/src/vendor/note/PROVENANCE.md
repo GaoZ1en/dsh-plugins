@@ -2,7 +2,7 @@
 
 `editor.cjs` is a self-contained browser-targeted CommonJS build of CodeMirror 6, Lezer and KaTeX, with the KaTeX stylesheet and WOFF2 fonts embedded. Runtime requires no CDN, font endpoint, Node module, eval, or install script. KaTeX renders with trust disabled. Licenses are reproduced in `LICENSES.txt`. KaTeX code is MIT; the unmodified KaTeX WOFF2 fonts have a separate SIL Open Font License 1.1 notice. The copyright and reserved names are from the OpenType license records of the corresponding fonts in the pinned KaTeX release.
 
-SHA-256: `2b8fe2fc9e6e0adef2bdde41f50550097105b21db9d9a696173b70a3ebbb1fe1`.
+SHA-256: `c000dda18f599ef4803a03d0e7d67acee6fa0b61dee865fa669d081e86ac9a95`.
 
 | Package | Version | License |
 |---|---|---|

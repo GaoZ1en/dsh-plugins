@@ -2,9 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { quickOpenKey, quickOpenScrollTop, quickOpenOutside } from '../src/quick-open-view.mjs'
+import { createSessionQuickOpen } from '../src/quick-open.mjs'
+import { createComponentHarness, nodes } from '../../../tests/support/dialog-component.mjs'
 
+// Like the client factory, supply the fragment's React binding without a global browser.
 const source = readFileSync(new URL('../src/quick-open-view.mjs', import.meta.url), 'utf8')
-const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '')
+const factory = new Function('React', source.replace(/^export /gm, '') + '\nreturn createQuickOpenView')
 
 test('actual keyboard policy handles only plain list navigation, pick and dismiss', () => {
   assert.deepEqual(quickOpenKey({ key: 'ArrowUp' }), { type: 'move', direction: -1 })
@@ -49,63 +52,79 @@ test('backdrop hit policy excludes dialog interior and border coordinates', () =
   }
 })
 
-test('build fragment uses only enclosing React and locale-bound slot props', () => {
-  assert.match(source, /export function createQuickOpenView\(actions\)/)
-  assert.doesNotThrow(() => new Function('React', source.replace(/^export /gm, '') + '\nreturn createQuickOpenView'))
-  assert.match(source, /return function QuickOpenView\(\{ useSessions, useWorkspaces, t \}\)/)
-  assert.match(source, /useSessions\(\(state\) => state\)/)
-  assert.match(source, /useWorkspaces\(\(state\) => state\)/)
-  assert.match(source, /useSyncExternalStore\(quickOpen\.subscribe, quickOpen\.getSnapshot\)/)
-  assert.match(source, /if \(open\) quickOpen\.refresh\(\)/)
-  assert.match(source, /\[open, catalog, workspaces\]/)
-  assert.doesNotMatch(code, /^import |\brequire\s*\(/m, 'the build fragment imports no runtime packages')
-})
-
-test('native dialog owns modal focus, dismissal and safe synchronous controller actions', () => {
-  assert.match(source, /h\('dialog'/)
-  assert.match(source, /dialog\.showModal\(\)/)
-  assert.match(source, /inputRef\.current\?\.focus\(\{ preventScroll: true \}\)/)
-  assert.match(source, /else if \(dialog\.open\) dialog\.close\(\)/)
-  assert.match(source, /onCancel: \(event\) => \{ event\.preventDefault\(\); if \(!composing\.current\) quickOpen\.close\(\) \}/)
-  assert.match(source, /!event\.currentTarget\.open && quickOpen\.getSnapshot\(\)\.open/)
-  assert.match(source, /event\.target === event\.currentTarget/)
-  assert.match(source, /backdropDown\.current && outside\(event\)/)
-  assert.match(source, /const policy = quickOpenKey\(event, composing\.current\)/)
-  assert.match(source, /event\.target !== inputRef\.current && policy\.type !== 'close'/)
-  assert.match(source, /quickOpen\.move\(policy\.direction\)/)
-  assert.match(source, /if \(selectedIndex >= 0\) quickOpen\.pick\(selectedId\)/)
-  assert.match(source, /quickOpen\.select\(item\.id\)/)
-  assert.match(source, /onClick: \(\) => quickOpen\.pick\(item\.id\)/)
-  assert.doesNotMatch(code, /\bawait\b|openSession\(|createSession\(|document\.|window\.|ReactDOM|scrollIntoView|createPortal|addEventListener/)
-})
-
-test('combobox keeps focus while listbox exposes the active option and short live states', () => {
-  assert.match(source, /role: 'combobox'/)
-  assert.match(source, /'aria-controls': listId/)
-  assert.match(source, /'aria-activedescendant': selectedIndex < 0 \? undefined : listId \+ '-' \+ selectedIndex/)
-  assert.match(source, /role: 'listbox'/)
-  assert.match(source, /role: 'option'/)
-  assert.match(source, /'aria-selected': item\.id === selectedId/)
-  assert.match(source, /onCompositionStart:/)
-  assert.match(source, /onCompositionEnd:/)
-  assert.match(source, /list\.scrollTop = next/)
-  assert.match(source, /const next = quickOpenScrollTop\(list\.scrollTop, list\.clientHeight/)
-  assert.match(source, /role: error \? 'alert' : 'status'/)
-  for (const key of ['title', 'search', 'close', 'empty', 'noMatch', 'loading', 'failed', 'current']) {
-    assert.ok(source.includes("'quick." + key + "'"), key)
+const one = (tree, predicate) => { const rows = nodes(tree, predicate); assert.equal(rows.length, 1); return rows[0] }
+const role = (tree, value) => one(tree, n => n.props.role === value)
+function picker(t, onPick = () => {}) {
+  let catalog = { phase: 'ready', ids: ['a','b'], byId: { a: { id: 'a', title: 'Alpha' }, b: { id: 'b', title: 'Beta' } } }
+  const workspaces = { items: [] }, picks = [], focus = [], input = { focus: options => focus.push(options), select() {} }
+  const quickOpen = createSessionQuickOpen({ read: () => ({ catalog, workspaces, currentId: 'a' }),
+    openSession(id) { picks.push([id, quickOpen.getSnapshot().open]); onPick(id) } })
+  const list = { clientTop: 0, scrollTop: 0, clientHeight: 60, scrollHeight: 120, getBoundingClientRect: () => ({ top: 10 }) }
+  const dialog = { open: false, showModal() { this.open = true }, close() { this.open = false },
+    getBoundingClientRect: () => ({ left: 20, right: 100, top: 20, bottom: 100 }) }
+  const { React, mount } = createComponentHarness()
+  const view = mount(factory(React)({ quickOpen }), { useSessions: select => select(catalog), useWorkspaces: select => select(workspaces), t: key => key }, tree => {
+    one(tree, n => n.type === 'dialog').props.ref.current = dialog
+    role(tree, 'combobox').props.ref.current = input; role(tree, 'listbox').props.ref.current = list
+    nodes(tree, n => n.props.role === 'option').forEach((node, i) => node.props.ref({
+      getBoundingClientRect: () => ({ top: 10 + i * 60 - list.scrollTop, height: 60 }),
+    }))
+  })
+  const render = () => { view.render(); return view.tree }
+  const handlers = () => one(view.tree, n => n.type === 'dialog').props
+  const key = (value, target = input) => {
+    const event = { key: value, target, preventDefault() { this.prevented = true }, stopPropagation() {} }
+    handlers().onKeyDown(event); return !!event.prevented
   }
-  assert.doesNotMatch(source, /\bplaceholder\b|h\('footer'|h\('h[1-6]'|dangerouslySetInnerHTML/)
+  t.after(() => { view.unmount(); quickOpen.dispose() })
+  return { quickOpen, picks, dialog, focus, render, key, handlers, setCatalog: value => { catalog = value } }
+}
+
+test('quick-open focuses the search, announces the selected row and dismisses before navigating', t => {
+  const q = picker(t)
+  q.quickOpen.open(); let tree = q.render()
+  assert.equal(q.dialog.open, true); assert.deepEqual(q.focus, [{ preventScroll: true }])
+  const input = role(tree, 'combobox'), list = role(tree, 'listbox')
+  assert.equal(input.props['aria-expanded'], true); assert.equal(input.props['aria-controls'], list.props.id)
+  input.props.onCompositionStart(); assert.equal(q.key('Escape'), true); assert.equal(q.key('Enter'), false)
+  q.handlers().onCancel({ preventDefault() {} }); assert.equal(q.quickOpen.getSnapshot().open, true)
+  input.props.onCompositionEnd(); assert.equal(q.key('ArrowDown', {}), false); assert.equal(q.key('ArrowDown'), true)
+  tree = q.render()
+  const selected = one(tree, n => n.props.role === 'option' && n.props['aria-selected'])
+  assert.equal(selected.props.id, role(tree, 'combobox').props['aria-activedescendant'])
+  assert.equal(role(tree, 'listbox').props.ref.current.scrollTop, 60)
+  assert.ok(q.key('Enter')); q.render(); assert.equal(q.dialog.open, false); assert.deepEqual(q.picks, [['b', false]])
+  q.quickOpen.open(); tree = q.render()
+  const row = nodes(tree, n => n.props.role === 'option')[1]
+  let keptFocus = false
+  row.props.onPointerDown({ button: 0, preventDefault() { keptFocus = true } }); assert.equal(keptFocus, true)
+  assert.equal(q.quickOpen.getSnapshot().selectedId, 'b'); row.props.onClick(); assert.deepEqual(q.picks.at(-1), ['b', false])
 })
 
-test('compact responsive styling is scoped, token-only and does not touch system vibrancy', () => {
-  const css = source.split('const css = `')[1].split('`')[0]
-  assert.match(css, /width: min\(640px, calc\(100vw - 32px\)\)/)
-  assert.match(css, /inset: 15vh 0 auto/)
-  assert.match(css, /border-radius: 16px/)
-  assert.match(css, /font: inherit/)
-  assert.match(css, /text-overflow: ellipsis; white-space: nowrap/)
-  assert.match(css, /overscroll-behavior: contain/)
-  assert.match(css, /\.dsh-tab-quick\[open\] \{ display: flex; flex-direction: column/)
+test('quick-open announces metadata changes and no matches; only an outside press and click dismiss', t => {
+  const q = picker(t); q.setCatalog({ phase: 'loading' }); q.quickOpen.open()
+  let tree = q.render(); assert.equal(role(tree, 'status').children[0], 'quick.loading')
+  q.setCatalog({ phase: 'ready', ids: [], byId: {} }); q.render(); tree = q.render()
+  assert.equal(role(tree, 'status').children[0], 'quick.empty')
+  role(tree, 'combobox').props.onChange({ target: { value: 'unknown' } }); tree = q.render()
+  assert.equal(role(tree, 'status').children[0], 'quick.noMatch'); assert.equal(role(tree, 'combobox').props['aria-activedescendant'], undefined)
+  q.key('Enter'); assert.deepEqual(q.picks, [])
+  const pointer = x => ({ currentTarget: q.dialog, target: q.dialog, button: 0, clientX: x, clientY: 25 })
+  const h = q.handlers(); h.onPointerDown(pointer(30)); h.onClick(pointer(5)); assert.equal(q.quickOpen.getSnapshot().open, true)
+  h.onClose({ currentTarget: q.dialog }); assert.equal(q.quickOpen.getSnapshot().open, true, 'queued native close after reopen')
+  h.onPointerDown(pointer(5)); h.onClick(pointer(5)); assert.equal(q.quickOpen.getSnapshot().open, false)
+})
+
+test('refused Session navigation leaves an accessible error and close action', t => {
+  const q = picker(t, () => { throw Error('session removed') }); q.quickOpen.open(); q.render(); q.key('Enter')
+  const tree = q.render(); assert.equal(role(tree, 'alert').children[0], 'quick.failed'); assert.equal(q.dialog.open, true)
+  one(tree, n => n.type === 'button' && n.props['aria-label'] === 'quick.close').props.onClick()
+  q.render(); assert.equal(q.dialog.open, false)
+})
+
+test('shipped picker styles use scoped theme tokens and keep scrolling local to the list', t => {
+  const css = one(picker(t).render(), n => n.type === 'style').children[0]
+  assert.match(css, /overscroll-behavior:\s*contain/)
   const tokens = [...css.matchAll(/var\((--[^)]+)\)/g)].map((match) => match[1])
   const allowed = new Set(['bg-overlay', 'bg-layer-1', 'bg-layer-2', 'bg-base', 'border-l1', 'border-l2',
     'label-primary', 'label-secondary', 'label-tertiary', 'brand-primary', 'interactive-bg-hover', 'state-error-primary']

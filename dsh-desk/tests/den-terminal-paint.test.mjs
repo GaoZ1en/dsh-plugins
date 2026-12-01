@@ -3,7 +3,10 @@ import { getEventListeners } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { Script } from 'node:vm'
-import { denActivateTerminalLink, denTerminalPaint as paint } from '../src/den-terminal-body.mjs'
+import { setImmediate as turn } from 'node:timers/promises'
+import { createDenTerminalBody, denActivateTerminalLink, denTerminalPaint as paint } from '../src/den-terminal-body.mjs'
+import { createDenTerminalRuntime } from '../src/den-terminal-runtime.mjs'
+import { fakeRemote, info, snapshot as hostSnapshot } from './support/terminal-remote.mjs'
 
 test('OSC links only activate from an intentional trusted primary click and have no unsafe fallback', () => {
   const urls = []
@@ -37,6 +40,53 @@ function rows(term) {
   while (lines.at(-1) === '') lines.pop()
   return lines
 }
+
+test('Body fit waits through queued resize and its ACK; Host state resizes once before later output', async t => {
+  const { remote, attachments } = fakeRemote(), board = { id: 'board', sessionId: 'session', terminalId: 'tty' }
+  const runtime = createDenTerminalRuntime({ remote }), model = runtime.view(board)
+  const painted = [], layout = [], refs = [], effects = []
+  let term, measure, refIndex, effectIndex
+  const win = { getComputedStyle: () => ({ color: 'white', backgroundColor: 'black' }),
+    requestAnimationFrame: cb => { measure = cb; return 1 }, cancelAnimationFrame() {} }
+  const node = { ownerDocument: { defaultView: win }, clientWidth: 800, clientHeight: 600, addEventListener() {}, removeEventListener() {} }
+  const React = {
+    createElement(_type, props) { if (props?.ref) props.ref.current = node },
+    useRef: value => refs[refIndex++] ??= { current: value }, useState: value => [value, () => {}],
+    useMemo: f => f(), useSyncExternalStore: (_subscribe, read) => read(),
+    useLayoutEffect(f, deps) {
+      const i = effectIndex++, old = effects[i]
+      if (!old || deps.some((v, j) => !Object.is(v, old.deps[j]))) layout.push(() => {
+        old?.off?.(); effects[i] = { deps, off: f() }
+      })
+    },
+  }
+  class Screen {
+    constructor(options) { term = this; this.options = options; this.cols = 80; this.rows = 24 }
+    loadAddon() {} open() {} onData() { return { dispose() {} } } reset() {} dispose() {}
+    resize(cols, rows) { this.cols = cols; this.rows = rows; painted.push(['resize', cols, rows]) }
+    write(data, done) { painted.push(['write', this.cols, this.rows, data]); done() }
+  }
+  const Body = createDenTerminalBody(React, runtime, { Terminal: Screen, FitAddon: class { proposeDimensions() { return { cols: 100, rows: 30 } } } })
+  const render = () => { refIndex = effectIndex = 0; Body({ board }); for (const apply of layout.splice(0)) apply() }
+  t.after(async () => { for (const effect of effects.toReversed()) effect.off?.(); await runtime.dispose() })
+  render(); await turn()
+  const { feed, sent } = attachments[0]
+  feed.push(hostSnapshot('tty', { inputWindow: { maxBytes: 85, frameOverheadBytes: 10 } })); await turn()
+  render()
+  painted.length = 0 // skip initial snapshot paint
+  assert.equal(model.write('paste', true), true)
+  measure()
+  assert.deepEqual(sent.map(c => c.type), ['write'])
+  assert.deepEqual([term.cols, term.rows], [80, 24])
+  feed.push({ type: 'ack', sequence: 1 }); await turn()
+  assert.deepEqual(sent[1], { type: 'resize', cols: 100, rows: 30, sequence: 2 })
+  feed.push({ type: 'ack', sequence: 2 }); await turn()
+  assert.deepEqual([term.cols, term.rows], [80, 24])
+  feed.push({ type: 'state', info: info('tty', { cols: 100, rows: 30 }), writable: true })
+  feed.push({ type: 'output', sequence: 11, data: 'next' }); await turn()
+  render(); measure()
+  assert.deepEqual(painted, [['resize', 100, 30], ['write', 100, 30, 'next']])
+})
 
 test('immediate detach and reattach restores each host row exactly once, including scrollback', async t => {
   const term = emulator(t)

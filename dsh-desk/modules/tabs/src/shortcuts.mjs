@@ -93,7 +93,6 @@ function installShortcutGroup(s, storage, actions, JOURNAL_KEY, TARGETS) {
     return { ready: Promise.resolve(false), dispose: async () => {} };
   }
   let cancelled = false;
-  const armed = new Set();
   const ownIds = new Set(TARGETS.map(target => target.id));
   const registered = new Set();
   let wake;
@@ -202,8 +201,8 @@ function installShortcutGroup(s, storage, actions, JOURNAL_KEY, TARGETS) {
             id: target.id,
             label: () => actions.labelForTarget?.(target) ?? actions.labels?.[target.action] ?? actions.labels?.[target.id] ?? target.label,
             aliases: [], defaults: {}, regions: ['page', 'editable', 'terminal'], modals: [],
-            resolve: ({ modal }) => !armed.has(target.id) || modal !== null || actions.isObscured?.()
-              ? { status: 'blocked', reason: !armed.has(target.id) ? 'not-ready' : 'modal' }
+            resolve: ({ modal }) => cancelled || modal !== null || actions.isObscured?.()
+              ? { status: 'blocked', reason: cancelled ? 'not-ready' : 'modal' }
               : { status: 'handled', run: () => {
                 try { Promise.resolve(actions[target.action](...(target.args ?? []))).catch(() => report('shortcuts.action')); }
                 catch { report('shortcuts.action'); }
@@ -234,7 +233,7 @@ function installShortcutGroup(s, storage, actions, JOURNAL_KEY, TARGETS) {
           // Presence matters: an explicit null is a deliberate unbind, not an
           // empty slot for a plugin default. A customized stock command also
           // leaves its own default key alone rather than reintroducing it here.
-          if (own.present || builtin.present) { armed.add(target.id); continue; }
+          if (own.present || builtin.present) continue;
           const binding = { code: target.code, modifiers: target.modifiers ?? ['meta'] };
           const rows = s.catalog.getSnapshot();
           const ownRow = rows.find(row => row.id === target.id);
@@ -242,13 +241,10 @@ function installShortcutGroup(s, storage, actions, JOURNAL_KEY, TARGETS) {
           if (!ownRow || conflicts(binding, pair)) throw fail('shortcuts.conflict');
           if (builtinRow && sameBinding(builtinRow.binding, binding)) await rememberAndSet(target.builtin, null, builtin);
           await rememberAndSet(target.id, binding, own);
-          armed.add(target.id);
         } catch (error) {
           ok = false;
           if (error.code !== 'shortcuts.cancelled') report(error.code ?? 'shortcuts.register');
           await recover(pair);
-          // A simultaneous human edit can still be used on this command.
-          if (!cancelled && !journal.entries.some(entry => pair.has(entry.id))) armed.add(target.id);
         }
       }
       return !cancelled && ok;
@@ -263,7 +259,6 @@ function installShortcutGroup(s, storage, actions, JOURNAL_KEY, TARGETS) {
     dispose() {
       if (disposal) return disposal;
       cancelled = true;
-      armed.clear();
       wake?.();
       disposal = (async () => {
         await ready;

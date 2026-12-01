@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { denCompileNoteSnippets, denNoteSnippetAt } from '../src/den-note-engine.mjs'
-import { denNoteCustomTabstops } from '../src/den-note-view.mjs'
+import { denNoteFieldStack } from '../src/den-note-math-input.mjs'
 import editor from '../src/vendor/note/editor.cjs'
 
 test('manual fields advance numerically, keep edited offsets and select repeated fields together', () => {
@@ -9,7 +9,7 @@ test('manual fields advance numerically, keep edited offsets and select repeated
   assert.equal(error, null)
   const before = '$pair$'
   const plan = denNoteSnippetAt(before, 5, undefined, { rules })
-  const stops = denNoteCustomTabstops(editor)
+  const stops = denNoteFieldStack(editor)
   const view = { state: editor.EditorState.create({ doc: before, extensions: [stops.fields, editor.EditorState.allowMultipleSelections.of(true)] }),
     dispatch(spec) { this.state = this.state.update(spec).state } }
   const contents = () => view.state.selection.ranges.map(({ from, to }) => view.state.sliceDoc(from, to))
@@ -29,7 +29,7 @@ test('manual fields advance numerically, keep edited offsets and select repeated
 })
 
 test('moving cursor out of a snippet disposes its local Tab state', () => {
-  const stops = denNoteCustomTabstops(editor)
+  const stops = denNoteFieldStack(editor)
   const view = { state: editor.EditorState.create({ doc: '$xx$', extensions: [stops.fields] }), dispatch(spec) { this.state = this.state.update(spec).state } }
   stops.insert(view, { from: 1, to: 3, text: 'A+B', fields: [[{ from: 0, to: 1 }], [{ from: 2, to: 3 }]] }, 'input.snippet')
   assert.equal(view.state.field(stops.fields).length, 1)

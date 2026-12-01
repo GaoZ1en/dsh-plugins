@@ -45,7 +45,7 @@ function layout(snapshot) {
   return state
 }
 
-test('replacement changes only the Session binding in one durable publication and survives refresh', () => {
+test('replacement changes only the Session binding in one publication and survives refresh', () => {
   const f = fixture(), { store, writes } = f
   assert.equal(store.init(catalog), true)
   const first = store.getSnapshot().activeDeskId
@@ -121,7 +121,7 @@ test('unready, invalid, unavailable, non-Session, and duplicate replacements are
   assert.equal(notifications, 0)
 })
 
-test('a denied write reports failure without changing the live or saved Session binding', () => {
+test('a denied write retains the in-memory replacement and reports that it is not yet saved', () => {
   const f = fixture(), { store, writes } = f
   store.init(catalog)
   const source = insertSession(store, store.getSnapshot().activeDeskId, 'source')
@@ -130,17 +130,18 @@ test('a denied write reports failure without changing the live or saved Session 
   store.subscribe(() => publications.push(store.getSnapshot()))
 
   f.denyWrite(true)
-  assert.equal(store.replaceSessionBoard(source, 'source', 'next'), false)
+  assert.equal(store.replaceSessionBoard(source, 'source', 'next'), true)
   const after = store.getSnapshot()
-  assert.deepEqual(after, { ...before, storageError: 'storageFailed' })
-  assert.equal(after.desks, before.desks)
+  assert.equal(after.desks[0].boards[0].sessionId, 'next')
+  assert.equal(after.storageError, 'storageFailed')
   assert.deepEqual(publications, [after])
   assert.equal(f.saved(), saved)
   assert.equal(writes.length, count)
   assert.deepEqual(f.refresh(), before)
 
+  assert.equal(store.replaceSessionBoard(source, 'source', 'other'), false, 'old binding is stale even before retry')
   f.denyWrite(false)
-  assert.equal(store.replaceSessionBoard(source, 'source', 'next'), true)
+  assert.equal(store.retryStorage(), true)
   assert.equal(store.getSnapshot().storageError, null)
   assert.equal(f.refresh().desks[0].boards[0].sessionId, 'next')
 })

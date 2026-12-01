@@ -2,21 +2,26 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import editor from '../src/vendor/note/editor.cjs'
 import { createDenNoteSource } from '../src/den-note-source.mjs'
-import { denNoteApplyChanges, denNoteProject, denNoteRawOffset, denNoteScan } from '../src/den-note-engine.mjs'
+import { denNoteProject, denNoteRawOffset, denNoteScan } from '../src/den-note-engine.mjs'
 
-test('a normalized editor projection preserves BOM, mixed endings, YAML, and wiki syntax when splicing', () => {
+test('a normalized editor projection maps mixed endings, YAML and wiki syntax to the original offsets', () => {
   const raw = '\uFEFF---\r\nname: example\r---\n# 概要\r\n[[A|reference]]\n$x+y$'
   const project = denNoteProject(raw)
   assert.equal(project.text, '---\nname: example\n---\n# 概要\n[[A|reference]]\n$x+y$')
-  assert.equal(denNoteApplyChanges(project, []), raw)
+  assert.equal(project.raw, raw)
   for (let i = 0; i < project.text.length; i++) {
     const r0 = denNoteRawOffset(project, i), r1 = denNoteRawOffset(project, i + 1)
     assert.equal(raw.slice(r0, r1).replace(/\r\n?/g, '\n'), project.text[i])
   }
-  const a = project.text.indexOf('概要'), b = project.text.indexOf('x+y')
-  assert.equal(denNoteApplyChanges(project, [{ from: a, to: a + 2, text: '结果' }, { from: b, to: b + 3, text: 'z' }]),
-    '\uFEFF---\r\nname: example\r---\n# 结果\r\n[[A|reference]]\n$z$')
-  assert.equal(denNoteApplyChanges(denNoteProject('a\r\nb\r\nc'), [{ from: 1, to: 2, text: '\n\n' }]), 'a\r\n\r\nb\r\nc')
+})
+
+test('multi-range CM edits preserve the original BOM, separator and untouched markup', () => {
+  const raw = '\uFEFF---\r\nname: example\r\n---\r\n# 概要\r\n[[A|reference]]\r\n$x+y$', f = sourceFixture(raw)
+  const text = f.view.state.doc.toString(), a = text.indexOf('概要'), b = text.indexOf('x+y')
+  assert.equal(f.change([{ from: a, to: a + 2, insert: '结果\n' }, { from: b, to: b + 3, insert: 'z' }]), true)
+  assert.deepEqual(f.writes, [raw.replace('概要', '结果\r\n').replace('x+y', 'z')])
+  assert.equal(f.undo(), true)
+  assert.equal(f.source.project.raw, raw)
 })
 
 test('the math scanner distinguishes exact formulas from YAML, code, wiki links and escapes', () => {

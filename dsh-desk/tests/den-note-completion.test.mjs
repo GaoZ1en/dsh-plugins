@@ -4,6 +4,12 @@ import editor from '../src/vendor/note/editor.cjs'
 import { createDenNoteCompletion, denNoteCompletionKeydown, denNoteCompletionPrefix } from '../src/den-note-completion.mjs'
 import { denNoteDecorations, denNoteEditing } from '../src/den-note-view.mjs'
 import { denCompileNoteSnippets } from '../src/den-note-engine.mjs'
+import { DEN_FILE_EN, DEN_FILE_ZH } from '../src/den-file-view.mjs'
+
+test('both published completion locales distinguish the editable caret from an already running request', () => {
+  assert.deepEqual([DEN_FILE_EN.noteCompletionBlocked, DEN_FILE_EN.noteCompletionBusy], ['Place the caret in editable text', 'A completion is already running'])
+  assert.deepEqual([DEN_FILE_ZH.noteCompletionBlocked, DEN_FILE_ZH.noteCompletionBusy], ['请将光标移至可编辑位置', '已有续写在生成'])
+})
 
 const turn = async () => { await Promise.resolve(); await Promise.resolve() }
 const undo = editor.historyKeymap.find(binding => binding.key === 'Mod-z').run

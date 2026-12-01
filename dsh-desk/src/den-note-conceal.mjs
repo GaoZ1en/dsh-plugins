@@ -105,7 +105,7 @@ function compactProtected(body, protect, blocked) {
   return allowedWrappers
 }
 
-export function denMathCompactProjection(source, ctx, positions = [], linewise = false, legacy = [], marks = [], vulgarFractions = false) {
+export function denMathCompactProjection(source, ctx, positions = [], linewise = false, marks = [], vulgarFractions = false) {
   if (typeof source !== 'string') return []
   const { range, pairs = [], tokens = [] } = ctx ?? {}
   const start = range?.bodyFrom, end = range?.bodyTo
@@ -141,7 +141,6 @@ export function denMathCompactProjection(source, ctx, positions = [], linewise =
   }
   const gap = (left, right) => left <= right && HSPACE.test(source.slice(left, right))
   const indexByFrom = new Map(tokens.map((t, i) => [t.from, i]))
-  const legacyStarts = new Set(indexByFrom.keys())
   const braces = new Map(), groupAt = new Map(), closeAt = new Map()
   const sizedTokens = new Set(), sizedOperands = new Set(), sizePairs = [], directional = []
   const sizedGlyph = v => {
@@ -356,8 +355,5 @@ export function denMathCompactProjection(source, ctx, positions = [], linewise =
     if (glyph !== undefined) add([{ ...span(t.from, t.to, glyph, /^\p{Script=Greek}$/u.test(glyph) ? 'variable' : 'operator'),
       ...(named(name) ? { font: 'roman' } : {}) }])
   }
-  for (const item of legacy) if (legacyStarts.has(item.from) && !sizedOperands.has(item.from)
-    && source.slice(item.from, item.to) !== '\\sqrt' && !['_', '^'].includes(source[item.from])
-    && !hits(malformed, item.from, item.to)) add([item])
   return result.sort((a, b) => a.from - b.from || a.to - b.to)
 }

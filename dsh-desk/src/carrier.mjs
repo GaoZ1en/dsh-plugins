@@ -62,7 +62,6 @@ export function createWebCarrier(host, handlers, environment = globalThis) {
   let disposed = false
   let guest
   let lease
-  let disposePromise
   let unsubscribe = () => {}
   let stopCommits = () => {}
   let readySettled = false
@@ -99,12 +98,12 @@ export function createWebCarrier(host, handlers, environment = globalThis) {
       throw error
     }
   }
-  const boot = (async () => {
+  void (async () => {
     try {
       // Keep the old personal scope to reuse process-local website storage;
       // this does not inspect cookies or promise persistence across app restarts.
       const reservation = await bridge.acquire('dsh-dots:personal-browser')
-      if (disposed) { await bridge.release(reservation.lease); reject('unavailable'); return }
+      if (disposed) { await bridge.release(reservation.lease); return }
       lease = reservation.lease
       guest = environment.document.createElement('webview')
       guest.className = 'kw-webview'
@@ -143,22 +142,15 @@ export function createWebCarrier(host, handlers, environment = globalThis) {
     async back() { await ready; if (!disposed && guest.canGoBack()) guest.goBack() },
     async forward() { await ready; if (!disposed && guest.canGoForward()) guest.goForward() },
     dispose() {
-      if (disposePromise) return disposePromise
+      if (disposed) return
       disposed = true
       clearTimeout(timeout)
       reject('unavailable')
       unsubscribe()
       stopCommits()
       guest?.remove()
-      disposePromise = (async () => {
-        await boot.catch(() => {})
-        if (lease) {
-          const retired = lease
-          lease = undefined
-          await bridge.release(retired)
-        }
-      })()
-      return disposePromise
+      // If acquire is still pending, its continuation releases that reservation instead.
+      if (lease) return bridge.release(lease)
     },
   }
 }

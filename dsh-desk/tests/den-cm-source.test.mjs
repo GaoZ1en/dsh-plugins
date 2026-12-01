@@ -11,11 +11,10 @@ import { denNoteDecorations, denNoteEditing, denNoteEnterFormula } from '../src/
 async function editor(t, raw, anchor = 0, max = Infinity) {
   const id = 'synthetic', name = 'Synthetic.md', path = '/notes/' + name
   const board = { id, kind: 'file', file: { name, type: 'note', path } }
-  let disk = raw, version = 1, granted = true, reject = false, blocked = 0, over = 0
+  let disk = raw, version = 1, reject = false, blocked = 0, over = 0
   const runtime = createDenFileRuntime({ pollMs: Infinity, autosaveMs: Infinity })
   t.after(() => runtime.dispose())
   const handle = { kind: 'file', isNativeDocument: true, name, path, async getFile() {
-    if (!granted) throw Object.assign(Error('expired'), { expired: true, code: 'fileReadFailed' })
     const bytes = Buffer.from(disk)
     return { name, size: bytes.length, lastModified: String(version), arrayBuffer: async () => bytes }
   }, async saveVersion(expected, text) {
@@ -44,7 +43,7 @@ async function editor(t, raw, anchor = 0, max = Infinity) {
   const key = k => view.state.facet(cm.keymap).flat().some(binding => binding.key === k && binding.run?.(view))
   return { source, readCurrent, view, type, key, preview, math: editing.math, doc: () => view.state.doc.toString(),
     disk: () => disk, saved: () => saved, reject: () => { reject = true }, blocked: () => blocked, over: () => over,
-    revoke: () => { granted = false; return runtime.reload(id, true) }, external: text => { disk = text; version++; return runtime.reload(id) } }
+    close: () => runtime.syncBoards([]), external: text => { disk = text; version++; return runtime.reload(id) } }
 }
 
 for (const eol of ['\r\n', '\r', '\n']) test(`CM history restores BOM and all EOF separators after replacing the whole file (${JSON.stringify(eol)})`, async t => {
@@ -102,14 +101,14 @@ test('rejected and over-limit transactions never enter CM state or undo history'
   assert.equal(e.blocked(), 1); assert.equal(e.view.state, before); assert.equal(e.key('Mod-z'), false); assert.equal(e.readCurrent().dirty, false)
 })
 
-test('stale snapshots incl. same-text grant revocation reject edit/save/quote immediately', async t => {
+test('closing a sheet retires its queued editor transaction, save and quote', async t => {
   const e = await editor(t, 'a', 1); e.type('b')
   const tr = e.view.state.update({ changes: { from: 2, insert: 'c' } })
-  assert.equal(await e.revoke(), false)
+  e.close()
   assert.equal(e.source.live(), false); assert.equal(e.view.dispatch(tr), false); assert.equal(e.source.save(), false)
   assert.equal(e.source.selection({ from: 0, to: 1 }), null)
-  assert.ok(e.source.sync(e.readCurrent())); assert.equal(e.source.editable(), false)
-  assert.equal(e.view.dispatch(tr), false); assert.equal(e.readCurrent().text, 'ab'); assert.equal(e.disk(), 'a')
+  assert.equal(e.source.sync(e.readCurrent()), false); assert.equal(e.source.editable(), false)
+  assert.equal(e.readCurrent().opened, false); assert.equal(e.disk(), 'a')
   assert.equal(e.source.sync({ ...e.readCurrent() }), false)
   e.source.dispose(); assert.equal(e.source.sync(e.readCurrent()), false); assert.equal(e.view.dispatch(tr), false)
 })

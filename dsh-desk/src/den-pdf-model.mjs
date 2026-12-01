@@ -119,7 +119,7 @@ export async function denPdfSearch(document, query, { signal, onProgress } = {})
     if (count) matches.push({ page, count })
     if (page === pages || page % 20 === 0) onProgress?.(page, pages)
   }
-  return { matches, partial: pages < document.numPages }
+  return { matches }
 }
 
 /** Retain internal named/explicit destinations, never URLs or actions. */

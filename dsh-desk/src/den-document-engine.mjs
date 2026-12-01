@@ -46,7 +46,6 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
   const targetFor = h => h?.isNativeDocument && codec.validPath(h.path) ? `local:${h.path}` : null
   const baseline = (file, payload, handle) => ({ text: payload.text, stamp: `${file.lastModified}:${file.size}`,
     version: handle?.isNativeDocument ? file.lastModified : undefined })
-  const sameBase = (a, b) => !!a && !!b && a.text === b.text && (a.version === undefined || a.version === b.version)
   function publish(r, patch) {
     if (!current(r)) return false
     const previous = r.state
@@ -101,7 +100,7 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
     r.debounce = timer
   }
   function poll(r) {
-    if (!live(r) || !selected(r) || !r.binding?.pollable || r.binding.expired || !Number.isFinite(pollMs)) { stopPoll(r); return }
+    if (!live(r) || !selected(r) || !r.binding?.pollable || !Number.isFinite(pollMs)) { stopPoll(r); return }
     watched.add(r)
     if (ticker !== null) return
     const timer = setIntervalFn(() => {
@@ -123,9 +122,8 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
     return changed
   }
   const status = b => ({ readOnly: !b?.writable, writeReady: !!b?.writable,
-    refreshable: !!b?.pollable && !b.expired,
-    boundLocalPath: b?.handle?.isNativeDocument && !b.expired && !b.closed && codec.validPath(b.handle.path) ? b.handle.path : undefined })
-  function revoke(r, b) { b.writable = false; b.expired = true; stopSave(r); stopPoll(r) }
+    refreshable: !!b?.pollable,
+    boundLocalPath: b?.handle?.isNativeDocument && !b.closed && codec.validPath(b.handle.path) ? b.handle.path : undefined })
   function closeBinding(b) {
     if (!b || b.closed) return
     b.closed = true
@@ -148,7 +146,7 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
   }
   async function refresh(r, kind = 'reload') {
     const b = r.binding
-    if (!live(r) || !visible(r) || !b || b.expired || (r.operation && !(r.operation.kind === 'poll' && kind !== 'poll'))) return false
+    if (!live(r) || !visible(r) || !b || (r.operation && !(r.operation.kind === 'poll' && kind !== 'poll'))) return false
     const op = begin(r, kind)
     const quiet = kind === 'poll'
     if (!quiet) publish(r, { loading: true, error: undefined })
@@ -186,8 +184,7 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
         // A version changing between stat and read did not yield any text to
         // compare. A background check can try again without alarming the user.
         if (quiet && b.handle?.isNativeDocument && e?.code === 'fileConflict') { finishQuiet(); return false }
-        if (e?.expired) revoke(r, b)
-        finish(r, op, { ...status(b), missing: !!e?.missing, error: e?.code ?? 'fileReadFailed' })
+        finish(r, op, { missing: !!e?.missing, error: e?.code ?? 'fileReadFailed' })
       }
       return false
     } finally {
@@ -213,9 +210,8 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
       publish(r, { error: 'fileMismatch' }); return reject()
     }
     const target = targetFor(handle)
-    const regrant = !!(r.state.dirty && r.state.readOnly && target && targetFor(r.binding?.handle) === target)
     if (r.recovering && (!target || target !== r.recovering.target)) { publish(r, { error: 'fileMismatch' }); return reject() }
-    if (r.state.dirty && !r.recovering && !regrant) return reject()
+    if (r.state.dirty && !r.recovering) return reject()
     let old = r.binding
     const op = begin(r, 'bind')
     op.candidate = candidate
@@ -227,9 +223,9 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
         if (!registered?.path) throw issue('fileMismatch')
         op.commitKey = keyFor(r.id, registered)
         if (grant.persist() !== true || !owns(r, op)) throw issue('filePathNotStored')
-        r.meta = meta = registered // Durable identity is now independent of I/O.
+        r.meta = meta = registered // The chosen sheet identity is independent of I/O.
         r.binding = null; dropCache(old); void closeBinding(old); old = null
-        if (!r.recovering && !regrant) {
+        if (!r.recovering) {
           r.base = null
           publish(r, { ...meta, ...status(null), opened: false, bytes: undefined, text: '' })
         }
@@ -259,13 +255,14 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
       if (op.revision !== r.revision) throw issue('fileMismatch')
       // Restore a draft only to its original editor target. Changed disk
       // contents never replace that draft or receive an automatic write.
-      const preserve = r.recovering || regrant
-      const conflict = preserve && (r.state.conflict || !sameBase(r.base, next))
+      const preserve = r.recovering
+      const conflict = preserve && r.base.text !== next.text
       op.candidate = null
       r.binding = candidate
       r.recovering = null
       const hidden = !visible(r)
-      if (!preserve || !conflict) r.base = hidden ? null : next
+      if (!conflict) r.base = hidden ? null : next
+      else if (r.base.version === next.version) r.base = { text: r.base.text } // These known-different bytes cannot share a trusted token.
       const patch = preserve ? { dirty: true, conflict: !!conflict } : hidden ? { bytes: undefined, dirty: false, conflict: false }
         : { ...payload, dirty: false, conflict: false }
       finish(r, op, { ...r.meta, path: r.meta.path ?? r.meta.source?.path ?? r.meta.name, ...status(candidate), ...patch, bindingGeneration: op.generation, recoveryPending: false, opened: !hidden, suspended: hidden,
@@ -305,34 +302,20 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
       let nextVersion
       try {
         if (!owns(r, op)) return false
-        if (typeof base?.version !== 'string' || typeof h.saveVersion !== 'function') throw issue('fileWriteDenied')
+        if (typeof base?.version !== 'string') throw issue(retry ? 'fileConflict' : 'fileWriteDenied')
         let token = base.version
-        const observe = async () => {
-          // Confirm the exact on-disk bytes. A stat token alone is never a new write baseline.
-          const file = await h.getFile()
-          return baseline(file, await codec.read(file, 'note'), h)
-        }
-        if (!automatic) {
-          const observed = await observe()
-          if (!owns(r, op) || !live(r)) return false
-          if (observed.text === draft) nextVersion = observed.version
-          else if (observed.text !== base.text) throw issue('fileConflict')
-          else {
-            r.base = observed
-            token = observed.version
-            if (r.revision !== op.revision) {
-              finish(r, op, { dirty: r.state.text !== observed.text, conflict: false }); schedule(r); return false
-            }
-          }
-        }
-        for (let attempt = 0; nextVersion === undefined; attempt++) {
+        for (let attempt = 0; ; attempt++) {
           try {
             nextVersion = await h.saveVersion(token, draft)
             if (typeof nextVersion !== 'string' || !nextVersion) throw issue('fileWriteDenied')
+            break
           } catch (error) {
             if (error?.code !== 'fileConflict' || !live(r) || !owns(r, op)) throw error
             let observed
-            try { observed = await observe() } catch (e) { throw e?.code === 'fileConflict' ? issue('fileBusy') : e }
+            try {
+              const file = await h.getFile()
+              observed = baseline(file, await codec.read(file, 'note'), h)
+            } catch (e) { throw e?.code === 'fileConflict' ? issue('fileBusy') : e }
             if (!owns(r, op) || !live(r)) throw error
             if (observed.text === draft) { nextVersion = observed.version; break } // already saved
             if (observed.text !== base.text) throw error // includes BOM and line endings
@@ -352,10 +335,9 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
         return true
       } catch (e) {
         if (owns(r, op)) {
-          if (e?.expired) revoke(r, b)
           // A write can fail after newer input returned to the *old* baseline.
           // Disk is now unverified: the apparent clean ABA revision is a draft.
-          finish(r, op, { ...status(b), dirty: true, conflict: retry || e?.code === 'fileConflict', error: e?.code ?? 'fileWriteDenied' })
+          finish(r, op, { dirty: true, conflict: retry || e?.code === 'fileConflict', error: e?.code ?? 'fileWriteDenied' })
         }
         return false
       }
@@ -417,7 +399,7 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
       if (key && (recovery.get(b.id)?.key === key || recovery.has(key))) record(b)
     }
   }
-  function dispose(park, carryDraft) {
+  function dispose() {
     if (disposal) return disposal
     lifecycle = 'draining'
     let resolve
@@ -428,23 +410,18 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
       const busyRead = !!r.operation && !saving
       if (saving) await saving
       else abandon(r)
-      if ((park || recovery || carryDraft) && !busyRead && r.state.dirty && !r.state.error && !r.state.conflict && r.binding?.writable) await save(r.id, true, true)
-      const board = { id: r.id, kind: 'file', file: r.meta }, b = r.binding
-      let parked = false
+      if (recovery && !busyRead && r.state.dirty && !r.state.error && !r.state.conflict && r.binding?.writable) await save(r.id, true, true)
+      const b = r.binding
       try {
-        if (r.state.dirty && r.base && (recovery || carryDraft)) {
+        if (recovery && r.state.dirty && r.base) {
           const payload = Object.freeze({ format: 1, key: keyFor(r.id, r.meta), target: r.recovering?.target ?? targetFor(b?.handle),
             text: r.state.text, baseline: r.base.text, version: r.base.version, conflict: !!r.state.conflict })
           // Never replace a different identity's parked payload, even if a
           // fallback ledger reused the sheet id. The composite slot is exact.
-          if (recovery) recovery.set(recovery.has(r.id) ? payload.key : r.id, payload)
-          await carryDraft?.(board, payload)
-        } else if (park && b && !busyRead && !r.state.dirty && !r.state.conflict && (r.state.opened || r.state.suspended)) {
-          parked = park(board, { handle: b.handle, release: b.release }) === true
+          recovery.set(recovery.has(r.id) ? payload.key : r.id, payload)
         }
       } finally {
-        if (parked) r.binding = null
-        else await closeBinding(b)
+        await closeBinding(b)
         remove(r)
       }
     })

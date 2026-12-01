@@ -1,7 +1,6 @@
 import { DEN_SUITE_DEFAULTS, DEN_SUITE_MACROS, DEN_SUITE_VARIABLES } from './den-note-suite-defaults.mjs'
 
-// Editor offsets use UTF-16 with LF. Store the original BOM and each line
-// separator independently, and splice only the changed source ranges.
+// Map LF-normalized UTF-16 editor positions back to the original source.
 export function denNoteProject(raw) {
   const bom = raw.startsWith('\uFEFF') ? 1 : 0
   const source = raw.slice(bom)
@@ -22,21 +21,6 @@ export function denNoteRawOffset(project, position) {
     else hi = mid
   }
   return position + project.offsets[lo][1]
-}
-
-export function denNoteApplyChanges(project, changes) {
-  let result = '', mark = 0
-  const rememberedEol = /\r\n|\r|\n/g
-  const firstEol = project.raw.match(rememberedEol)?.[0] ?? '\n'
-  for (const { from, to, text } of changes) {
-    const a = denNoteRawOffset(project, from), b = denNoteRawOffset(project, to)
-    if (a < mark || a > b) throw RangeError('unordered note changes')
-    const old = project.raw.slice(a, b).match(rememberedEol) ?? []
-    let index = 0
-    result += project.raw.slice(mark, a) + text.replace(/\r\n|\r|\n/g, () => old[index++] ?? old.at(-1) ?? firstEol)
-    mark = b
-  }
-  return result + project.raw.slice(mark)
 }
 
 // Keep source offsets and snippet scopes for every formula, but never hand an
@@ -959,10 +943,4 @@ export function denNoteTypedSnippet(text, from, to, entered, rules, scope, { pat
   }
   const plan = denNoteSnippetAt(local.text, from - local.origin + entered.length, local.scan, { rules, mode: 'auto', path })
   return plan && plan.from + local.origin <= from ? { ...plan, from: plan.from + local.origin, to: plan.to + local.origin - entered.length } : null
-}
-
-/** A passive Tab-out only at the end of a complete single-line formula. */
-export function denNoteMathTabOut(position, scope) {
-  const math = scope.math.find(span => span.kind === 'inline' && span.bodyTo === position)
-  return math?.to ?? null
 }

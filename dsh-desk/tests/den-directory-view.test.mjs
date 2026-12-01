@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createDenDirectoryTasks } from '../src/den-directory-view.mjs'
+import { createDenDirectoryTasks, createDenDirectoryView } from '../src/den-directory-view.mjs'
+import { denPickWorkspaceDirectory } from '../src/den-create-workspace.mjs'
+import { createComponentHarness, nodes } from './support/dialog-component.mjs'
 
 function deferred() {
   let resolve, reject
@@ -96,4 +98,85 @@ test('unmount discards queued and in-flight scans; a prior abort cannot start a 
   const aborted = scans(createDenDirectoryTasks(AbortSignal.abort()))
   await aborted.start(undefined).done
   assert.deepEqual(aborted.calls, [])
+})
+
+const turn = () => new Promise(resolve => setImmediate(resolve))
+
+test('manual Open submits the exact absolute path to Host after a list error; denial stays in the same form', async t => {
+  const owner = new AbortController(), scans = [], writes = []
+  const { React, mount } = createComponentHarness()
+  const Directory = createDenDirectoryView(React)
+  let view
+  const result = denPickWorkspaceDirectory({ supportsNative: false, signal: owner.signal,
+    createWorkspace(input) { const reply = deferred(); writes.push({ input, reply }); return reply.promise },
+    commitFallback({ signal, commit }) {
+      return new Promise(onPick => {
+        const dialog = { open: false, showModal() { this.open = true }, close() { this.open = false }, contains: () => true, ownerDocument: {} }
+        view = mount(Directory, { request: { signal, onPick, onCommit: commit }, t: key => key,
+          listDirectory(path) { scans.push(path); throw Error('cannot read directory listing') }, createDirectory: assert.fail,
+        }, tree => { if (tree) tree.props.ref.current = dialog })
+      })
+    },
+  })
+  t.after(() => { owner.abort(); view.unmount() })
+  const button = text => nodes(view.tree, n => n.type === 'button' && n.children[0] === text)[0].props
+  const input = () => nodes(view.tree, n => n.props['aria-label'] === 'directoryPath' && n.type === 'input')[0].props
+  const change = path => { input().onChange({ target: { value: path } }); view.render() }
+  const submit = () => nodes(view.tree, n => n.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  const alerts = () => nodes(view.tree, n => n.props.role === 'alert').flatMap(n => n.children)
+  await turn(); view.render()
+  assert.deepEqual(alerts(), ['directoryReadFailed'])
+  for (const path of ['relative/path', 'D:relative', '/bad\0path']) {
+    change(path); assert.equal(button('open').disabled, true)
+  }
+  for (const path of ['D:\\workspace', '\\\\server\\share\\workspace', '/usable/workspace ']) {
+    change(path); assert.equal(button('open').disabled, false); assert.equal(button('directoryNew').disabled, true)
+  }
+  input().onCompositionStart(); submit(); await turn()
+  assert.equal(writes.length, 0)
+  input().onCompositionEnd()
+  const open = button('open').onClick
+  open(); open(); await turn(); view.render()
+  assert.equal(button('open').disabled, true)
+  assert.deepEqual(writes.map(({ input }) => input), [{ path: '/usable/workspace ' }])
+  writes[0].reply.reject(Error('Workspace access denied by Host')); await turn(); view.render()
+  assert.deepEqual(alerts(), ['Workspace access denied by Host'])
+  assert.equal(input().value, '/usable/workspace ')
+  assert.equal(button('open').disabled, false)
+  change('/accepted/workspace'); submit(); await turn()
+  assert.deepEqual(writes.map(({ input }) => input), [{ path: '/usable/workspace ' }, { path: '/accepted/workspace' }])
+  assert.deepEqual(scans, [undefined], 'Open does not implicitly browse the typed path')
+  const workspace = { workspaceId: 'created', path: '/accepted/workspace' }
+  writes[1].reply.resolve(workspace)
+  assert.equal(await result, workspace)
+  assert.equal(view.render(), null)
+})
+
+test('Go can browse independently; a pending scan cannot replace the typed Open destination with the previous listing', async t => {
+  const { React, mount } = createComponentHarness(), list = deferred(), submit = deferred()
+  const scans = [], paths = [], picks = [], owner = new AbortController()
+  const first = { path: '/listed', crumbs: [], entries: [] }
+  const dialog = { showModal() {} }
+  const view = mount(createDenDirectoryView(React), { request: { signal: owner.signal,
+    onCommit(path) { paths.push(path); return submit.promise }, onPick: result => picks.push(result) },
+    listDirectory(path, signal) { scans.push({ path, signal }); return path ? list.promise : first },
+    createDirectory: assert.fail, t: key => key,
+  }, tree => { if (tree) tree.props.ref.current = dialog })
+  t.after(() => { owner.abort(); view.unmount() })
+  const button = text => nodes(view.tree, n => n.type === 'button' && n.children[0] === text)[0].props
+  const input = () => nodes(view.tree, n => n.type === 'input')[0].props
+  await turn(); view.render()
+  assert.equal(button('directoryNew').disabled, false)
+  input().onChange({ target: { value: '/typed' } }); view.render()
+  assert.equal(button('directoryNew').disabled, true)
+  button('directoryGo').onClick(); await turn(); view.render()
+  assert.deepEqual(scans.map(scan => scan.path), [undefined, '/typed'])
+  assert.equal(button('open').disabled, false)
+  button('open').onClick(); await turn()
+  assert.deepEqual(paths, ['/typed'])
+  assert.equal(scans[1].signal.aborted, true)
+  list.resolve({ ...first, path: '/stale' }); await turn(); view.render()
+  assert.equal(input().value, '/typed')
+  button('cancel').onClick(); submit.resolve('late'); await turn()
+  assert.deepEqual(picks, [null])
 })

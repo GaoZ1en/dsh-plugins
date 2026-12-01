@@ -1,6 +1,6 @@
 {
   "name": "@koishi/dsh-desk",
-  "version": "0.28.2-public.1",
+  "version": "0.29.0-public.1",
   "description": "Spatial desks for Sessions, browsing, terminals, Markdown notes and local PDFs.",
   "type": "module",
   "license": "MIT",

@@ -15,13 +15,12 @@ test('workspace order normalizes IDs, appends host newcomers, filters stale IDs 
   assert.throws(() => api.workspaceOrderIds({ ids: ['a'] }))
 })
 
-test('top/up/down/reset use exact workspace IDs and preserve unrelated live entries', () => {
+test('top/up/down use exact workspace IDs and preserve unrelated live entries', () => {
   assert.deepEqual(api.moveWorkspace(host, ['c', 'gone'], 'a', 'top'), ['a', 'c', 'b'])
   assert.deepEqual(api.moveWorkspace(host, ['c', 'gone'], 'a', 'up'), ['c', 'a', 'b'])
   assert.deepEqual(api.moveWorkspace(host, ['c'], 'c', 'down'), ['b', 'c', 'a'])
   assert.deepEqual(api.moveWorkspace(host, [], 'b', 'up'), ['b', 'a', 'c'])
   assert.deepEqual(api.moveWorkspace(host, [], 'c', 'down'), ['b', 'a', 'c'])
-  assert.deepEqual(api.moveWorkspace(host, ['c'], 'c', 'reset'), [])
   assert.throws(() => api.moveWorkspace(host, [], '/not/an/id/a', 'top'))
   assert.throws(() => api.moveWorkspace(host, [], 'a', 'remote-reorder'))
 })
@@ -64,7 +63,8 @@ test('write failure is transactional, reports short error state, and can retry w
   assert.deepEqual(store.getSnapshot(), { ids: ['c', 'a'], error: true })
   assert.equal(env.data.get(api.WORKSPACE_ORDER_KEY), '["c","a"]')
   assert.equal(store.change(host, 'c', 'reset'), false)
-  assert.deepEqual(store.getSnapshot().ids, ['c', 'a'])
+  assert.deepEqual(store.getSnapshot(), { ids: ['c', 'a'], error: true })
+  assert.equal(env.data.get('dsh.tab.view.v2'), 'untouched')
   env.setWriteFails(false)
   assert.equal(store.change(host, 'b', 'top'), true)
   assert.deepEqual(store.getSnapshot(), { ids: ['b', 'c', 'a'], error: false })
@@ -74,7 +74,7 @@ test('write failure is transactional, reports short error state, and can retry w
   assert.equal(calls, 3)
 })
 
-test('read failure or corrupt data never overwrites saved order, and each write rebases current storage', () => {
+test('moves rebase on readable storage, but reset replaces even corrupt order', () => {
   const env = memory(['c', 'a'])
   env.setReadFails(true)
   const store = api.createWorkspaceOrderStore(() => env.storage)
@@ -86,9 +86,13 @@ test('read failure or corrupt data never overwrites saved order, and each write 
   assert.equal(store.change(host, 'c', 'up'), true)
   assert.deepEqual(store.getSnapshot().ids, ['a', 'c', 'b'])
   env.data.set(api.WORKSPACE_ORDER_KEY, '{bad')
-  assert.equal(store.change(host, 'a', 'reset'), false)
+  assert.equal(store.change(host, 'a', 'down'), false)
   assert.equal(env.data.get(api.WORKSPACE_ORDER_KEY), '{bad')
   assert.deepEqual(store.getSnapshot(), { ids: ['a', 'c', 'b'], error: true })
+  assert.equal(store.change(host, 'a', 'reset'), true)
+  assert.equal(env.data.get(api.WORKSPACE_ORDER_KEY), '[]')
+  assert.deepEqual(store.getSnapshot(), { ids: [], error: false })
+  assert.equal(env.data.get('dsh.tab.view.v2'), 'untouched')
   const unavailable = api.createWorkspaceOrderStore(() => { throw Error('disabled') })
   assert.equal(unavailable.getSnapshot().error, true)
   assert.equal(unavailable.change(host, 'a', 'top'), false)

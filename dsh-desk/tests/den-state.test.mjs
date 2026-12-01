@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createDenState, DEN_DEFAULT_BOARD_WIDTH, DEN_STORAGE_KEY } from '../src/den-state.mjs'
+import { createDenState, denActiveFileSheet, DEN_DEFAULT_BOARD_WIDTH, DEN_STORAGE_KEY } from '../src/den-state.mjs'
 
 const SESSION_V2 = 'dsh.tab.view.v2'
 const SESSION_V1 = 'dsh.tab.openSessions.v1'
@@ -43,8 +43,8 @@ test('file layout keeps sanitized metadata and reading position, not file bytes 
   assert.equal(store.insertBoard(start, { kind: 'file', file: { ...noteMeta, source: { kind: 'workspace', path: '../Notes.md', sessionId: 's1' } } }), null)
   const note = store.insertBoard(start, { kind: 'file', file: { ...noteMeta, text: 'never save' } })
   assert.ok(pdf && note)
-  assert.deepEqual(board(store, pdf).file, { name: 'Article.pdf', type: 'pdf', source, page: 5, zoom: 1.1 })
-  assert.deepEqual(board(store, note).file, noteMeta)
+  assert.deepEqual(denActiveFileSheet(board(store, pdf)).file, { name: 'Article.pdf', type: 'pdf', source, page: 5, zoom: 1.1 })
+  assert.deepEqual(denActiveFileSheet(board(store, note)).file, noteMeta)
   const before = writes.length
   assert.equal(store.updateFile(pdf, { page: -1 }), false)
   assert.equal(store.updateFile(pdf, { zoom: Infinity }), false)
@@ -54,7 +54,7 @@ test('file layout keeps sanitized metadata and reading position, not file bytes 
   assert.equal(store.updateFile(pdf, { page: 8, source: { kind: 'workspace', sessionId: 's2', path: 'other/Article.pdf' } }), true)
   assert.equal(desk(store).activeBoardId, note)
   assert.equal(desk(store).anchorId, note)
-  assert.deepEqual(board(store, pdf).file, { name: 'Article.pdf', type: 'pdf', source, page: 8, zoom: 1.1 })
+  assert.deepEqual(denActiveFileSheet(board(store, pdf)).file, { name: 'Article.pdf', type: 'pdf', source, page: 8, zoom: 1.1 })
   assert.equal(store.setBoardPinned(pdf, true), true)
   assert.equal(store.closeBoard(pdf), false)
   const dest = store.createDesk('Reading')
@@ -70,7 +70,7 @@ test('file layout keeps sanitized metadata and reading position, not file bytes 
   assert.deepEqual(board(restored, note), board(store, note))
 })
 
-test('default desk exists while waiting; migration waits for authoritative catalog and preserves old keys', () => {
+test('initial migration uses the authoritative catalog when available and preserves old keys', () => {
   const initial = {
     [SESSION_V2]: JSON.stringify({ tabs: ['s2', 'missing', 's1', 's1', 'archived'], pinned: ['s1', 'missing'] }),
     [SESSION_V1]: JSON.stringify(['older']),
@@ -83,8 +83,6 @@ test('default desk exists while waiting; migration waits for authoritative catal
   const pre = store.getSnapshot()
   assert.equal(pre.ready, false)
   assert.equal(desk(store).name, '工作台')
-  assert.equal(store.init({ ready: false, sessionIds: ['s1'] }), false)
-  assert.equal(store.init({ ready: true }), false)
   assert.equal(store.createDesk('Too early'), null)
   assert.equal(store.getSnapshot(), pre)
   assert.deepEqual(reads, [])
@@ -102,6 +100,43 @@ test('default desk exists while waiting; migration waits for authoritative catal
   assert.equal(JSON.stringify(saved).includes('/secret'), false)
   store.init(ready(['s1', 's2', 's3'], { legacySessions: ['s3'], legacyPins: ['web:new'] }))
   assert.deepEqual(writes, [DEN_STORAGE_KEY])
+})
+
+test('unknown membership keeps valid saved Session IDs through local edits until a real catalog can reconcile', () => {
+  const raw = { version: 1, activeDeskId: 'saved', desks: [{ id: 'saved', name: 'Saved', boards: [
+    { id: 'keep', kind: 'session', sessionId: 's1' }, { id: 'duplicate', kind: 'session', sessionId: 's1' },
+    { id: 'bad', kind: 'session', sessionId: ' padded' }, { id: 'old', kind: 'session', sessionId: 'archived' },
+    { id: 'gone', kind: 'session', sessionId: 'deleted' }, { id: 'note', kind: 'file', file: { name: 'Local.md', type: 'note', path: '/docs/Local.md' } },
+    { id: 'web', kind: 'web', sheets: [{ id: 'page', url: 'https://example.test/' }] },
+  ] }] }
+  const { store, entries } = fixture({ [DEN_STORAGE_KEY]: JSON.stringify(raw) })
+  assert.ok(store.init({ ready: false, sessionIds: [] }))
+  assert.equal(store.sessionConfirmed('s1'), false)
+  assert.ok(store.createDesk('Offline work'))
+  assert.equal(store.insertBoard('saved', { kind: 'session', sessionId: 's2' }), null)
+  assert.deepEqual(persisted(entries).desks[0].boards.map(b => b.id), ['keep', 'old', 'gone', 'note', 'web'])
+  assert.equal(denActiveFileSheet(board(store, 'note')).file.path, '/docs/Local.md')
+  assert.equal(board(store, 'web').sheets[0].url, 'https://example.test/')
+  assert.equal(store.reconcile({ ready: true }), false, 'a missing ID list is not confirmed empty')
+  assert.ok(store.reconcile(ready(['s1', 'archived'], { archivedSessionIds: ['archived'] })))
+  assert.deepEqual(desk(store, 'saved').boards.map(b => b.id), ['keep', 'note', 'web'])
+  assert.equal(store.sessionConfirmed('s1'), true)
+  assert.ok(store.reconcile(ready([])))
+  assert.deepEqual(desk(store, 'saved').boards.map(b => b.id), ['note', 'web'])
+})
+
+test('confirming an unresolved Session notifies its pane without writing the layout', () => {
+  const { store, writes } = fixture({ [SESSION_V1]: JSON.stringify(['s1']) })
+  store.init({ ready: false })
+  assert.equal(desk(store).boards[0].sessionId, 's1')
+  const before = writes.length, confirmations = []
+  store.subscribe(() => confirmations.push(store.sessionConfirmed('s1')))
+  store.reconcile(ready(['s1']))
+  store.reconcile({ ready: false })
+  assert.equal(store.sessionConfirmed('s1'), true, 'a transient catalog failure need not unmount a confirmed pane')
+  store.reconcile(ready(['s1']))
+  assert.deepEqual(confirmations, [true])
+  assert.equal(writes.length, before)
 })
 
 test('an existing blank layout never gets legacy content; v1 Session seeds are fallback only', () => {

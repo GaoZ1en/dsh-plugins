@@ -8,7 +8,6 @@ export function orderedWorkspaceIds(items, saved) {
   return [...saved.filter((id) => host.includes(id)), ...host.filter((id) => !saved.includes(id))]
 }
 export function moveWorkspace(items, saved, id, action) {
-  if (action === 'reset') return []
   const ids = orderedWorkspaceIds(items, saved)
   const index = ids.indexOf(id)
   if (index < 0) throw new Error('workspace-missing')
@@ -36,8 +35,7 @@ export function createWorkspaceOrderStore(storage) {
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
     change(items, id, action) {
       try {
-        // Re-read before every transaction; a read failure must not overwrite existing order.
-        const next = moveWorkspace(items, read(), id, action)
+        const next = action === 'reset' ? [] : moveWorkspace(items, read(), id, action)
         storage().setItem(WORKSPACE_ORDER_KEY, JSON.stringify(next))
         publish(next, false)
         return true

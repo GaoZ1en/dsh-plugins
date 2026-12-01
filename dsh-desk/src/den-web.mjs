@@ -398,6 +398,14 @@ export function createDenWebUI(React, { workspace, actions }, env = globalThis.w
       if (ok) setPinEdit(false)
     }
     const status = failure?.coreId === coreId ? translate(failure.key) : current?.error ?? snapshot.storageError
+    const retry = () => {
+      setFailure(null)
+      if (snapshot.pinCatalogReady === false) try {
+        workspace.ensurePinCatalog()
+        if (!current && workspace.getSnapshot().tabs.some(tab => tab.id === coreId)) actions.requestSheet(board.id, sheet.id)
+      } catch { /* The current read error is in the snapshot; page reload is independent. */ }
+      if (current?.error) return onAction('reload')
+    }
     const reveal = () => {
       setHovered(true)
       if (!env || revealFrame.current !== null) return
@@ -442,12 +450,12 @@ export function createDenWebUI(React, { workspace, actions }, env = globalThis.w
           typeof actions.pinSheet === 'function' && typeof actions.unpinSheet === 'function'
             ? button(translate(pin ? 'denWebUnpin' : 'denWebPin'), translate(pin ? 'denWebUnpin' : 'denWebPin'),
               () => perform(() => pin ? actions.unpinSheet(board.id, sheet.id) : actions.pinSheet(board.id, sheet.id)),
-              { disabled: !sheet || !availableUrl }) : null,
+              { disabled: !sheet || (!pin && !availableUrl) }) : null,
           pin ? button(translate('denWebEditPin'), translate('denWebEditPin'), () => setPinEdit(value => !value), { 'aria-expanded': pinEdit }) : null,
           options && pin && pinEdit ? h(PinForm, { key: coreId, active: current, onSave, onCancel: () => setPinEdit(false), t: translate }) : null),
         current?.loading ? h('div', { className: 'den-web-progress', role: 'progressbar', 'aria-label': translate('denWebLoading') }) : null),
       status ? h('div', { className: 'den-web-status', role: 'alert' }, h('span', { title: status }, status),
-        current?.error ? button(translate('denWebRetry'), translate('denWebRetry'), () => onAction('reload')) : null) : null,
+        current?.error || snapshot.pinCatalogReady === false ? button(translate('denWebRetry'), translate('denWebRetry'), retry) : null) : null,
       h('div', { className: 'den-web-viewport', ref: placeholder }))
   }
 

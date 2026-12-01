@@ -111,7 +111,7 @@ test('search uses selectable PDF text across runs/lines, on all pages with cance
     assert.equal(page, ++loaded)
     return { async getTextContent() { return { items: [{ str: page === 2 ? 'constraint algebra plus constraint algebra' : page === 1049 ? 'algebra' : '' }] } } }
   } }
-  assert.deepEqual(await denPdfSearch(doc, 'algebra'), { matches: [{ page: 2, count: 2 }, { page: 1049, count: 1 }], partial: false })
+  assert.deepEqual(await denPdfSearch(doc, 'algebra'), { matches: [{ page: 2, count: 2 }, { page: 1049, count: 1 }] })
   assert.equal(loaded, 1050)
   assert.equal(denPdfCountMatches('a'.repeat(256) + 'y', 'a'.repeat(256) + 'x'), 0)
   const abort = new AbortController()

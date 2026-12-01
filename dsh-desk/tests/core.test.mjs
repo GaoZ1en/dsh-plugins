@@ -182,10 +182,14 @@ test('save failure reports an error without applying an unsaved pin edit', async
   const saved = pinnedStorage()
   const f = fixture({ storage: saved })
   const id = f.api.getSnapshot().tabs[0].id
+  const write = saved.setItem
   saved.setItem = () => { throw Error('quota') }
   assert.throws(() => f.api.updatePinned(id, { title: 'Unsaved', startUrl: 'example.com' }), /storageFailed/)
   assert.equal(f.api.getSnapshot().tabs[0].title, savedPin.title)
   assert.equal(f.api.getSnapshot().storageError, 'storageFailed')
+  saved.setItem = write
+  f.api.updatePinned(id, { title: 'Recovered', startUrl: 'example.com' })
+  assert.equal(pins(f)[0].title, 'Recovered'); assert.equal(f.api.getSnapshot().storageError, null)
   await f.api.dispose()
 })
 
@@ -193,7 +197,39 @@ test('corrupt config is surfaced and is not silently overwritten', async () => {
   const saved = storage('{broken')
   const f = fixture({ storage: saved })
   assert.equal(f.api.getSnapshot().storageError, 'configInvalid')
+  const id = await f.api.open('new.test')
+  assert.throws(() => f.api.pin(id), /configInvalid/)
+  assert.throws(() => f.api.reorderPinned([]), /configInvalid/)
   assert.equal(saved.getItem(WEB_STORAGE_KEY), '{broken')
+  saved.setItem(WEB_STORAGE_KEY, pinnedStorage().getItem(WEB_STORAGE_KEY))
+  f.api.pin(id)
+  assert.deepEqual(pins(f).map(p => p.id), [savedPin.id, id]); assert.equal(f.api.getSnapshot().pinCatalogReady, true)
+  await f.api.dispose()
+})
+
+for (const operation of ['pin', 'unpin', 'update']) test(`first ${operation} after a failed catalog read preserves the live carrier`, async () => {
+  const saved = pinnedStorage(), read = saved.getItem
+  let denied = true
+  saved.getItem = key => { if (key === WEB_STORAGE_KEY && denied) throw Error('unavailable'); return read(key) }
+  const f = fixture({ storage: saved })
+  const id = f.api.restoreSheet(savedPin.id, 'example.test/from-layout')
+  f.api.activate(id); f.api.attach(id, {}); await settle()
+  const guest = f.carriers[0], position = 'https://example.test/current'
+  guest.handlers.onState({ url: position, title: 'Live title', loading: false }); guest.handlers.onCommitted(position)
+  const next = await f.api.open('new.test')
+  assert.equal(f.api.getSnapshot().pinCatalogReady, false); assert.equal(f.api.getSnapshot().storageError, 'storageFailed')
+  denied = false
+  if (operation === 'pin') f.api.pin(next)
+  if (operation === 'unpin') f.api.unpin(id)
+  if (operation === 'update') f.api.updatePinned(id, { title: 'Revised', startUrl: 'example.test/new-home' })
+  const { tabs, pinCatalogReady, storageError } = f.api.getSnapshot(), tab = tabs.find(t => t.id === id)
+  assert.equal(pinCatalogReady, true); assert.equal(storageError, null)
+  assert.deepEqual(tabs.map(t => t.id), [id, next]); assert.equal(tab.url, position); assert.equal(tab.requested, true)
+  assert.equal(f.carriers.length, 1); assert.equal(guest.disposals, 0)
+  const expected = operation === 'unpin' ? [] : operation === 'update' ? [{ ...savedPin, title: 'Revised', startUrl: 'https://example.test/new-home' }]
+    : [savedPin, { id: next, title: 'new.test', startUrl: 'https://new.test/' }]
+  assert.deepEqual(pins(f), expected)
+  guest.handlers.onState({ url: position + '/still-live' }); assert.equal(f.api.getSnapshot().tabs[0].url, position + '/still-live')
   await f.api.dispose()
 })
 
