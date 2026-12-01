@@ -387,7 +387,7 @@ test('global settings keeps retry available after a failed initial read without 
   ui.render('SmartGroupsSettings', props); ui.effects(); await settle(); let tree = ui.render('SmartGroupsSettings', props); assert.ok(button(tree, '重新加载设置')); assert.ok(!flatten(tree).some(node => node.type === ui.components.Settings)); fail = false; button(tree, '重新加载设置').props.onClick(); ui.render('SmartGroupsSettings', props); ui.effects(); await settle(); tree = ui.render('SmartGroupsSettings', props); assert.equal(typeof component(tree, ui.components.Settings).props.onReload, 'function'); assert.ok(!flatten(tree).some(node => node.props?.['data-smart-action'] === '重新加载设置')); assert.equal(calls.length, 4); ui.dispose();
 });
 
-test('global Save is explicit confirmation with exact model, numeric validation and captured revision but no declaration gate', async () => {
+test('global Save is explicit confirmation with exact model, numeric validation and latest loaded revision but no declaration gate', async () => {
   const ui = harness(), saves = [], config = globalFixture(7), props = { config, providers: catalogFixture(), onSave: async payload => saves.push(payload) };
   let tree = ui.render('Settings', props); assert.equal(button(tree, '保存设置').props.disabled, true); submit(tree); assert.deepEqual(saves, []);
   input(tree, '服务商').props.onChange({ target: { value: 'p' } }); tree = ui.render('Settings', props); assert.equal(input(tree, '模型').props.value, ''); input(tree, '模型').props.onChange({ target: { value: 'm' } });
@@ -396,8 +396,20 @@ test('global Save is explicit confirmation with exact model, numeric validation 
   input(tree, '每日整理额度').props.onChange({ target: { value: '0' } }); tree = ui.render('Settings', props); assert.equal(button(tree, '保存设置').props.disabled, true); submit(tree); assert.deepEqual(saves, []);
   input(tree, '每日整理额度').props.onChange({ target: { value: '23' } }); props.busy = true; tree = ui.render('Settings', props); submit(tree); assert.deepEqual(saves, []);
   props.busy = false; props.config = globalFixture(8); tree = ui.render('Settings', props); assert.equal(button(tree, '保存设置').props.disabled, false); submit(tree); await settle();
-  assert.deepEqual(saves, [{ expectedRevision: 7, settings: { ...config.settings, provider: 'p', model: 'm', dailyLimit: 23 }, confirmed: true }]); assert.ok(!('enabled' in saves[0].settings)); assert.ok(!('workspaceId' in saves[0]));
+  assert.deepEqual(saves, [{ expectedRevision: 8, settings: { ...config.settings, provider: 'p', model: 'm', dailyLimit: 23 }, confirmed: true }]); assert.ok(!('enabled' in saves[0].settings)); assert.ok(!('workspaceId' in saves[0]));
   assert.ok(!flatten(tree).some(node => node.type === ui.components.InlinePanel)); ui.dispose();
+});
+
+test('a locally edited model stays paired with its provider; converged edits follow subsequent refreshes', () => {
+  const ui = harness(), config = globalFixture(1), providers = catalogFixture();
+  Object.assign(config.settings, { provider: 'p', model: 'm' }); providers[0].models.push({ id: 'm2' });
+  const props = { config, providers }, render = () => { const tree = ui.render('Settings', props); ui.effects(); return tree; };
+  let tree = render(); input(tree, '模型').props.onChange({ target: { value: 'm2' } });
+  const refresh = (revision, provider, model) => { props.config = { ...config, revision, settings: { ...config.settings, provider, model } }; return render(); };
+  tree = refresh(2, 'q', 'n'); assert.equal(input(tree, '服务商').props.value, 'p'); assert.equal(input(tree, '模型').props.value, 'm2');
+  assert.match(text(tree), /模型：最新 n；保留输入 m2/);
+  refresh(3, 'p', 'm2'); tree = refresh(4, 'q', 'n'); assert.equal(input(tree, '服务商').props.value, 'q'); assert.equal(input(tree, '模型').props.value, 'n');
+  assert.ok(!text(tree).includes('保留输入')); ui.dispose();
 });
 
 test('AI preview cancellation never classifies; Generate confirms exact selection without a declaration gate or slicing', async () => {
@@ -696,7 +708,7 @@ test('conflicting legacy configurations require an explicit choice and remain ed
   input(tree, '沿用配置').props.onChange({ target: { value: '__custom__' } }); tree = ui.render('Settings', props); assert.equal(input(tree, '服务商').props.value, ''); assert.equal(button(tree, '保存设置').props.disabled, true); ui.dispose();
 });
 
-test('global settings page loads only global reads, has standalone styles, and keeps failed CAS draft until explicit reload', async () => {
+test('global settings page loads only global reads, has standalone styles, and refreshes only on explicit reload after CAS failure', async () => {
   const calls = []; let config = globalFixture(4), fail = true; const api = async (method, payload, signal) => {
     calls.push([method, payload, signal]);
     if (method === 'globalSettings') return config;

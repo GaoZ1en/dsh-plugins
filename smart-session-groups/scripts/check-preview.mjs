@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
+import {checkSettingsDraft} from './check-settings-draft.mjs';
 const base=new URL('../artifacts/preview-0.3/',import.meta.url);
 const browser=await chromium.launch({headless:true});
 const page=await browser.newPage({viewport:{width:1120,height:900},deviceScaleFactor:1});
@@ -16,6 +17,8 @@ const folder=name=>page.locator('.dsh-sg-folder').filter({has:page.getByRole('bu
 const openGroup=async name=>{const row=folder(name);await row.hover();await row.getByRole('button',{name:'分组操作：'+name,exact:true}).click();};
 try{
  await page.goto(new URL('index.html',base).href);await page.locator('[data-smart-workspace="preview"]').waitFor();
+ await checkSettingsDraft(page);checks.push('settings conflict preserves the mounted draft, rebases unrelated fields, and writes only on explicit Save');
+ await page.reload();await page.locator('[data-smart-workspace="preview"]').waitFor();
  const sidebar=page.locator('#sidebar-preview'),input=page.getByLabel('布局演示输入框');
  check('idle sidebar has no management header or manual-selection UI',await sidebar.locator('form,input[type="checkbox"],.dsh-sg-toolbar,.dsh-sg-panel').count()===0);
  check('initial active path expands without opening unrelated branches',await page.locator('[data-preview-native-row]').count()===2&&await page.getByRole('button',{name:'展开分组：行政记录',exact:true}).count()===1);

@@ -86,11 +86,11 @@ export class ManagerService {
       case 'mcp.list': return mcp.list()
       case 'mcp.save':
         if (!r.server) throw new ManagerError('INVALID_INPUT', 'server is required')
-        await mcp.save(r.server, revision(r.revision, 'mcp') as number); return null
+        return mcp.save(r.server, revision(r.revision, 'mcp') as number)
       case 'mcp.toggle':
         if (typeof r.enabled !== 'boolean') throw new ManagerError('INVALID_INPUT', 'enabled must be boolean')
-        await mcp.setEnabled(text(r.id, 'id'), r.enabled, revision(r.revision, 'mcp') as number); return null
-      case 'mcp.delete': await mcp.delete(text(r.id, 'id'), revision(r.revision, 'mcp') as number); return null
+        return mcp.setEnabled(text(r.id, 'id'), r.enabled, revision(r.revision, 'mcp') as number)
+      case 'mcp.delete': return mcp.delete(text(r.id, 'id'), revision(r.revision, 'mcp') as number)
       case 'mcp.test':
         if (!r.server) throw new ManagerError('INVALID_INPUT', 'server is required')
         return mcp.testConnect(r.server, signal)

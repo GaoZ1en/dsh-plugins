@@ -1,6 +1,6 @@
 {
   "name": "@koishi/dsh-skills-mcp-manager",
-  "version": "0.2.2-koishi.3.public.1",
+  "version": "0.2.2-koishi.4.public.1",
   "private": true,
   "description": "Manage skills and MCP connections in DeepSeek Harness; adapted from zebbkira/dsh-skills-mcp-manager.",
   "license": "MIT",

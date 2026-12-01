@@ -1,6 +1,6 @@
 {
   "name": "@koishi/dsh-smart-session-groups",
-  "version": "0.3.0-rc.6.public.1",
+  "version": "0.3.0-rc.7.public.1",
   "private": true,
   "type": "module",
   "description": "Three-level workspace session groups with optional AI classification and durable manual overrides.",

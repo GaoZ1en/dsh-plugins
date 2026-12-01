@@ -6,9 +6,9 @@
 | --- | --- |
 | [Desk](dsh-desk/README.md) | `0.28.0-public.1` 两次离线构建客户端逐字节一致。Node：587 项通过，4 项需 Desktop 工件；使用 rc.5 Electron/ASAR 的隔离测试：全部 591 项通过，无跳过 |
 | [研究预设](koishi-research-preset/README.md) | 语法检查与 151 项测试通过，含离线 Desktop SDK 测试 |
-| [智能会话分组](smart-session-groups/README.md) | 重建客户端；DSH rc.5 SDK 下 289 项通过、4 项仅适用 rc.1 而跳过；另有 51 项离线 Chromium 检查通过 |
+| [智能会话分组](smart-session-groups/README.md) | 重建客户端；`0.3.0-rc.7.public.1` 在 DSH rc.5 SDK 下 290 项通过、4 项仅适用 rc.1 而跳过；52 项离线 Chromium 检查通过，包括模拟另一处保存后重载：保留本地 77、显示远端 55，只有再次确认才写入 |
 | [Markdown 复制](markdown-copy/VERIFICATION.md) | 重建客户端；提供 Desktop 工件时 81 项测试通过 |
-| [Skills & MCP 管理器](skills-mcp-manager/README.md) | 按冻结锁文件安装、类型检查和构建；100 项测试通过 |
+| [Skills & MCP 管理器](skills-mcp-manager/README.md) | `0.2.2-koishi.4.public.1` 类型检查、构建和 105 项测试通过。另在挂载实际客户端的隔离组件测试中，保存后清单读取失败仍显示已保存；点刷新只重读，配置版本只递增一次 |
 | [消息样式](chatgpt-desktop-ui/VERIFICATION.md) | 重建客户端；提供 Desktop 工件时 40 项测试通过 |
 | [安静重试](quiet-retries/README.md) | 生命周期与 Desktop 聊天数据结构共 5 项测试通过 |
 | [悬浮小队](dsh-floating-familiars/README.md) | 重建客户端；21 项测试通过 |

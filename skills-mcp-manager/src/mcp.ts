@@ -1,11 +1,11 @@
 /** Profile-local MCP configuration and connection ownership. No SDK or secret storage here. */
 import { constants } from 'node:fs'
-import { access, mkdir, open, rename, unlink } from 'node:fs/promises'
+import { access, lstat, mkdir, open, rename, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { McpList, McpServerConfig, McpServerSummary } from './protocol.ts'
+import type { McpList, McpMutationResult, McpRuntimeWarning, McpServerConfig, McpServerSummary } from './protocol.ts'
 
 export interface McpHandle { dispose(): Promise<void>; toolCount(): number }
 export interface McpManagerOptions {
@@ -104,6 +104,7 @@ export class McpManager {
   private readonly probeTasks = new Set<Promise<unknown>>()
   private readonly pendingCleanup = new Set<Promise<void>>()
   private queue: Promise<unknown> = Promise.resolve()
+  private runtimeWarning?: McpRuntimeWarning
   private disposed = false
   private readonly timeout: number
   private readonly opts: McpManagerOptions
@@ -158,7 +159,8 @@ export class McpManager {
       const live = this.live.get(s.id!)
       const same = live && JSON.stringify(live.config) === JSON.stringify(s)
       const blocked = live?.status === 'failed' && live.controller.signal.aborted
-      return { ...s, id: s.id!, status: blocked ? 'failed' : s.enabled && same ? live.status : 'stopped', ...((same || blocked) && live?.error ? { error: live.error } : {}), toolCount: same ? count(live.handle) : 0, source: 'managed', writable: true }
+      const pending = this.runtimeWarning && (s.enabled || live) && !same
+      return { ...s, id: s.id!, status: blocked ? 'failed' : pending ? 'pending' : s.enabled && same ? live.status : 'stopped', ...((same || blocked) && live?.error ? { error: live.error } : {}), toolCount: live && (same || pending || blocked) ? count(live.handle) : 0, source: 'managed', writable: true }
     })
     const persisted = new Set(doc.servers.map(s => s.id))
     for (const [id, entry] of this.live) {
@@ -170,9 +172,9 @@ export class McpManager {
     }
     let legacyAvailable = false
     try { await access(this.opts.legacyPath ?? join(homedir(), '.dsh', 'mcp.json')); legacyAvailable = true } catch { /* detection only */ }
-    return { revision: doc.revision, servers: [...servers, ...native], legacyAvailable }
+    return { ...(this.runtimeWarning && { runtimeWarning: this.runtimeWarning }), revision: doc.revision, servers: [...servers, ...native], legacyAvailable }
   }
-  private async locked<T>(fn: () => Promise<T>): Promise<T> {
+  private async locked<T>(fn: () => Promise<T>): Promise<{ value: T; released: boolean }> {
     await mkdir(resolve(this.opts.stateDir), { recursive: true, mode: 0o700 })
     const deadline = Date.now() + 5_000
     let handle
@@ -183,7 +185,16 @@ export class McpManager {
         await delay(20)
       }
     }
-    try { return await fn() } finally { await handle.close(); await unlink(this.lock) }
+    let value: T, released = false
+    try { value = await fn() } finally {
+      // Preserve fn's pre-commit error. Never unlink an observed replacement lock.
+      try {
+        const owner = await handle.stat({ bigint: true }), current = await lstat(this.lock, { bigint: true })
+        if (owner.dev === current.dev && owner.ino === current.ino) { await unlink(this.lock); released = true }
+      } catch { /* Report uncertain release separately if the write committed. */ }
+      try { await handle.close() } catch { released = false }
+    }
+    return { value, released }
   }
   private async writeDocument(doc: Document): Promise<void> {
     const temp = `${this.target}.${randomUUID()}.tmp`
@@ -200,11 +211,11 @@ export class McpManager {
       fail('WRITE_FAILED', 'Unable to save MCP configuration')
     } finally { if (created) await unlink(temp).catch(() => {}) }
   }
-  private mutate(revision: number, change: (doc: Document, native: McpServerSummary[]) => void | Promise<void>): Promise<void> {
+  private mutate(revision: number, change: (doc: Document, native: McpServerSummary[]) => void | Promise<void>): Promise<McpMutationResult> {
     return this.serial(async () => {
       this.active()
       if (!Number.isSafeInteger(revision) || revision < 0) fail('CONFLICT', 'A current numeric revision is required')
-      const doc = await this.locked(async () => {
+      const { value: doc, released } = await this.locked(async () => {
         const current = await this.readDocument()
         if (current.revision !== revision) fail('CONFLICT', 'MCP configuration changed; refresh and retry')
         if (current.revision >= Number.MAX_SAFE_INTEGER) fail('INVALID_INPUT', 'MCP configuration limit reached')
@@ -215,10 +226,24 @@ export class McpManager {
         await this.writeDocument(current)
         return current
       })
-      await this.sync(doc.servers, await this.natives())
+      if (!released) {
+        this.runtimeWarning = 'LOCK_RELEASE_FAILED'
+        return { saved: true, revision: doc.revision, runtimeWarning: this.runtimeWarning } as const
+      }
+      // The revision is durable. A fresh native namespace check is still required before
+      // starting replacements; never replay the write or fall back to stale inventory.
+      try {
+        await this.sync(doc.servers, await this.natives())
+        this.runtimeWarning = undefined
+        return null
+      } catch (error) {
+        const code = error instanceof McpManagerError ? error.code : undefined
+        this.runtimeWarning = code === 'NATIVE_UNAVAILABLE' || code === 'DISPOSE_FAILED' ? code : 'RUNTIME_SYNC_FAILED'
+        return { saved: true, revision: doc.revision, runtimeWarning: this.runtimeWarning } as const
+      }
     })
   }
-  save(input: McpServerConfig, revision: number): Promise<void> {
+  save(input: McpServerConfig, revision: number): Promise<McpMutationResult> {
     // Snapshot before queueing: callers cannot mutate a pending write by alias.
     let server: McpServerConfig
     try { server = normalizeMcpServer(input) } catch (e) { return Promise.reject(e) }
@@ -232,7 +257,7 @@ export class McpManager {
       if (index < 0) doc.servers.push(server); else doc.servers[index] = server
     })
   }
-  setEnabled(id: string, enabled: boolean, revision: number): Promise<void> {
+  setEnabled(id: string, enabled: boolean, revision: number): Promise<McpMutationResult> {
     let nativeChanged = false
     return this.mutate(revision, async (doc, native) => {
       if (typeof enabled !== 'boolean') fail('INVALID_INPUT', 'enabled must be boolean')
@@ -258,7 +283,7 @@ export class McpManager {
       throw error
     })
   }
-  delete(id: string, revision: number): Promise<void> {
+  delete(id: string, revision: number): Promise<McpMutationResult> {
     return this.mutate(revision, (doc, native) => {
       if (native.some(s => s.id === id)) fail('READ_ONLY', 'Native MCP servers are read-only')
       const index = doc.servers.findIndex(s => s.id === id)
@@ -270,7 +295,7 @@ export class McpManager {
     })
   }
   reload(): Promise<void> {
-    return this.serial(async () => { this.active(); await this.sync((await this.readDocument()).servers, await this.natives()) })
+    return this.serial(async () => { this.active(); await this.sync((await this.readDocument()).servers, await this.natives()); this.runtimeWarning = undefined })
   }
   private async resolveRefs(server: McpServerConfig, controller: AbortController): Promise<{ env: Record<string, string>; headers: Record<string, string> }> {
     const env: Record<string, string> = {}, headers: Record<string, string> = {}

@@ -47,7 +47,7 @@ export interface McpServerConfig {
   /** HTTP header name -> DSH CredentialRef/environment name. Value is used literally. */
   headerRefs?: Record<string, string>
 }
-export type McpConnectionStatus = 'loading' | 'loaded' | 'failed' | 'stopped' | 'external'
+export type McpConnectionStatus = 'loading' | 'loaded' | 'failed' | 'stopped' | 'pending' | 'external'
 export interface McpServerSummary extends McpServerConfig {
   id: string
   status: McpConnectionStatus
@@ -59,7 +59,10 @@ export interface McpServerSummary extends McpServerConfig {
   /** Saved deletion whose previous connection has not finished disposal. Only removal may be retried. */
   cleanupPending?: boolean
 }
-export interface McpList { revision: number; servers: McpServerSummary[]; legacyAvailable: boolean }
+export type McpRuntimeWarning = 'NATIVE_UNAVAILABLE' | 'DISPOSE_FAILED' | 'RUNTIME_SYNC_FAILED' | 'LOCK_RELEASE_FAILED'
+/** Normal mutations retain their null success result. A warning is never a request to repeat the write. */
+export type McpMutationResult = null | { saved: true; revision: number; runtimeWarning: McpRuntimeWarning }
+export interface McpList { runtimeWarning?: McpRuntimeWarning; revision: number; servers: McpServerSummary[]; legacyAvailable: boolean }
 export type ManagerAction = 'workspaces' | 'skills.list' | 'skills.read' | 'skills.toggle' | 'skills.trash' | 'skills.scan' | 'skills.import' | 'trash.list' | 'trash.restore' | 'mcp.list' | 'mcp.save' | 'mcp.toggle' | 'mcp.delete' | 'mcp.test'
 export interface ManagerRequest {
   action: ManagerAction

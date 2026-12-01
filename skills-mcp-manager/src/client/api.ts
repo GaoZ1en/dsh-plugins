@@ -1,5 +1,5 @@
 import { MANAGER_API } from '../protocol.ts'
-import type { ImportItem, ImportResult, ManagerErrorBody, ManagerRequest, McpList, McpServerConfig, ScannedSkill, SkillDetail, SkillSummary, TrashItem, WorkspaceItem } from '../protocol.ts'
+import type { ImportItem, ImportResult, ManagerErrorBody, ManagerRequest, McpList, McpMutationResult, McpServerConfig, ScannedSkill, SkillDetail, SkillSummary, TrashItem, WorkspaceItem } from '../protocol.ts'
 
 export class SkillsMcpApiError extends Error {
   readonly code: string
@@ -37,8 +37,8 @@ export class SkillsMcpApi {
   listTrash(cwd: string) { return this.request<TrashItem[]>({ action: 'trash.list', cwd }) }
   restoreTrash(cwd: string, id: string) { return this.request<void>({ action: 'trash.restore', cwd, id }) }
   listMcp() { return this.request<McpList>({ action: 'mcp.list' }) }
-  saveMcp(server: McpServerConfig, revision: number) { return this.request<void>({ action: 'mcp.save', server, revision }) }
-  setMcpEnabled(id: string, enabled: boolean, revision: number) { return this.request<void>({ action: 'mcp.toggle', id, enabled, revision }) }
-  deleteMcp(id: string, revision: number) { return this.request<void>({ action: 'mcp.delete', id, revision }) }
+  saveMcp(server: McpServerConfig, revision: number) { return this.request<McpMutationResult>({ action: 'mcp.save', server, revision }) }
+  setMcpEnabled(id: string, enabled: boolean, revision: number) { return this.request<McpMutationResult>({ action: 'mcp.toggle', id, enabled, revision }) }
+  deleteMcp(id: string, revision: number) { return this.request<McpMutationResult>({ action: 'mcp.delete', id, revision }) }
   testMcp(server: McpServerConfig) { return this.request<{ ok: boolean; error?: string }>({ action: 'mcp.test', server }) }
 }

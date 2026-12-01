@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { SkillsMcpApi } from './api.ts'
-import type { ImportResult, McpList, McpServerSummary, ScannedSkill, SkillDetail, SkillSummary } from '../protocol.ts'
+import type { ImportResult, McpList, McpMutationResult, McpRuntimeWarning, McpServerSummary, ScannedSkill, SkillDetail, SkillSummary } from '../protocol.ts'
 import { buildMcpServer, emptyForm, refsText, type McpForm } from './form.ts'
 import { mcpCapabilities, skillCapabilities } from './capabilities.ts'
-import { matchesQuery, filterSkills } from './view.ts'
+import { matchesQuery, filterSkills, finishMcpMutation } from './view.ts'
 import type { SkillsMcpKey, Translate } from './locales.ts'
 import css from './settings-card.module.css'
 
@@ -14,9 +14,9 @@ const errorText = (error: unknown) => error instanceof Error ? error.message : S
 function useResource<T>(loader: () => Promise<T>) {
   const [state, setState] = useState<{ value?: T; loading: boolean; error: string }>({ loading: true, error: '' })
   const serial = useRef(0)
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (invalidate = false) => {
     const request = ++serial.current
-    setState(previous => ({ ...previous, loading: true, error: '' }))
+    setState(previous => ({ ...(invalidate ? {} : previous), loading: true, error: '' }))
     try {
       const value = await loader()
       if (request === serial.current) setState({ value, loading: false, error: '' })
@@ -217,7 +217,10 @@ function SkillsPanel({ cwd, scope, reloadWorkspaces, t, pickDirectory }: { cwd: 
 }
 
 const statusKeys: Record<McpServerSummary['status'], SkillsMcpKey> = {
-  loading: 'loadingStatus', loaded: 'loaded', failed: 'failed', stopped: 'stopped', external: 'external',
+  loading: 'loadingStatus', loaded: 'loaded', failed: 'failed', stopped: 'stopped', external: 'external', pending: 'pending',
+}
+const warningKeys: Record<McpRuntimeWarning, SkillsMcpKey> = {
+  NATIVE_UNAVAILABLE: 'inventoryPending', DISPOSE_FAILED: 'cleanupFailed', RUNTIME_SYNC_FAILED: 'runtimeIncomplete', LOCK_RELEASE_FAILED: 'lockReleaseFailed',
 }
 function McpPanel({ t }: { t: Translate }) {
   const list = useResource<McpList>(useCallback(() => api.listMcp(), []))
@@ -227,6 +230,11 @@ function McpPanel({ t }: { t: Translate }) {
   const [expanded, setExpanded] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [note, setNote] = useState<'' | 'saved' | 'testOk'>('')
+  const [lastWarning, setLastWarning] = useState<McpRuntimeWarning>()
+  const warning = list.value ? list.value.runtimeWarning : lastWarning
+  const mutate = (write: Promise<McpMutationResult>, close?: () => void) => finishMcpMutation(write, result => {
+    close?.(); setNote('saved'); setLastWarning(result?.runtimeWarning)
+  }, () => list.reload(true))
   const nameInput = useRef<HTMLInputElement>(null)
   const addButton = useRef<HTMLButtonElement>(null)
   const initialForm = useRef<McpForm>(emptyForm())
@@ -250,12 +258,14 @@ function McpPanel({ t }: { t: Translate }) {
   return <div className={css.panel} aria-busy={op.busy}>
     <div className={css.toolbar}>
       <Search query={query} setQuery={setQuery} t={t} />
-      <button className={css.iconBtn} type="button" title={t('refresh')} aria-label={t('refresh')} disabled={op.busy || list.loading} onClick={() => void list.reload()}><Icon name="refresh" /></button>
+      <button className={css.iconBtn} type="button" title={t('refresh')} aria-label={t('refresh')} disabled={op.busy} onClick={() => void list.reload()}><Icon name="refresh" /></button>
       <span className={css.badge}>{t('global')}</span>
       <button ref={addButton} className={css.btnPrimary} type="button" disabled={op.busy || formOpen} aria-expanded={formOpen} aria-controls={formOpen ? formId : undefined}
         onClick={() => { initialForm.current = emptyForm(); setForm(initialForm.current); setNote(''); op.setMessage(''); setFormOpen(true) }}><Icon name="plus" />{t('addServer')}</button>
     </div>
-    <ErrorMessage message={list.error || op.message} t={t} />
+    <ErrorMessage message={op.message} t={t} />
+    {list.error ? <p className={css.error} role="alert">{t('listUnavailable')} · {list.error}</p> : null}
+    {warning ? <p className={css.warning} role="status">{t(warningKeys[warning])}</p> : null}
     {note ? <p className={css.success} role="status">{t(note)}</p> : null}
     {formOpen ? <section className={css.editor} id={formId} aria-label={t(form.id ? 'editServer' : 'addServer')}>
       <h3 className={css.h}>{t(form.id ? 'editServer' : 'addServer')}</h3>
@@ -283,7 +293,7 @@ function McpPanel({ t }: { t: Translate }) {
             if (server.enabled && !window.confirm(t('enableConfirm'))) return
             const revision = form.revision ?? list.value?.revision
             if (revision === undefined) return
-            await api.saveMcp(server, revision); setForm(emptyForm()); setFormOpen(false); setNote('saved'); await list.reload()
+            await mutate(api.saveMcp(server, revision), () => { setForm(emptyForm()); setFormOpen(false) })
           }, 'save')}>{t(op.busy && op.area === 'save' ? 'saving' : 'save')}</button>
           <button className={css.btn} type="button" onClick={() => void op.run(async () => {
             setNote('')
@@ -314,7 +324,7 @@ function McpPanel({ t }: { t: Translate }) {
             <Switch enabled={server.enabled} t={t} label={server.name} disabled={!capabilities.toggle || op.busy || list.loading || formOpen} onChange={() => {
               if (!list.value || (!server.enabled && !window.confirm(t('enableConfirm')))) return
               const revision = list.value.revision
-              void op.run(async () => { await api.setMcpEnabled(server.id, !server.enabled, revision); await list.reload() })
+              void op.run(async () => { setNote(''); await mutate(api.setMcpEnabled(server.id, !server.enabled, revision)) })
             }} />
             {capabilities.edit ? <button className={css.btn} type="button" disabled={op.busy || list.loading || formOpen} onClick={() => edit(server)}>{t('edit')}</button> :
               <button type="button" className={css.iconBtn} aria-expanded={open} aria-label={`${t(open ? 'hide' : 'details')} · ${server.name}`} onClick={() => setExpanded(open ? null : server.id)}><span className={open ? css.chevronOpen : css.chevron}><Icon name="chevron" /></span></button>}
@@ -326,7 +336,7 @@ function McpPanel({ t }: { t: Translate }) {
             {capabilities.remove ? <button className={css.btnDanger} type="button" disabled={op.busy || list.loading || formOpen} onClick={() => {
               if (!list.value || !window.confirm(t('removeConfirm'))) return
               const revision = list.value.revision
-              void op.run(async () => { await api.deleteMcp(server.id, revision); await list.reload() })
+              void op.run(async () => { setNote(''); await mutate(api.deleteMcp(server.id, revision)) })
             }}>{t('remove')}</button> : null}
           </div> : null}
         </div>

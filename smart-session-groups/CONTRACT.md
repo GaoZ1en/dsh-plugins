@@ -1,4 +1,4 @@
-# Implementation contract — 0.3.0-rc.6.public.1
+# Implementation contract — 0.3.0-rc.7.public.1
 
 The supported DSH versions are listed in the package manifest. The client build baseline is the public npm release of `@deepseek-ai/dsh-client-ui-workspace` 0.2.2-rc.1. Tests use ESM JavaScript, node:test, Cordis 4.1.0 and React 18.3.1. Installation/profile changes are separate from local development.
 

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { McpManager, McpManagerError, type McpHandle, type McpManagerOptions } from '../src/mcp.ts'
@@ -170,6 +170,75 @@ test('native toggles use the public callback, preserve read-only config and neve
   await assert.rejects(manager.delete(id, 2), { code: 'READ_ONLY' })
   // Native identities are not accepted as editable managed configurations.
   await assert.rejects(manager.save(config({ id }), 2), { code: 'INVALID_INPUT' })
+})
+
+test('lock path replaced after commit yields a saved warning without unlinking the replacement', async t => {
+  const { manager, stateDir } = await fixture(t)
+  const lock = join(stateDir, 'mcp.json.lock')
+  const writer = manager as unknown as { writeDocument(doc: unknown): Promise<void> }
+  const commit = writer.writeDocument.bind(writer)
+  t.mock.method(writer, 'writeDocument', async (doc: unknown) => {
+    await commit(doc)
+    await rename(lock, join(stateDir, 'original-lock'))
+    await writeFile(lock, 'other owner', { flag: 'wx' })
+  })
+  assert.deepEqual(await manager.save(config(), 0), { saved: true, revision: 1, runtimeWarning: 'LOCK_RELEASE_FAILED' })
+  assert.equal(await readFile(lock, 'utf8'), 'other owner')
+  assert.equal(JSON.parse(await readFile(join(stateDir, 'mcp.json'), 'utf8')).revision, 1)
+})
+
+test('a failed managed document replacement does not return a saved receipt', async t => {
+  let target = ''
+  const { manager, stateDir } = await fixture(t, { nativeServers: async () => { await mkdir(target); return [] } })
+  // Insert an owned directory at the file destination after the revision read and before rename.
+  target = join(stateDir, 'mcp.json')
+  await assert.rejects(manager.save(config(), 0), { code: 'WRITE_FAILED' })
+  assert.equal((await stat(target)).isDirectory(), true)
+  assert.deepEqual(await readdir(stateDir), ['mcp.json'])
+})
+
+test('native toggle reports committed revision even if subsequent native inventory is unavailable', async t => {
+  const id = 'native:entry'
+  const calls: unknown[] = []
+  let available = true
+  const { manager, stateDir } = await fixture(t, {
+    nativeServers: async () => {
+      if (!available) throw new Error('private diagnostic')
+      return [{ ...config(), id, status: 'external', source: 'native', writable: false, toggleable: true, toolCount: 0 }]
+    },
+    nativeSetEnabled: async (target, enabled) => { calls.push([target, enabled]); available = false },
+  })
+  assert.deepEqual(await manager.setEnabled(id, true, 0), { saved: true, revision: 1, runtimeWarning: 'NATIVE_UNAVAILABLE' })
+  const file = join(stateDir, 'mcp.json')
+  const raw = await readFile(file, 'utf8')
+  assert.deepEqual(JSON.parse(raw), { schemaVersion: 1, revision: 1, servers: [] })
+  await assert.rejects(manager.setEnabled(id, false, 1), { code: 'NATIVE_UNAVAILABLE' })
+  available = true
+  assert.equal((await manager.list()).runtimeWarning, 'NATIVE_UNAVAILABLE')
+  await manager.reload()
+  assert.equal((await manager.list()).runtimeWarning, undefined)
+  assert.deepEqual(calls, [[id, true]])
+  assert.equal(await readFile(file, 'utf8'), raw)
+})
+
+test('skipped reconciliation does not label an old live connection stopped or start a replacement', async t => {
+  const old = handle()
+  let connects = 0, inventoryCalls = 0
+  const { manager } = await fixture(t, { connect: async () => { connects++; return old }, nativeServers: async () => {
+    if (++inventoryCalls === 2) throw new Error('private inventory')
+    return []
+  } })
+  inventoryCalls = 2
+  await manager.save(config({ enabled: true }), 0)
+  const id = (await loaded(manager)).servers[0].id
+  inventoryCalls = 0
+  const result = await manager.setEnabled(id, false, 1)
+  assert.deepEqual(result, { saved: true, revision: 2, runtimeWarning: 'NATIVE_UNAVAILABLE' })
+  const row = (await manager.list()).servers[0]
+  assert.equal(row.enabled, false); assert.equal(row.status, 'pending'); assert.equal(row.toolCount, 3)
+  assert.equal(old.disposed, 0); assert.equal(connects, 1)
+  await manager.reload()
+  assert.equal(old.disposed, 1); assert.equal((await manager.list()).servers[0].status, 'stopped')
 })
 
 test('native toggles serialize under the profile revision lock and stale requests do not call the adapter', async t => {
@@ -463,7 +532,7 @@ test('non-cooperative pending cleanup fails closed and prevents replacement unti
   await manager.save(config({ enabled: true }), 0)
   await tick()
   const id = (await manager.list()).servers[0].id
-  await assert.rejects(manager.save(config({ id, enabled: true, args: ['new'] }), 1), { code: 'DISPOSE_FAILED' })
+  assert.deepEqual(await manager.save(config({ id, enabled: true, args: ['new'] }), 1), { saved: true, revision: 2, runtimeWarning: 'DISPOSE_FAILED' })
   const blocked = (await manager.list()).servers[0]
   assert.equal(blocked.status, 'failed')
   assert.match(blocked.error!, /cleanup/)
@@ -484,7 +553,7 @@ test('saved deletion with pending cleanup remains visible and supports revision-
   await manager.save(config({ enabled: true }), 0)
   await started.promise
   const id = (await manager.list()).servers[0].id
-  await assert.rejects(manager.delete(id, 1), { code: 'DISPOSE_FAILED' })
+  assert.deepEqual(await manager.delete(id, 1), { saved: true, revision: 2, runtimeWarning: 'DISPOSE_FAILED' })
   const listing = await manager.list()
   assert.equal(listing.revision, 2)
   assert.equal(listing.servers.length, 1)

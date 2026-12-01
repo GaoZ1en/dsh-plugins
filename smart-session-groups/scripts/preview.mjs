@@ -85,10 +85,11 @@ const components=createSmartGroupsComponents(React,DemoBrowser),sidebarRoot=Reac
 const renderSidebar=()=>sidebarRoot.render(h(components.SmartWorkspaceBrowser,{smartGroupsApi:api}));
 attachSmartGroupCreation({sessions:{async create({workspaceId}){if(workspaceId!=='preview')throw Error('workspace-not-found');const id='created-'+(++createdCount);nodes.push({id,title:'新会话',time:'刚刚',blank:true});return id;}},uiWorkspace:{openSession(id){previewCurrentId=id;document.querySelector('#preview-title').textContent=nodes.find(node=>node.id===id)?.title||id;renderSidebar();}}},api);
 renderSidebar();
-window.__SMART_PREVIEW__={actions,get document(){return structuredClone(doc);},get status(){return structuredClone(status);},network:'disabled'};
+window.__SMART_PREVIEW__={actions,api,openSettings,get document(){return structuredClone(doc);},get status(){return structuredClone(status);},network:'disabled'};
 document.querySelector('#theme').onclick=()=>document.documentElement.classList.toggle('light');
 const settingsRoot=ReactDOM.createRoot(document.querySelector('#settings-page'));
-document.querySelector('#global-settings').onclick=()=>{document.querySelector('.preview-layout').hidden=true;document.querySelector('#settings-preview').hidden=false;settingsRoot.render(h(components.SmartGroupsSettings,{smartGroupsApi:api}));};
+function openSettings(settingsApi=api){document.querySelector('.preview-layout').hidden=true;document.querySelector('#settings-preview').hidden=false;settingsRoot.render(h(components.SmartGroupsSettings,{smartGroupsApi:settingsApi}));}
+document.querySelector('#global-settings').onclick=()=>openSettings();
 document.querySelector('#close-settings').onclick=()=>{settingsRoot.render(null);document.querySelector('#settings-preview').hidden=true;document.querySelector('.preview-layout').hidden=false;};
 `;
 // Domain scope is isolated from UI/runtime declarations. All behavior runs offline.

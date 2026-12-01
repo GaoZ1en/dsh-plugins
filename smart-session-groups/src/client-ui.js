@@ -183,59 +183,86 @@ footer(onClose, '移动分组', busy));
   const sharedSettingKeys = ['provider', 'model', 'dailyLimit', 'cooldownMs', 'maxContextChars', 'confidenceThreshold', 'maxGroups'];
   const sharedSettings = value => Object.fromEntries(sharedSettingKeys.map(key => [key, value[key]]));
   const settingFields = [['dailyLimit', '每日整理额度', 1, 1000, 1], ['cooldownMs', '自动整理间隔（分钟）', 60000, 86400000, 1], ['maxContextChars', '上下文字符上限', 1000, 24000, 1], ['confidenceThreshold', '最低置信度', 0, 1, 'any'], ['maxGroups', '每个工作区的分组数量上限', 1, 1000, 1]];
-  function Settings({ config, providers = [], onSave, onReload, busy = false }) {
-    const [draft, setDraft] = React.useState(() => sharedSettings(config.settings)), [source, setSource] = React.useState('');
-    const revision = React.useRef(config.revision).current, needsChoice = config.migration?.state === 'choice-required', choices = config.migration?.choices || [];
-    const patch = (key, value) => setDraft(old => ({ ...old, [key]: value }));
+  // Store only local differences; provider/model identify one route, never a mixed pair.
+  const editValues = edits => Object.fromEntries(Object.entries(edits).map(([key, edit]) => [key, edit.value]));
+  function settingsEdits(base, values, previous = {}) {
+    const routeChanged = values.provider !== base.provider || values.model !== base.model;
+    return Object.fromEntries(sharedSettingKeys.filter(key => key === 'provider' || key === 'model'
+      ? routeChanged : values[key] !== base[key]).map(key => [key, { from: previous[key]?.from ?? base[key], value: values[key] }]));
+  }
+  function Settings({ config, providers = [], onSave, onReload, onEdit, busy = false, needsReload = false }) {
+    const [edits, setEdits] = React.useState({}), [source, setSource] = React.useState('');
+    const base = config.settings, draft = { ...base, ...editValues(edits) }, revision = config.revision;
+    const needsChoice = config.migration?.state === 'choice-required', choices = config.migration?.choices || [];
+    React.useEffect(() => {
+      // If a refresh adopted a local value, later refreshes should follow the server again.
+      setEdits(old => settingsEdits(base, { ...base, ...editValues(old) }, old));
+    }, [base]);
+    const change = values => {
+      onEdit?.(); setEdits(old => settingsEdits(base, { ...base, ...editValues(old), ...values }, old));
+    };
+    const overlaps = Object.entries(edits).filter(([key, { from, value }]) => base[key] !== from && base[key] !== value);
+    const labelOf = key => ({ provider: '服务商', model: '模型' }[key] || settingFields.find(field => field[0] === key)[1]);
+    const showValue = (key, value) => value === '' ? '（空）' : key === 'cooldownMs' ? value / 60000 : value;
+    const patch = (key, value) => change({ [key]: value });
     const provider = providers.find(item => item.id === draft.provider), model = provider?.models.find(item => item.id === draft.model);
     const invalidNumbers = settingFields.some(([key, , min, max]) => !Number.isFinite(draft[key]) || draft[key] < min || draft[key] > max || (key !== 'confidenceThreshold' && !Number.isInteger(draft[key])));
-    const invalid = busy || !model || invalidNumbers || (needsChoice && !source);
+    const invalid = busy || needsReload || !model || invalidNumbers || (needsChoice && !source);
     return h('form', { className: 'dsh-sg-form', 'aria-label': '全局会话分组设置', onSubmit: event => { event.preventDefault(); if (!invalid) safely(() => onSave({ expectedRevision: revision, settings: sharedSettings(draft), confirmed: true })); } },
       needsChoice && h('div', { className: 'dsh-sg-form' },
         h('label', { className: 'dsh-sg-field' }, '沿用配置', h(InlineChoice, { 'aria-label': '沿用配置', value: source, disabled: busy, onChange: event => {
           const value = event.target.value; setSource(value);
           const choice = choices.find(item => item.workspaceId === value);
-          setDraft(sharedSettings(choice?.settings || config.settings));
+          setEdits(settingsEdits(base, choice?.settings || base));
         }, options: [{ value: '', label: '请选择配置来源' }, ...choices.map(choice => ({ value: choice.workspaceId, label: `${choice.title || choice.workspaceId} · ${choice.settings.provider || '未选择服务商'} / ${choice.settings.model || '未选择模型'}` })), { value: '__custom__', label: '重新设置' }] }))),
-      h('label', { className: 'dsh-sg-field' }, '服务商', h(InlineChoice, { 'aria-label': '服务商', value: draft.provider, disabled: busy || (needsChoice && !source), onChange: event => setDraft(old => ({ ...old, provider: event.target.value, model: '' })), options: [{ value: '', label: '请选择服务商' }, ...providers.map(item => ({ value: item.id, label: item.name || item.id }))] })),
+      h('label', { className: 'dsh-sg-field' }, '服务商', h(InlineChoice, { 'aria-label': '服务商', value: draft.provider, disabled: busy || (needsChoice && !source), onChange: event => change({ provider: event.target.value, model: '' }), options: [{ value: '', label: '请选择服务商' }, ...providers.map(item => ({ value: item.id, label: item.name || item.id }))] })),
       h('label', { className: 'dsh-sg-field' }, '模型', h(InlineChoice, { 'aria-label': '模型', value: draft.model, disabled: busy || !provider || (needsChoice && !source), onChange: event => patch('model', event.target.value), options: [{ value: '', label: '请选择模型' }, ...(provider?.models || []).map(item => ({ value: item.id, label: item.name || item.id }))] })), 
-      h('div', { className: 'dsh-sg-settings-grid' }, settingFields.map(([key, label, min, max, step]) => h('label', { key, className: 'dsh-sg-field' }, label, h(nativeIcons.Input || 'input', { type: 'number', 'aria-label': label, min: key === 'cooldownMs' ? 1 : min, max: key === 'cooldownMs' ? 1440 : max, step: key === 'cooldownMs' ? 'any' : step, value: key === 'cooldownMs' ? draft[key] / 60000 : draft[key], disabled: busy || (needsChoice && !source), onChange: event => patch(key, key === 'cooldownMs' ? Math.round(Number(event.target.value) * 60000) : Number(event.target.value)) })))),
-      h('div', { className: 'dsh-sg-footer' }, onReload && actionButton('重新加载设置', { onClick: onReload, disabled: busy }), actionButton('保存设置', { type: 'submit', variant: 'primary', disabled: Boolean(invalid) })));
+      h('div', { className: 'dsh-sg-settings-grid' }, settingFields.map(([key, label, min, max, step]) => h('label', { key, className: 'dsh-sg-field' }, label, h(nativeIcons.Input || 'input', { type: 'number', 'aria-label': label, min: key === 'cooldownMs' ? 1 : min, max: key === 'cooldownMs' ? 1440 : max, step: key === 'cooldownMs' ? 'any' : step, value: key === 'cooldownMs' && draft[key] !== '' ? draft[key] / 60000 : draft[key], disabled: busy || (needsChoice && !source), onChange: event => patch(key, event.target.value === '' ? '' : key === 'cooldownMs' ? Math.round(Number(event.target.value) * 60000) : Number(event.target.value)) })))),
+      overlaps.length > 0 && h('div', { className: 'dsh-sg-note', role: 'status' }, overlaps.map(([key, { value }]) =>
+        h('div', { key }, `${labelOf(key)}：最新 ${showValue(key, base[key])}；保留输入 ${showValue(key, value)}`))),
+      h('div', { className: 'dsh-sg-footer' }, (Object.keys(edits).length > 0 || (needsChoice && source)) &&
+        actionButton('放弃修改', { onClick: () => { setEdits({}); setSource(''); }, disabled: busy }),
+        onReload && actionButton('重新加载设置', { onClick: onReload, disabled: busy }), actionButton('保存设置', { type: 'submit', variant: 'primary', disabled: Boolean(invalid) })));
   }
   function SmartGroupsSettings({ smartGroupsApi }) {
-    const [state, setState] = React.useState({ config: null, providers: [], loading: true, busy: false, error: '', saved: false, version: 0 }), [reload, setReload] = React.useState(0);
-    const alive = React.useRef(false), requests = React.useRef(new Set()), writing = React.useRef(false), headingId = React.useId();
-    React.useEffect(() => {
-      alive.current = true; let current = true;
-      const abort = new AbortController(); requests.current.add(abort);
-      setState(old => ({ ...old, config: null, loading: true, error: '', saved: false }));
-      void Promise.all([smartGroupsApi('globalSettings', {}, abort.signal), smartGroupsApi('models', {}, abort.signal)]).then(([config, catalog]) => {
-        if (current) setState(old => ({ ...old, config, providers: catalog.providers, loading: false, version: old.version + 1 }));
-      }).catch(error => { if (current && error.name !== 'AbortError') setState(old => ({ ...old, loading: false, error: error.code || error.message })); }).finally(() => requests.current.delete(abort));
-      return () => { current = false; alive.current = false; for (const request of requests.current) request.abort(); requests.current.clear(); };
-    }, [smartGroupsApi, reload]);
-    const save = async payload => {
-      if (writing.current || !alive.current) return;
-      writing.current = true; const abort = new AbortController(); requests.current.add(abort);
-      setState(old => ({ ...old, busy: true, error: '', saved: false }));
+    const initial = { config: null, providers: [], loading: true, busy: false, needsReload: false, error: '', saved: false, version: 0 };
+    const [state, setState] = React.useState(initial), owner = React.useRef(null), active = React.useRef(null), headingId = React.useId();
+    const request = async payload => {
+      const saving = payload !== undefined;
+      if (owner.current !== smartGroupsApi || active.current || (saving && (state.needsReload || payload.expectedRevision !== state.config?.revision))) return;
+      const abort = new AbortController(); active.current = abort;
+      setState(old => ({ ...old, loading: !saving, busy: true, error: '', saved: false }));
       try {
-        const config = await smartGroupsApi('updateGlobalSettings', payload, abort.signal);
-        if (alive.current && !abort.signal.aborted) setState(old => ({ ...old, config, saved: true, version: old.version + 1 }));
+        if (saving) {
+          const config = await smartGroupsApi('updateGlobalSettings', payload, abort.signal);
+          // Only a successful explicit save resets the editor to its committed values.
+          if (active.current === abort) setState(old => ({ ...old, config, saved: true, version: old.version + 1 }));
+        } else {
+          const [config, catalog] = await Promise.all([smartGroupsApi('globalSettings', {}, abort.signal), smartGroupsApi('models', {}, abort.signal)]);
+          if (active.current === abort) setState(old => ({ ...old, config, providers: catalog.providers, needsReload: false }));
+        }
       } catch (error) {
-        if (alive.current && !abort.signal.aborted) setState(old => ({ ...old, error: error.code || error.message }));
+        const code = error.code || error.message;
+        if (active.current === abort) setState(old => ({ ...old, error: code, needsReload: !saving || code === 'revision-conflict' || code === 'global-settings-changed' || code === 'settings-changed' }));
       } finally {
-        requests.current.delete(abort); writing.current = false;
-        if (alive.current && !abort.signal.aborted) setState(old => ({ ...old, busy: false }));
+        if (active.current === abort) {
+          active.current = null; setState(old => ({ ...old, loading: false, busy: false }));
+        }
       }
     };
+    React.useEffect(() => {
+      owner.current = smartGroupsApi; setState(initial); void request();
+      return () => { owner.current = null; active.current?.abort(); active.current = null; };
+    }, [smartGroupsApi]);
     const message = { 'revision-conflict': '设置已在其他位置更新，请重新加载后核对。', 'global-settings-changed': '全局设置已更新，请重新加载后核对。', 'settings-changed': '全局设置正在更新，请重新加载后重试。', 'global-settings-choice-required': '请选择要沿用的全局配置。', 'global-group-limit': '分组数量上限低于现有工作区的分组数量，请提高上限。', 'model-required': '请选择可用的服务商和模型。' }[state.error] || '读取或保存设置未完成，请重新加载后重试。';
     return h('section', { className: 'dsh-smart-groups dsh-sg-settings', 'aria-labelledby': headingId }, h('style', null, SMART_GROUPS_CSS),
       h('h2', { id: headingId, className: 'dsh-sg-settings-title' }, '会话分组'),
       state.loading && h('p', { className: 'dsh-sg-note', role: 'status' }, '正在读取全局设置…'),
       state.error && h('p', { className: 'dsh-sg-error', role: 'alert' }, message),
       state.saved && h('p', { className: 'dsh-sg-note', role: 'status' }, '全局设置已保存。'),
-      state.config && h(Settings, { key: state.version, config: state.config, providers: state.providers, onSave: save, onReload: () => { if (!writing.current) setReload(value => value + 1); }, busy: state.busy }),
-      !state.loading && !state.config && button('重新加载设置', () => setReload(value => value + 1), state.busy));
+      state.config && h(Settings, { key: state.version, config: state.config, providers: state.providers, onSave: request, onReload: () => request(),
+        onEdit: state.saved ? () => setState(old => ({ ...old, saved: false })) : undefined, busy: state.busy, needsReload: state.needsReload }),
+      !state.loading && !state.config && button('重新加载设置', () => request(), state.busy));
   }
   function AutoGrouping({ document, controller, busy, onClose, configRevision = 0 }) {
     const captured = React.useRef(Object.freeze({ provider: document.settings.provider, model: document.settings.model, configRevision })).current, changed = React.useRef(false);

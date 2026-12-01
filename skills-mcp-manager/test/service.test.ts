@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, access, realpath } from 'node:fs/promises'
+import { mkdtemp, rm, access, realpath, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -32,7 +32,12 @@ test('UI and agent share one service; mutation approval fails closed and lifecyc
   new SkillRegistry(ctx)
   ctx.provide('agents', { list: () => [] } as never)
   ctx.provide('workingDirectory', { ensure: async () => dir } as never)
-  ctx.provide('pluginManager', { listPlugins: async () => [], setPluginEnabled: async () => ({ application: 'applied' }) } as never)
+  let failAfterCommit = false
+  const document = () => readFile(join(stateDir, 'mcp.json'), 'utf8').then(JSON.parse)
+  ctx.provide('pluginManager', { listPlugins: async () => {
+    if (failAfterCommit && await document().then(d => d.revision === 1, () => false)) throw new Error('private inventory detail')
+    return []
+  }, setPluginEnabled: async () => ({ application: 'applied' }) } as never)
   ctx.provide('webServer', { register: (route: unknown) => { routes.add(route); return () => { routes.delete(route) } } } as never)
   ctx.provide('connection', { requestRejection: () => undefined } as never)
   ctx.provide('credentials', { resolve: async () => undefined } as never)
@@ -53,7 +58,15 @@ test('UI and agent share one service; mutation approval fails closed and lifecyc
     assert.equal(asks, 1)
     assert.equal((await ctx.koishiSkillsMcpManager.execute({ action: 'mcp.list' }) as { revision: number }).revision, 0)
     outcome = 'allowed-once' // Test-only answerer; never changes the real session policy.
-    assert.equal((await call(save)).isError, false)
+    failAfterCommit = true
+    const result = await call(save)
+    const saved = await document()
+    assert.equal(saved.revision, 1); assert.equal(saved.servers.length, 1)
+    assert.deepEqual(saved.servers[0], { ...save.server, id: saved.servers[0].id })
+    assert.equal(result.isError, false, 'a committed save is not a failed tool call')
+    assert.deepEqual(result.value, { saved: true, revision: 1, runtimeWarning: 'NATIVE_UNAVAILABLE' })
+    assert.equal((await call({ action: 'mcp.list' })).isError, true, 'read failure remains distinct')
+    failAfterCommit = false
     const toolList = await call({ action: 'mcp.list' })
     assert.deepEqual(toolList.value, await ctx.koishiSkillsMcpManager.execute({ action: 'mcp.list' }))
     assert.equal((toolList.value as { revision: number }).revision, 1)
