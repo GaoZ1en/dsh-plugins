@@ -141,6 +141,7 @@ test('session body, header portal and click-through overlay share one retained h
     byClass(tree, 'kden-board-body').props.ref.current = body
   })
   const content = tree => one(byClass(tree, 'kden-conversation-layer'), n => n.props.SessionProvider === f.props.SessionProvider)
+  assert.equal(pane.tree.props['data-den-drop-session'], 's'); assert.equal(pane.tree.props['data-den-drop-paused'], undefined)
   const child = content(pane.render()), board = f.component(child.type, child.props), provider = board.render()
   assert.equal(one(provider, n => n.type === f.props.SessionProvider), provider); assert.equal(provider.props.session.id, 's')
   assert.ok(one(provider, n => n.props.name === 'koishi.den.session')); const portal = one(provider, n => n.type === 'portal')
@@ -152,6 +153,7 @@ test('session body, header portal and click-through overlay share one retained h
   for (const guard of [{ active: false }, { visible: false }, { toolsOpen: true }, { onDesk: false }]) {
     const next = pane.render({ ...props, ...guard }); const gated = board.render(content(next).props)
     assert.equal(nodes(gated, n => n.type === paint.type).length, 0)
+    if (guard.toolsOpen || guard.visible === false || guard.onDesk === false) assert.equal(next.props['data-den-drop-paused'], '')
     if (guard.toolsOpen) assert.equal(byClass(next, 'kden-conversation-layer').props.inert, true)
     if (guard.visible === false) assert.equal(byClass(next, 'kden-board-body').props.inert, true)
   }
@@ -165,6 +167,7 @@ test('unresolved Session has no host menu or provider until both catalogs are re
   const f = clientFixture(t, sessionBoard, { dirs: { ...workspaces(), phase: 'error' } })
   const p = f.pane(), pane = f.component(p.type, p.props)
   assert.equal(one(pane.tree, n => n.props.role === 'status').children[0], 'sessionUnavailable')
+  assert.equal(pane.tree.props['data-den-drop-session'], undefined)
   assert.equal(nodes(pane.tree, n => n.props.SessionProvider || n.props.name === 'contextMenu.button').length, 0)
   assert.deepEqual(f.retained, [])
   f.directories.set(workspaces()); await tick()

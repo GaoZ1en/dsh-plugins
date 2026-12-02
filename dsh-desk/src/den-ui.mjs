@@ -64,6 +64,7 @@ const DEN_STYLE = `
 .kden-strip{position:relative;isolation:isolate;display:flex;gap:12px;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:thin;flex:1;min-height:0;padding-block:12px 10px}
 .kden-strip::before,.kden-strip::after{content:'';flex:none;pointer-events:none}.kden-strip::before{width:0;order:-1}.kden-strip::after{order:2147483647;width:0}
 .kden-board{box-sizing:border-box;flex:0 0 var(--kden-board-w);display:flex;flex-direction:column;min-height:0;min-width:0;position:relative;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-base)}
+.kden-board[data-den-file-hover]{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}
 .kden-board[hidden]{display:none}.kden-board[data-current=true]{border-color:var(--dsw-alias-border-l2)}
 .kden-board-head{height:37px;flex:none;display:flex;align-items:center;gap:3px;min-width:0;padding:0 7px 0 9px;border-radius:11px 11px 0 0;border-bottom:1px solid var(--dsw-alias-border-l1)}
 .kden-board-kind{display:grid;place-items:center;flex:0 0 22px;color:var(--dsw-alias-label-tertiary)}
@@ -784,6 +785,8 @@ export function createDenUI(React, deps) {
           fileHeadTarget ? createPortal(controls, fileHeadTarget) : null, content),
       })) : null
     return h('section', { className: 'kden-board', ref: putRef, hidden: !onDesk,
+      'data-den-drop-session': board.kind === 'session' && sessionConfirmed ? board.sessionId : undefined,
+      'data-den-drop-paused': board.kind === 'session' && (bodyHidden || toolsOpen || fileSheet || view !== 'chat') ? '' : undefined,
       'data-current': active, 'data-board-id': board.id, 'data-den-tools-owner': toolsOwner || undefined, 'aria-label': title, style: { order: railOrder, '--kden-board-w': `${boardWidth}px` },
       onPointerDownCapture: focusPane, onFocusCapture: focusPane },
       h('header', { className: 'kden-board-head' },
