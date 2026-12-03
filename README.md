@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | [Desk](dsh-desk/README.md) | `0.29.1-public.1` | 把会话、网页、终端和文档放进可切换的桌面 |
 | [研究预设](koishi-research-preset/README.md) | `0.4.9-public.1` | 面向研究与英文 LaTeX 写作的 Agent 预设、数学工具配置和上下文恢复 |
-| [智能会话分组](smart-session-groups/README.md) | `0.3.0-rc.7.public.1` | 在工作区按三级组织会话；支持 AI 建议和可持久保留的手动归类 |
+| [智能会话分组](smart-session-groups/README.md) | `0.3.0-rc.8.public.1` | 在工作区按三级组织会话；支持 AI 建议和可持久保留的手动归类 |
 | [Markdown 复制](markdown-copy/README.md) | `0.1.1` | 复制选中的助手正文为 Markdown，并保留 LaTeX 源码 |
 | [Skills & MCP 管理器](skills-mcp-manager/README.md) | `0.2.2-koishi.4.public.1` | 管理 DSH 使用的本地 Skills 和 MCP 连接 |
 | [消息样式](chatgpt-desktop-ui/README.md) | `0.2.13` | 蓝紫配色与思考区细边框，保留原生消息操作 |

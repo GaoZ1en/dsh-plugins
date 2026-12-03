@@ -1,5 +1,18 @@
 // Public slot-ledger adapter. The official workspace plugin remains mounted.
 // Every rendered alias owns its own declarations; no private renderer faces are borrowed.
+function nativeWorkspaceComponent(entry) {
+  if (entry.locale !== 'workspace') return undefined;
+  const component = entry.component;
+  if (typeof component === 'function' && component.name === 'WorkspaceBrowser') return component;
+  // Automation 1.0.27 may already have wrapped the official occurrence in place.
+  // A new winner makes Automation restore the old entry and wrap ours through
+  // its slot subscription. Never render the captured shell inside that alias.
+  const original = component?.__dshNativeTabOriginal;
+  if (component?.__dshNativeTabOwner === 'automation' && component.__dshAutomationWrapped === true
+      && original === component.__dshAutomationOriginal && typeof original === 'function'
+      && original.name === 'WorkspaceBrowser') return original;
+}
+
 export function installSmartSidebarAddon(ctx, React, SmartWorkspaceBrowser, api) {
   const slot = 'sidebar.workspaces';
   const alias = key => 'koishi.smartGroups.' + key;
@@ -21,7 +34,8 @@ export function installSmartSidebarAddon(ctx, React, SmartWorkspaceBrowser, api)
     };
     return { tree: visit(entry, slot, 0), keys, identities };
   };
-  const mount = (tree, root = false) => {
+  const mount = (tree, NativeWorkspaceBrowser) => {
+    const root = Boolean(NativeWorkspaceBrowser);
     const { source, sourceSlot, children } = tree;
     const declarations = Object.fromEntries(Object.entries(source.children ?? {}).map(([key, spec]) => [alias(key), spec]));
     const options = {
@@ -32,12 +46,24 @@ export function installSmartSidebarAddon(ctx, React, SmartWorkspaceBrowser, api)
       ...(source.locale ? { locale: source.locale } : {}),
       ...(source.select ? { select: source.select } : {}),
       ...(Object.keys(declarations).length ? { children: declarations } : {}),
-      ...(root ? { inject: (...args) => ({ ...(typeof source.inject === 'function' ? source.inject(...args) : source.inject ?? {}), smartGroupsApi: api }) }
-        : source.inject ? { inject: source.inject } : {}),
+      ...(root ? { inject: (...args) => ({
+        ...(typeof source.inject === 'function' ? source.inject(...args) : source.inject ?? {}),
+        smartGroupsApi: api, smartGroupsNativeActions: source.store ? args.at(-1) : undefined,
+      }) } : source.inject ? { inject: source.inject } : {}),
     };
-    const Component = root ? SmartWorkspaceBrowser : source.component;
+    const ChildComponent = source.component;
     function AuthorizedSidebarOccurrence(props) {
       const next = { ...props };
+      let Component = ChildComponent;
+      if (root) {
+        const { smartGroupsNativeActions } = props;
+        delete next.smartGroupsNativeActions;
+        // Automation's Scheduled tree uses its own store; it is not a second
+        // copy of the grouped Tasks tree (some of its workspace IDs are virtual).
+        const scheduled = smartGroupsNativeActions != null && props.actions !== smartGroupsNativeActions;
+        Component = scheduled ? NativeWorkspaceBrowser : SmartWorkspaceBrowser;
+        if (scheduled) delete next.smartGroupsApi;
+      }
       if (props.renderSlot) next.renderSlot = (key, ...args) => {
         if (!Object.hasOwn(source.children ?? {}, key)) throw new Error('Undeclared sidebar child: ' + key);
         return props.renderSlot(alias(key), ...args);
@@ -55,14 +81,15 @@ export function installSmartSidebarAddon(ctx, React, SmartWorkspaceBrowser, api)
     if (closed || updating) return;
     updating = true;
     try {
-      const original = ctx.slots.entries(slot).find(entry => entry.component?.name === 'WorkspaceBrowser' && entry.locale === 'workspace');
+      let native;
+      const original = ctx.slots.entries(slot).find(entry => (native = nativeWorkspaceComponent(entry)) !== undefined);
       if (!original) { signature = []; releaseWatches(); releaseMirrors(); return; }
       const snapshot = capture(original);
       if (signature.length === snapshot.identities.length && signature.every((entry, i) => entry === snapshot.identities[i])) return;
       signature = snapshot.identities;
       releaseWatches(); releaseMirrors();
       watches = [...snapshot.keys].map(key => ctx.slots.subscribe(key, sync));
-      mount(snapshot.tree, true);
+      mount(snapshot.tree, native);
     } catch (error) {
       releaseMirrors();
       console.warn('Smart groups: retaining the native sidebar because its extension tree cannot be safely mirrored.', error.message);

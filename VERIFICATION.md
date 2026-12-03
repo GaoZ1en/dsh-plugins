@@ -6,7 +6,7 @@
 | --- | --- |
 | [Desk](dsh-desk/README.md) | `0.29.1-public.1` 两次离线构建客户端逐字节一致。Node：622 项通过，4 项跳过；使用 rc.5 Electron/ASAR 的隔离测试：626 项全部通过。使用安装版原生附件组件验证文件跨栏拖入只交给落点会话、旧遮罩清除及非会话目标透传。该测试未在实际窗口操作 Finder。 |
 | [研究预设](koishi-research-preset/README.md) | 语法检查与 151 项测试通过，含离线 Desktop SDK 测试 |
-| [智能会话分组](smart-session-groups/README.md) | 重建客户端；`0.3.0-rc.7.public.1` 在 DSH rc.5 SDK 下 290 项通过、4 项仅适用 rc.1 而跳过；52 项离线 Chromium 检查通过，包括模拟另一处保存后重载：保留本地 77、显示远端 55，只有再次确认才写入 |
+| [智能会话分组](smart-session-groups/README.md) | `0.3.0-rc.8.public.1` 重建客户端；在 DSH rc.5 SDK 下 292 项通过、4 项仅适用 rc.1 而跳过。使用原版定时插件 `1.0.27` 验证双加载顺序、子插槽更新和卸载；「任务」显示工作区分组，「定时」的按任务、工作区、平铺三种视图保持原生。此项验证不操作实际窗口。 |
 | [Markdown 复制](markdown-copy/VERIFICATION.md) | 重建客户端；提供 Desktop 工件时 81 项测试通过 |
 | [Skills & MCP 管理器](skills-mcp-manager/README.md) | `0.2.2-koishi.4.public.1` 类型检查、构建和 105 项测试通过。另在挂载实际客户端的隔离组件测试中，保存后清单读取失败仍显示已保存；点刷新只重读，配置版本只递增一次 |
 | [消息样式](chatgpt-desktop-ui/VERIFICATION.md) | 重建客户端；提供 Desktop 工件时 40 项测试通过 |

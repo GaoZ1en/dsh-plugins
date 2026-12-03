@@ -1,4 +1,4 @@
-# Implementation contract — 0.3.0-rc.7.public.1
+# Implementation contract — 0.3.0-rc.8.public.1
 
 The supported DSH versions are listed in the package manifest. The client build baseline is the public npm release of `@deepseek-ai/dsh-client-ui-workspace` 0.2.2-rc.1. Tests use ESM JavaScript, node:test, Cordis 4.1.0 and React 18.3.1. Installation/profile changes are separate from local development.
 
@@ -47,7 +47,7 @@ Configuration is bound to consent and work using durable revision plus an epheme
 
 ## Client integration
 
-[Builder](<scripts/build-client.mjs>) pins the public npm client and checks that its transformations can restore the upstream bytes. Addon CSS has distinct class and tag identifiers, retaining the original rules without relying on the native workspace module's generated class names. The addon keeps the original uiWorkspace provider, composer dependency, native menus and shortcuts. Sidebar occurrences own unique alias child declarations and mirror native extension entries through public slot APIs. No original apply is rerun.
+[Builder](<scripts/build-client.mjs>) pins the public npm client and checks that its transformations can restore the upstream bytes. Addon CSS has distinct class and tag identifiers, retaining the original rules without relying on the native workspace module's generated class names. The addon keeps the original uiWorkspace provider, composer dependency, native menus and shortcuts. Sidebar occurrences own unique alias child declarations and mirror native extension entries through public slot APIs. No original apply is rerun. If Automation 1.0.27 has already wrapped the official occurrence, the addon accepts that known wrapper and registers its own grouped occurrence. Automation can then wrap the new winner; Tasks keeps the native store and shows groups, while Scheduled uses its own store and the ungrouped native renderer with the same authorized aliases.
 
 [Adapter](<src/client-addon.js>) adds one native workspace leaf item that opens document-flow management, and a `settings.section` registration. It adds no submenu, command-popup provider/API, individual-session menu items or manual batch-selection entry; row lock buttons and own-ID drag operations replace those actions. A command on a collapsed workspace uses the exact pinned native view action, then delivers a bounded/expiring event to the mounted grouping UI. Provider/model controls are global; workspace controls include only the local automatic toggle and grouping operations.
 
