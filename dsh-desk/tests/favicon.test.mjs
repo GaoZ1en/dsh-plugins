@@ -2,10 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { normalizeWebFavicon, createWebWorkspace } from '../src/core.mjs'
 
-test('favicon metadata accepts only bounded HTTP(S) addresses without credentials', () => {
+test('favicon metadata accepts only HTTP(S) addresses without credentials', () => {
   assert.equal(normalizeWebFavicon('/icon.png', 'https://example.org/page'), 'https://example.org/icon.png')
   assert.equal(normalizeWebFavicon('https://cdn.example.org/icon.ico', 'https://example.org/page'), 'https://cdn.example.org/icon.ico')
-  for (const icon of ['', null, 'javascript:alert(1)', 'file:///tmp/icon.png', 'data:image/svg+xml,test', 'https://user:secret@example.org/a', 'x'.repeat(8193)]) assert.equal(normalizeWebFavicon(icon, 'https://example.org/'), null)
+  for (const icon of ['', null, 'javascript:alert(1)', 'file:///tmp/icon.png', 'data:image/svg+xml,test', 'https://user:secret@example.org/a']) assert.equal(normalizeWebFavicon(icon, 'https://example.org/'), null)
   assert.equal(normalizeWebFavicon('http://127.0.0.1:61920/icon.png', 'https://example.org/', ['http://127.0.0.1:61920']), null)
 })
 

@@ -61,6 +61,9 @@ test('explicit preferences persist independently of pinned pages', async () => {
   assert.equal(storage.getItem(WEB_STORAGE_KEY), pins)
   const restored = make(storage)
   assert.deepEqual(restored.getSnapshot().preferences, { toolbarAutoHide: true, searchEngine: 'duckduckgo' })
+  restored.resetPreferences()
+  assert.deepEqual(restored.getSnapshot().preferences, { toolbarAutoHide: false, searchEngine: 'google' })
+  assert.equal(storage.getItem(WEB_STORAGE_KEY), pins)
   await Promise.all([api.dispose(), restored.dispose()])
 })
 

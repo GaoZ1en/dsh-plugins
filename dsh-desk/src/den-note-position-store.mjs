@@ -1,7 +1,7 @@
 import { denReadNotePosition } from './den-note-position.mjs'
 
 const DEN_NOTE_POSITION_KEY = 'koishi.desk.notePositions.v1'
-const denNotePositionValidBoard = id => typeof id === 'string' && id.length > 0 && id.length <= 512 && !/[\u0000-\u001f\u007f]/u.test(id)
+const denNotePositionValidBoard = id => typeof id === 'string' && id.length > 0 && !/[\u0000-\u001f\u007f]/u.test(id)
 
 // Independent of the layout and the access ledger: only anonymous board keys
 // and validated position numbers, never content, file paths, or authority.

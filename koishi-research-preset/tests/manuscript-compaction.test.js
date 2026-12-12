@@ -6,7 +6,7 @@ import { archiveCompactionInput } from '../compaction-evidence.js';
 import { apply } from '../compaction.js';
 
 // These are supplied text states, not a scientific calculation or model test.
-const STATE = '当前贡献是由已接受响应构造矩阵元；读者熟悉表示论，但本文尚未给出归一化耦合映射，条件定理的端点条件仍未核查。现行 main.tex 用英文，局部请求仅审读。已采用 θ→Θ、ω→Ω；θ_μ 不变。Ψ→φ 仅提议；删去 boundary/corner 说明已拒绝。整体重写已批准但尚未实施，当前请求仍仅审读小节、不改源。边界条件缺口未解决。';
+const STATE = 'Review the blue and green labels in the example draft. A change to the first label was proposed, not approved. Do not edit.';
 const history = { tools: [], updates: [] };
 const agent = { options: { provider: 'fallback', model: 'old' }, session: {
   id: 'manuscript-route', requestHeader: () => ({ config: { provider: 'current', model: 'active' } }), toolHistory: () => history,
@@ -16,7 +16,7 @@ const policy = { targetChars: 6000, maxChars: 12000 };
 
 test('research instruction preserves current conditions, failed checks and exact archived references', () => {
   const instruction = researchSummaryInstruction();
-  for (const topic of ['用户的明确要求', '边界条件', '关键公式', '失败线索', '准确读取入口', '使用对话的主要语言']) {
+  for (const topic of ['用户的明确要求', '边界条件', '关键公式', '失败分支', '准确来源', '使用对话的主要语言']) {
     assert.ok(instruction.includes(topic), topic);
   }
   const input = { messages: [] };
@@ -44,7 +44,7 @@ test('manuscript request changes only built-in instruction, not source messages,
   const message = Object.freeze({ role: 'user', content: [Object.freeze({ type: 'text', text: STATE })] });
   const input = Object.freeze({ messages: Object.freeze([message]), tools: Object.freeze([{ name: 'read', parameters: {} }]) });
   const signal = new AbortController().signal;
-  const footer = '历史事件索引: /private/actual-index.txt\n历史分段原文: /private/actual-readable.jsonl';
+  const footer = '历史事件索引: /fixture/actual-index.txt\n历史分段原文: /fixture/actual-readable.jsonl';
   const output = buildSummaryRequest(input, agent, config, signal, { summaryProfile: 'manuscript', summaryPolicy: policy, evidenceFooter: footer });
   const research = buildSummaryRequest(input, agent, config, signal);
   assert.equal(output.messages[0], message);
@@ -89,7 +89,7 @@ async function fixture({ profile = 'manuscript', body = STATE, finish = { kind: 
       if (failStore) throw new Error('ENOSPC');
       writes.push(structuredClone(request));
       if (controller && writes.length === 1) controller.abort();
-      return { locator: `/private/${request.suggestedName}`, bytes: Buffer.byteLength(request.content) };
+      return { locator: `/fixture/${request.suggestedName}`, bytes: Buffer.byteLength(request.content) };
     } },
     llm: { async *stream(options) {
       assert.equal(writes.length, 2, 'both actual artifacts must precede model request');
@@ -117,7 +117,8 @@ for (const profile of ['research', 'manuscript']) {
     assert.equal(f.calls.length, 1);
     assert.equal(result.rawOutput[0].text, STATE);
     assert.match(result.summary[0].text, new RegExp(`${profile}-context-index.txt`));
-    assert.match(result.summary[0].text, /session_event_read/);
+    assert.doesNotMatch(result.summary[0].text, /session_event_read|context-readable.jsonl/);
+    assert.ok(!f.calls[0].messages.at(-1).content[0].text.includes('context-index.txt'));
     assert.equal(result.llmStreamCall, true);
     assert.deepEqual(result.usage, { inputTokens: 10, outputTokens: 12 });
     assert.deepEqual(f.writes.map(x => x.suggestedName), [`${profile}-context-readable.jsonl`, `${profile}-context-index.txt`]);
@@ -163,7 +164,7 @@ test('invalid profile is rejected before archive writes or mounting Host engine'
 });
 test('manuscript summary retains actual footer without altering raw returned content', () => {
   const output = { summary: [{ type: 'text', text: STATE }], rawOutput: [{ type: 'text', text: STATE }] };
-  const footer = '历史事件索引: /private/manuscript-context-index.txt';
+  const footer = '历史事件索引: /fixture/manuscript-context-index.txt';
   const result = finalizeCheckpoint(output, footer, policy);
   assert.equal(result.rawOutput, output.rawOutput);
   assert.equal(result.summary[0].text, STATE + '\n\n' + footer);

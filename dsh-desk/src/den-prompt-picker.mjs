@@ -13,8 +13,14 @@ export function denInsertPrompt(target, actions, text) {
 }
 export function denPromptRows(items, ws, query = '') {
   const words = query.trim().toLowerCase().split(/\s+/u).filter(Boolean)
-  return items.filter(item => (item.workspaceId === null || item.workspaceId === ws) && words.every(word => (item.title+'\n'+item.body).toLowerCase().includes(word)))
-    .sort((a,b) => Number(b.pinned)-Number(a.pinned) || b.lastUsedAt-a.lastUsedAt || a.title.localeCompare(b.title) || a.id.localeCompare(b.id))
+  return items.filter(item => {
+    if (item.workspaceId !== null && item.workspaceId !== ws) return false
+    if (!words.length) return true
+    const title = item.title.toLowerCase(), pending = words.filter(word => !title.includes(word))
+    if (!pending.length) return true
+    const body = item.body.toLowerCase()
+    return pending.every(word => body.includes(word))
+  }).sort((a,b) => Number(b.pinned)-Number(a.pinned) || b.lastUsedAt-a.lastUsedAt || a.title.localeCompare(b.title) || a.id.localeCompare(b.id))
 }
 export function denPromptPosition(board, anchor, width, height) {
   const left = Math.max(6,board.left+6), right = Math.min(width-6,board.right-6)
@@ -49,11 +55,17 @@ export function createDenPromptPicker(React, deps) {
     const L=(zh,en)=>deps.locale()==='zh'?zh:en
     const [view,setView]=useState(request.kind==='bookmark'?'history':'list'),[items,setItems]=useState([]),[query,setQuery]=useState(''),[cursor,setCursor]=useState(0),[item,setItem]=useState(null),[operationError,setError]=useState(''),[readError,setReadError]=useState(''),[loading,setLoading]=useState(true),[layout,setLayout]=useState(null),[stale,setStale]=useState(false)
     const error=operationError||(view==='list'?readError:'')
-    const target=useRef(request.target), alive=useRef(true), serial=useRef(0), panel=useRef(null),search=useRef(null), once=useRef(false),[busy,setBusy]=useState(false)
+    const target=useRef(request.target), alive=useRef(true), reading=useRef(null), panel=useRef(null),search=useRef(null), once=useRef(false),[busy,setBusy]=useState(false)
     const draft=useInput(s=>s.draft), phase=useInput(s=>s.phase), canList=useSessionAccess(sessionId,'workspaceFiles/list')
     const listFiles=useCallback(async(path,signal)=>{if(!canList||!deps.workspaceFiles) throw Error('denied'); const r=await deps.workspaceFiles.list(sessionId,path||'.',signal); if(!r?.ok) throw Error('failed');return r.value.entries},[sessionId,canList])
-    const load=useCallback(async(afterSave=false)=>{const id=++serial.current;setLoading(true);try{const next=await deps.client.list();if(alive.current&&serial.current===id){setItems(next);setReadError('')}}catch{if(alive.current&&serial.current===id)setReadError(prev=>afterSave||prev==='savedReload'?'savedReload':'load')}finally{if(alive.current&&serial.current===id)setLoading(false)}},[])
-    useLayoutEffect(()=>{alive.current=true;return()=>{alive.current=false;serial.current++}},[])
+    const load=useCallback(async(afterSave=false)=>{
+      reading.current?.abort(); const task=new AbortController(); reading.current=task; setLoading(true)
+      const current=()=>alive.current&&!task.signal.aborted
+      try{const next=await deps.client.list(task.signal);if(current()){setItems(next);setReadError('')}}
+      catch{if(current())setReadError(prev=>afterSave||prev==='savedReload'?'savedReload':'load')}
+      finally{if(current()){reading.current=null;setLoading(false)}}
+    },[])
+    useLayoutEffect(()=>{alive.current=true;return()=>{alive.current=false;reading.current?.abort()}},[])
     useEffect(()=>{void load()},[load])
     useLayoutEffect(()=>{
       const btn=buttonRef.current, board=btn?.closest('.kden-board'); if(!board){close(false);return}

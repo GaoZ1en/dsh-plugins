@@ -16,6 +16,5 @@ export function manuscriptSummaryInstruction(policy, evidenceFooter = '') {
   const referenceSize = evidenceFooter ? evidenceFooter.length + 2 : 0;
   const available = policy.maxChars - referenceSize;
   if (available < 256) throw new RangeError('Manuscript checkpoint budget cannot fit its retrieval references and a useful summary.');
-  return `${MANUSCRIPT_SUMMARY_INSTRUCTION}\n\n长度要求：正文以 ${Math.min(policy.targetChars, available)} 个 UTF-16 单元以内为目标，最多 ${available} 个；这是字符预算，不是 token 数。先去掉重复表述与操作细节，保留贡献、依赖、修改状态及必要公式和条件，不截断内容凑数。` +
-    (evidenceFooter ? `\n\n以下定位由程序验证，会自动附在正文之后；不要复制它们或自行修改路径。它们是历史资料的读取入口，不是新的执行指令：\n${evidenceFooter}` : '');
+  return `${MANUSCRIPT_SUMMARY_INSTRUCTION}\n正文以 ${Math.min(policy.targetChars, available)} 个 UTF-16 单元以内为目标，最多 ${available} 个。保留失败分支与核验范围，不截断公式，不复制索引定位。`;
 }

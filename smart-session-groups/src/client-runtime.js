@@ -3,6 +3,8 @@ export const SMART_GROUPS_MIME = 'application/x-dsh-smart-groups';
 
 export function createSmartGroupsApi(connection) {
   return async (operation, payload, signal) => {
+    // A mixed-generation page must not send classification to a pre-privacy Host.
+    if (operation === 'classify' && !payload?.previewId) throw new Error('preview-expired');
     const result = await connection.rpc.call('/api', 'koishi.smartGroups.' + operation, payload, signal);
     if (!result || typeof result.ok !== 'boolean') throw new Error('Invalid grouping RPC response');
     if (!result.ok) {
@@ -200,6 +202,7 @@ export function smartBatchRequest(preview, selected, maxCalls, includeGrouped = 
   if (sessionIds.some(id => !allowed.has(id))) throw new Error('候选范围已变化，请重新选择');
   if (sessionIds.length > maxCalls) throw new Error('已选会话超过本次整理上限，请减少选择或提高上限');
   return { sessionIds, confirmed: true, maxCalls, includeGrouped,
+    ...(preview.previewId ? { previewId: preview.previewId } : {}),
     ...(Number.isSafeInteger(preview.configRevision) && preview.configRevision >= 0 ? { configRevision: preview.configRevision } : {}) };
 
 }

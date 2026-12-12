@@ -1,4 +1,4 @@
-import { DEN_RASTER_LIMIT, denFileType, denLocalFilePath } from './den-file-model.mjs'
+import { denFileType, denLocalFilePath } from './den-file-model.mjs'
 
 export function denNoteRelativeParts(value) {
   if (typeof value !== 'string' || value.length > 768) return null
@@ -89,28 +89,30 @@ function denRasterMime(path, bytes) {
   return null
 }
 
-export const DEN_NOTE_RASTER_TOO_LARGE = Object.freeze({ kind: 'too-large' })
-
 export async function denLoadNoteRaster(files, source, target, signal) {
   const path = denNoteLinkPath(source, target, { raster: true })
   if (!path) return null
   try {
     const stat = await denVerifyNoteTarget(files, source, path, signal)
     if (!stat || !Number.isSafeInteger(stat.bytes) || stat.bytes < 8) return null
-    if (stat.bytes > DEN_RASTER_LIMIT) return DEN_NOTE_RASTER_TOO_LARGE
-    const bytes = new Uint8Array(stat.bytes)
-    let offset = 0
-    while (offset < bytes.length) {
+    const header = new Uint8Array(Math.min(stat.bytes, 12)), chunks = []
+    let offset = 0, type
+    while (offset < stat.bytes) {
       signal?.throwIfAborted()
-      const result = await files.readBytes(source.sessionId, path, { range: { offset, length: Math.min(bytes.length - offset, 256 * 1024) } }, signal)
+      const length = Math.min(stat.bytes - offset, 256 * 1024)
+      const result = await files.readBytes(source.sessionId, path, { range: { offset, length } }, signal)
+      signal?.throwIfAborted()
       const value = result?.ok && result.value
-      if (!value || value.absolutePath !== stat.absolutePath || value.version !== stat.version || value.bytes !== bytes.length
-        || value.offset !== offset || !(value.data instanceof Uint8Array) || !value.data.length || value.data.length + offset > bytes.length) return null
-      bytes.set(value.data, offset)
+      if (!value || value.absolutePath !== stat.absolutePath || value.version !== stat.version || value.bytes !== stat.bytes
+        || value.offset !== offset || !(value.data instanceof Uint8Array) || !value.data.length || value.data.length > length) return null
+      if (offset < header.length) {
+        header.set(value.data.subarray(0, header.length - offset), offset)
+        if (offset + value.data.length >= header.length && !(type = denRasterMime(path, header))) return null
+      }
+      chunks.push(value.data)
       offset += value.data.length
-      if (Boolean(value.eof) !== (offset === bytes.length)) return null
+      if (Boolean(value.eof) !== (offset === stat.bytes)) return null
     }
-    const type = denRasterMime(path, bytes)
-    return type ? new Blob([bytes], { type }) : null
+    return new Blob(chunks, { type })
   } catch { return null }
 }

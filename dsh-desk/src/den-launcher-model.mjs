@@ -147,5 +147,7 @@ export function denLauncherRows({ desk, catalog, workspaces, workspaceOrder, que
   const localWorkspaces = new Set(local.filter(isKnownSession).map(id => ownerBySession.get(id)).filter(Boolean))
   if (localWorkspaces.size === 0) return rows
   const recentIds = [...catalogIds].filter(id => localWorkspaces.has(ownerBySession.get(id)) && isKnownSession(id) && !catalog.byId[id].blank)
+  // Home recents are suggestions, not the directory: typed search and the
+  // quick finder still expose all matching Sessions, including older ones.
   return rows.concat(sessionRows(metadata({ ...catalog, ids: recentIds }, '', null).slice(0, 6)))
 }

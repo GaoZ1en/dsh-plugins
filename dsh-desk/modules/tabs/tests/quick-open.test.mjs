@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { createDeskFinder } from '../../../src/runtime/shortcuts.mjs'
 import { quickSessionItems, createSessionQuickOpen } from '../src/quick-open.mjs'
 const summary = (id, title, updatedAt = 0, extra = {}) => ({ id, title, displayTitle: title || 'directory-is-not-title', updatedAt, blank: false, ...extra })
 const catalog = (...rows) => ({ phase: 'ready', ids: rows.map(row => row.id), byId: Object.fromEntries(rows.map(row => [row.id, row])) })
@@ -33,12 +33,11 @@ test('search is Unicode-normalized metadata matching: title, workspace/path and 
   assert.deepEqual(quickSessionItems(source, workspaces, 'private message content', null), [])
 })
 
-test('exact/prefix title matches rank before weaker matches; recency uses updatedAt and list is bounded', () => {
+test('exact/prefix title matches rank before weaker matches; recency uses updatedAt', () => {
   const source = catalog(summary('x', 'alpha other', 100), summary('y', 'alpha', 1), summary('z', 'other alpha', 200))
   assert.deepEqual(quickSessionItems(source, {}, 'alpha', 'x').map(row => row.id), ['y', 'x', 'z'])
   const many = catalog(...Array.from({ length: 150 }, (_, i) => summary('id-' + i, 'Title ' + i, i)))
   const rows = quickSessionItems(many, {}, '', null)
-  assert.equal(rows.length, 80)
   assert.equal(rows[0].id, 'id-149')
   assert.deepEqual(quickSessionItems({ ...many, phase: 'pending' }, {}, '', null), [])
 })
@@ -124,17 +123,12 @@ test('subscriber lifecycle, duplicate refresh and disposal never leak view state
 })
 
 test('Desk quick finder reads live metadata and routes the selected Session through the Desk', () => {
-  const source = readFileSync(new URL('../../../src/den-apply.mjs', import.meta.url), 'utf8')
-  const start = source.indexOf('  const quickOpen = createSessionQuickOpen({')
-  const end = source.indexOf('  const openQuick =', start)
-  assert.ok(start >= 0 && end > start)
   const data = catalog(summary('a', '计算渐近对称', 2))
   const sessionList = { getSnapshot: () => data }
   const workspaceList = { getSnapshot: () => workspaces }
   const calls = []
   const actions = { hostSelected: () => 'a', routeSession(id) { calls.push(id); return true } }
-  const c = new Function('createSessionQuickOpen', 'sessionList', 'workspaceList', 'actions', 't',
-    source.slice(start, end) + '\nreturn quickOpen')(createSessionQuickOpen, sessionList, workspaceList, actions, () => '未命名会话')
+  const c = createDeskFinder({ sessionList, workspaceList, actions, t: () => '未命名会话' })
   c.open()
   assert.equal(c.getSnapshot().error, null)
   c.setQuery('计算渐近')

@@ -7,7 +7,7 @@ const agent = (config, options = {}) => ({ options, session: { id: 'test-session
 const base = { maxTokens: 32768, summarizationProvider: '', summarizationModel: '', modelPolicies: [] };
 
 test('durable route, prefix, tool history, cancellation and audit fields are preserved', () => {
-  const message = Object.freeze({ role: 'user', content: [{ type: 'text', text: 'signature -+++; boundary Γ' }] });
+  const message = Object.freeze({ role: 'user', content: [{ type: 'text', text: 'Define a triangle ABC' }] });
   const tools = Object.freeze([{ name: 'sage_run', description: 'x', parameters: {} }]);
   const input = Object.freeze({ messages: Object.freeze([message]), tools });
   const signal = new AbortController().signal;
@@ -79,14 +79,14 @@ test('invalid research budgets fail before mounting or model usage', () => {
     assert.throws(() => splitResearchConfig(config));
   }
 });
-test('the directive reserves both references while keeping the replay prefix unchanged', () => {
-  const footer = '历史事件索引: /private/index.txt\n历史分段原文: /private/source.jsonl';
+test('the directive reserves locator space without forwarding locators while keeping the replay prefix unchanged', () => {
+  const footer = '历史事件索引: /fixture/index.txt\n历史分段原文: /fixture/source.jsonl';
   const input = { messages: [Object.freeze({ role: 'user', content: [{ type: 'text', text: 'critical λ > 0' }] })] };
   const summaryPolicy = { targetChars: 900, maxChars: 1000 };
   const result = buildSummaryRequest(input, agent({ provider: 'p', model: 'm' }), base, undefined, { summaryPolicy, evidenceFooter: footer });
   assert.equal(result.messages[0], input.messages[0]);
   assert.ok(result.messages.at(-1).content[0].text.includes(`最多 ${1000 - footer.length - 2} 个`));
-  assert.ok(result.messages.at(-1).content[0].text.includes(footer));
+  assert.ok(!result.messages.at(-1).content[0].text.includes(footer));
   assert.equal(result.maxTokens, 32768);
   assert.throws(() => researchSummaryInstruction({ targetChars: 600, maxChars: 1000 }, 'x'.repeat(800)), /budget/);
 });

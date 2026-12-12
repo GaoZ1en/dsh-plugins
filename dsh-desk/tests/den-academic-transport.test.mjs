@@ -5,12 +5,12 @@ import { denMakeWorkspaceReader } from '../src/den-file-access.mjs'
 
 const uri = 'https://app.example.test'
 
-test('the Host publishes only the two fixed PDF dependency routes', async () => {
+test('the Host publishes only the fixed PDF dependency routes', async () => {
   const routes = new Map(), dispose = []
   const scope = { inject() { /* No optional Connection, profile or model services in this composition. */ }, effect(fn) { dispose.push(fn()) }, webServer: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } } }
   apply({ inject(keys, activate) { assert.deepEqual(keys, ['webServer']); activate(scope) } })
   try {
-    assert.deepEqual([...routes.keys()], ['pdf.min.mjs', 'pdf.worker.min.mjs'].map(name => DEN_PDF_ASSET_BASE + name))
+    assert.deepEqual([...routes.keys()], ['pdf.min.mjs', 'pdf.worker.min.mjs', 'jbig2_nowasm_fallback.js'].map(name => DEN_PDF_ASSET_BASE + name))
     for (const [path, route] of routes) {
       assert.equal(route.kind, 'exact')
       const script = await route.resource(new Request(uri + path))

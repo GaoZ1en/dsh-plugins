@@ -118,7 +118,7 @@ test('Desk mounts completion as its own optional effect, not a new WebServer end
     },
   }
   apply({ inject(keys, activate) { assert.deepEqual(keys, ['webServer']); activate(scoped) } }, TEST_CONFIG)
-  assert.equal(webRoutes.length, 2)
+  assert.deepEqual(webRoutes.map(route => route.path.split('/').pop()), ['pdf.min.mjs', 'pdf.worker.min.mjs', 'jbig2_nowasm_fallback.js'])
   assert.deepEqual([...f.routes.keys()], [COMPLETE, STATUS])
   await Promise.all(effects.map(clean => clean?.()))
   assert.equal(f.routes.size, 0)

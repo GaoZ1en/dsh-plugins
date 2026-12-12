@@ -2,12 +2,6 @@ import { createDenDocumentEngine } from './den-document-engine.mjs'
 
 // A local Desktop document is a pathname. Workspace references and transient
 // browser snapshots are separate; the layout never contains a file handle.
-export const DEN_NOTE_LIMIT = 4 * 1024 * 1024
-export const DEN_PDF_LIMIT = 100 * 1024 * 1024
-export const DEN_RASTER_LIMIT = 2 * 1024 * 1024
-export const DEN_FILE_QUOTE_LIMIT = 16_000
-export const denFileByteLimit = type => type === 'pdf' ? DEN_PDF_LIMIT : DEN_NOTE_LIMIT
-
 export function denFileType(name) {
   if (typeof name !== 'string' || !name || name.length > 255 || /[\\/\u0000-\u001f\u007f]/u.test(name)) return null
   if (/\.pdf$/iu.test(name)) return 'pdf'
@@ -28,7 +22,7 @@ export function denFileMeta(value) {
   if (!value || !['note', 'pdf'].includes(value.type) || denFileType(value.name) !== value.type) return null
   const result = { name: value.name, type: value.type }
   if (value.type === 'pdf') {
-    if (Number.isSafeInteger(value.page) && value.page >= 1 && value.page <= 100000) result.page = value.page
+    if (Number.isSafeInteger(value.page) && value.page >= 1) result.page = value.page
     if (Number.isFinite(value.zoom) && value.zoom >= .25 && value.zoom <= 5) result.zoom = value.zoom
   }
   // A workspace ref may be restored only through DSH's own read authorization.
@@ -55,7 +49,7 @@ function denFileIssue(code) {
   return Object.assign(new Error(code), { code })
 }
 async function denReadSelectedFile(file, type) {
-  if (!file || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > denFileByteLimit(type)) throw denFileIssue('fileSize')
+  if (!file || !Number.isSafeInteger(file.size) || file.size < 0) throw denFileIssue('fileReadFailed')
   const bytes = new Uint8Array(await file.arrayBuffer())
   if (bytes.length !== file.size) throw denFileIssue('fileChanged')
   if (type === 'pdf') {
@@ -66,14 +60,14 @@ async function denReadSelectedFile(file, type) {
   catch { throw denFileIssue('fileFormat') }
 }
 
-// Public compatibility façade. The engine receives only bounded file I/O and
+// Public compatibility façade. The engine receives only document I/O and
 // metadata validation; it cannot discover a file, ask DSH for a grant, or persist one.
 export function createDenFileRuntime(options) {
-  return createDenDocumentEngine({ meta: denFileMeta, validPath: denLocalFilePath, read: denReadSelectedFile, noteLimit: DEN_NOTE_LIMIT }, options)
+  return createDenDocumentEngine({ meta: denFileMeta, validPath: denLocalFilePath, read: denReadSelectedFile }, options)
 }
 
 export function denFileQuote({ name, type }, selection) {
-  if (!selection || typeof selection.text !== 'string' || !selection.text.trim() || selection.text.length > DEN_FILE_QUOTE_LIMIT || denFileType(name) !== type) return null
+  if (!selection || typeof selection.text !== 'string' || !selection.text.trim() || denFileType(name) !== type) return null
   const page = type === 'pdf' && Number.isSafeInteger(selection.page) && selection.page > 0 ? selection.page : null
   return { text: selection.text, source: page ? `${name} · ${page}` : name }
 }

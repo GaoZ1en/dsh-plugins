@@ -3,9 +3,9 @@
 import { DEN_CONCEAL_SYMBOLS, DEN_CONCEAL_GREEK, DEN_CONCEAL_NOT, DEN_CONCEAL_BRACKETS, DEN_CONCEAL_SIZED_BRACKETS, DEN_CONCEAL_OPERATORS, DEN_CONCEAL_FRACTIONS, DEN_CONCEAL_SOURCE_TABLES, DEN_CONCEAL_KATEX_LITERAL, DEN_CONCEAL_KATEX_UNSIZED } from './den-note-conceal-symbols.mjs'
 import { denConcealWrappers, denConcealSafeColor } from './den-note-conceal-wrappers.mjs'
 
-const MAX_BODY = 12_000
-const MAX_FRAC_ARGUMENT = 180, MAX_FRAC = 384
-const MAX_SCRIPT_SOURCE = 160, MAX_SCRIPT_GLYPHS = 40, MAX_SCRIPT_DEPTH = 4
+// Nested script projections are recursive and get progressively smaller.
+const MAX_SCRIPT_DEPTH = 4
+const DEN_CONCEAL_VULGAR_WIDTH = Math.max(...Object.keys(DEN_CONCEAL_FRACTIONS).map(key => key.length))
 const FRAC = new Set(['\\frac', '\\dfrac', '\\tfrac'])
 const GREEK = Object.freeze({ alpha: 'α', beta: 'β', gamma: 'γ', Gamma: 'Γ', delta: 'δ', Delta: 'Δ', epsilon: 'ϵ', varepsilon: 'ε', zeta: 'ζ', eta: 'η', theta: 'θ', vartheta: 'ϑ', Theta: 'Θ', iota: 'ι', kappa: 'κ', lambda: 'λ', Lambda: 'Λ', mu: 'μ', nu: 'ν', xi: 'ξ', Xi: 'Ξ', pi: 'π', Pi: 'Π', varpi: 'ϖ', rho: 'ρ', varrho: 'ϱ', sigma: 'σ', Sigma: 'Σ', varsigma: 'ς', tau: 'τ', upsilon: 'υ', Upsilon: 'Υ', phi: 'ϕ', varphi: 'φ', Phi: 'Φ', chi: 'χ', psi: 'ψ', Psi: 'Ψ', omega: 'ω', Omega: 'Ω' })
 const SPACING = new Map([['\\,', ' '], ['\\:', ' '], ['\\;', ' '], ['\\ ', ' '], ['\\thinspace', ' '], ['\\medspace', ' '], ['\\thickspace', ' '], ['\\enspace', ' '], ['\\quad', ' '], ['\\qquad', '  ']])
@@ -47,16 +47,17 @@ function compactActivity(source, start, end, positions, linewise) {
   return (from, to) => edges[to - start + 1] > edges[from - start]
 }
 
-function compactProtected(body, protect, blocked) {
+function compactProtected(body, protect) {
   const allowedWrappers = new Set()
   // Text arguments use TeX braces (ordinary parentheses inside text do not
   // balance them); stars and unbraced single-token arguments are protected too.
   const lex = /\\(?:[A-Za-z]+|[^\r\n])?|%[^\r\n]*|[{}]/gu
-  const closes = new Map(), opens = [], text = [], tokens = new Map()
+  const closes = new Map(), opens = [], text = [], tokens = new Map(), literals = []
+  const literal = (at, to) => { protect(at, to); literals.push({ at, to }) }
   for (let match; (match = lex.exec(body));) {
     const [value] = match, at = match.index, end = lex.lastIndex
     tokens.set(at, end)
-    if (value[0] === '%') { protect(at, end); continue }
+    if (value[0] === '%') { literal(at, end); continue }
     if (value === '{') { opens.push(at); continue }
     if (value === '}') { if (opens.length) closes.set(opens.pop(), end); continue }
     const name = value.slice(1)
@@ -69,12 +70,14 @@ function compactProtected(body, protect, blocked) {
         while (to < body.length && body[to] !== '\r' && body[to] !== '\n' && body[to] !== char) to++
         if (body[to] === char) to++
       }
-      protect(at, to); lex.lastIndex = to; tokens.set(at, to)
+      literal(at, to); lex.lastIndex = to; tokens.set(at, to)
     } else if (TEXT_ARGS.has(name) || /^text[A-Za-z]+$/u.test(name) && !Object.hasOwn(DEN_CONCEAL_SOURCE_TABLES.cmd_symbols, name)) {
       text.push({ at, end: end + Number((name === 'operatorname' || name === 'tag') && body[end] === '*'), count: TEXT_ARGS.get(name) ?? 1 })
     }
   }
+  let protectedThrough = 0, index = 0
   for (const { at, end, count } of text) {
+    while (literals[index]?.to <= at) index++
     let to = end
     for (let n = 0; n < count && to < body.length; n++) {
       while (to < body.length) {
@@ -90,36 +93,80 @@ function compactProtected(body, protect, blocked) {
     if (['newcommand', 'renewcommand', 'providecommand', 'def'].includes(command)) {
       // Optional arity and \\def parameter text are not ordinary arguments.
       // Conservatively leave the formula tail literal after a definition.
-      protect(at, body.length); continue
+      protect(at, body.length); protectedThrough = body.length; continue
     }
-    if (command === 'textcolor' && !blocked(at, at + 1)) {
+    if (command === 'textcolor' && at >= protectedThrough) {
       const first = end + (/^[\t ]*/u.exec(body.slice(end))[0].length)
       const firstTo = closes.get(first)
       const second = firstTo == null ? null : firstTo + (/^[\t ]*/u.exec(body.slice(firstTo))[0].length)
       const secondTo = closes.get(second)
       if (secondTo === to && denConcealSafeColor(body.slice(first + 1, firstTo - 1)) && !/[\r\n]/u.test(body.slice(at, to))) continue
     }
-    if ((command === 'text' || command === 'operatorname') && !blocked(at, to)) allowedWrappers.add(at)
-    protect(at, to)
+    if ((command === 'text' || command === 'operatorname') && at >= protectedThrough && !(literals[index]?.at < to)) allowedWrappers.add(at)
+    protect(at, to); protectedThrough = Math.max(protectedThrough, to)
   }
-  return allowedWrappers
+  return { allowedWrappers, closes, literals }
+}
+
+// Wrappers use TeX braces, not the editor's mixed delimiter-pair recovery.
+// Reuse the lexer and locate syntax that can't be safely hidden by a wrapper.
+export function denConcealGroupLookup(source, { bodyFrom, bodyTo }, prepared) {
+  const body = source.slice(bodyFrom, bodyTo)
+  const { closes, literals } = prepared ?? compactProtected(body, () => {})
+  const newlines = Array.from(body.matchAll(/[\r\n]/gu), match => match.index)
+  function before(values, from, to, offset = value => value) {
+    let a = 0, b = values.length
+    while (a < b) {
+      const mid = a + Math.floor((b - a) / 2)
+      if (offset(values[mid]) < from) a = mid + 1
+      else b = mid
+    }
+    return a < values.length && offset(values[a]) < to
+  }
+  return open => {
+    const from = open - bodyFrom + 1
+    const stop = closes.get(from - 1)
+    if (stop === undefined) return undefined
+    if (before(literals, from, stop - 1, item => item.at) || before(newlines, from, stop - 1)) return undefined
+    return { from: open + 1, to: bodyFrom + stop - 1, end: bodyFrom + stop }
+  }
 }
 
 export function denMathCompactProjection(source, ctx, positions = [], linewise = false, marks = [], vulgarFractions = false) {
   if (typeof source !== 'string') return []
   const { range, pairs = [], tokens = [] } = ctx ?? {}
   const start = range?.bodyFrom, end = range?.bodyTo
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end > source.length || end <= start || end - start > MAX_BODY) return []
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end > source.length || end <= start) return []
   const touched = compactActivity(source, start, end, positions, linewise)
   if (touched(start, start) && touched(end, end) && positions.length === 1) return []
-  const blocked = new Uint8Array(end - start), occupied = new Uint8Array(end - start)
+  const occupied = new Uint8Array(end - start)
   const hits = (mask, from, to) => {
     for (let i = from - start; i < to - start; i++) if (mask[i]) return true
     return false
   }
-  const allowedWrappers = new Set([...compactProtected(source.slice(start, end),
-    (from, to) => blocked.fill(1, from, to), (from, to) => hits(blocked, from + start, to + start))].map(at => at + start))
-  const revealed = new Uint8Array(end - start), malformed = new Uint8Array(end - start)
+  const rangeIndex = () => {
+    const prefix = new Int32Array(end - start + 1)
+    return {
+      mark(from, to) { prefix[from - start]++; prefix[to - start]-- },
+      finish() {
+        let active = 0, covered = 0
+        for (let i = 0; i < prefix.length; i++) {
+          active += prefix[i]; prefix[i] = covered
+          if (active) covered++
+        }
+        return (from, to) => prefix[to - start] > prefix[from - start]
+      },
+    }
+  }
+  const protectedIndex = rangeIndex(), revealIndex = rangeIndex(), malformedIndex = rangeIndex()
+  const body = source.slice(start, end)
+  const protectedInfo = compactProtected(body, (from, to) => protectedIndex.mark(start + from, start + to))
+  const allowedWrappers = new Set([...protectedInfo.allowedWrappers].map(at => at + start))
+  const blocked = protectedIndex.finish()
+  const argumentUnsafe = rangeIndex()
+  for (const x of body.matchAll(/[\r\n$&%]/gu)) argumentUnsafe.mark(start + x.index, start + x.index + 1)
+  const unsafeArgument = argumentUnsafe.finish()
+  const groupArgument = denConcealGroupLookup(source, range, protectedInfo)
   const glyphFor = raw => {
     if (raw?.[0] !== '\\') return undefined
     const name = raw.slice(1)
@@ -131,17 +178,18 @@ export function denMathCompactProjection(source, ctx, positions = [], linewise =
             : Object.hasOwn(DEN_CONCEAL_SYMBOLS, name) ? DEN_CONCEAL_SYMBOLS[name] : undefined)
   }
   const inside = (from, to) => Number.isSafeInteger(from) && Number.isSafeInteger(to) && start <= from && from < to && to <= end
+  let revealed, malformed
   const result = [], fractions = [], scripts = [], sized = [], structural = [], compounds = []
   const span = (from, to, glyph, tone = 'operator') => ({ from, to, glyph, tone })
   const add = (spans, allowProtected = false) => {
     if (!spans.length || !spans.every(({ from, to, glyph }) => inside(from, to) && typeof glyph === 'string' && !/[\r\n]/u.test(source.slice(from, to))
-      && !touched(from, to) && !hits(revealed, from, to) && (allowProtected || !hits(blocked, from, to)) && !hits(occupied, from, to))) return false
+      && !touched(from, to) && !revealed(from, to) && (allowProtected || !blocked(from, to)) && !hits(occupied, from, to))) return false
     for (const { allowProtected: _, ...item } of spans) { occupied.fill(1, item.from - start, item.to - start); result.push(item) }
     return true
   }
   const gap = (left, right) => left <= right && HSPACE.test(source.slice(left, right))
   const indexByFrom = new Map(tokens.map((t, i) => [t.from, i]))
-  const braces = new Map(), groupAt = new Map(), closeAt = new Map()
+  const braces = new Map(), closeAt = new Map()
   const sizedTokens = new Set(), sizedOperands = new Set(), sizePairs = [], directional = []
   const sizedGlyph = v => {
     if (v === '.') return ''
@@ -151,7 +199,7 @@ export function denMathCompactProjection(source, ctx, positions = [], linewise =
   }
   for (const { open, close } of pairs) {
     if (open.value === '{' && close.value === '}' && !open.control && !close.control) {
-      braces.set(open, close); groupAt.set(open.from, close)
+      braces.set(open, close)
     }
     if (!open.control && !close.control) closeAt.set(open, close)
   }
@@ -172,7 +220,7 @@ export function denMathCompactProjection(source, ctx, positions = [], linewise =
     }
     if (!(MATCH_SIZES.has(control) || MATCH_SIZE_CLOSE.has(control) || control === '\\middle')) continue
     const delimiter = t.control ? t : next && gap(t.to, next.from) ? next : null
-    if (!delimiter || hits(blocked, t.from, delimiter.to)) continue
+    if (!delimiter || blocked(t.from, delimiter.to)) continue
     if (!t.control) sizedOperands.add(delimiter.from)
     const glyph = sizedGlyph(delimiter.value)
     const entry = { control, depth: groupDepth, env: envDepth, token: t, delimiter, from: t.from, to: delimiter.to, glyph, mids: [] }
@@ -199,8 +247,8 @@ export function denMathCompactProjection(source, ctx, positions = [], linewise =
     if (depth >= MAX_SCRIPT_DEPTH || i + 1 >= limit || !first || !gap(marker.to, first.from)) return
     const closing = braces.get(first), last = closing ? indexByFrom.get(closing.from) : i + 1
     const endToken = closing ?? first
-    if (first.value === '{' && !closing || last >= limit || endToken.to - marker.from > MAX_SCRIPT_SOURCE
-      || !inside(marker.from, endToken.to) || hits(blocked, marker.from, endToken.to)) return
+    if (first.value === '{' && !closing || last >= limit
+      || !inside(marker.from, endToken.to) || blocked(marker.from, endToken.to)) return
     let glyph = '', literal = '', prev = closing ? first.to : marker.to, scriptKinds = 0
     const parts = []
     for (let j = closing ? i + 2 : i + 1, stop = closing ? last : i + 2; j < stop; j++) {
@@ -208,7 +256,7 @@ export function denMathCompactProjection(source, ctx, positions = [], linewise =
       if (t.control || !gap(prev, t.from)) return
       if (v === '_' || v === '^') {
         const kind = v === '^' ? 1 : 2
-        if (!glyph || scriptKinds & kind) { malformed.fill(1, marker.from - start, endToken.to - start); return }
+        if (!glyph || scriptKinds & kind) { malformedIndex.mark(marker.from, endToken.to); return }
         scriptKinds |= kind
         const child = readScript(j, stop, depth + 1)
         if (!child) return
@@ -221,44 +269,48 @@ export function denMathCompactProjection(source, ctx, positions = [], linewise =
       if (!c) return
       literal += c; glyph += c; prev = t.to; scriptKinds = 0
     }
-    if (!glyph || [...glyph].length > MAX_SCRIPT_GLYPHS || closing && !gap(prev, closing.from)) return
+    if (!glyph || closing && !gap(prev, closing.from)) return
     if (parts.length && literal) parts.push({ glyph: literal })
     const display = { glyph, script: marker.value === '^' ? 'sup' : 'sub', ...(parts.length ? { parts } : {}) }
     return { last, display, from: marker.from, to: endToken.to,
       spans: [{ ...span(marker.from, endToken.to, glyph, 'script'), ...display }] }
   }
-  const simpleArgument = (open, close) => {
-    if (open.to >= close.from || close.from - open.to > MAX_FRAC_ARGUMENT) return false
-    const raw = source.slice(open.to, close.from)
-    if (!raw.trim() || /[\n\r$&%]/u.test(raw)) return false
-    let hasAtom = false
-    for (let i = indexByFrom.get(open.from) + 1, stop = indexByFrom.get(close.from); i < stop; i++) {
-      const t = tokens[i], v = t.value, name = v.slice(1)
-      if (t.control && !sizedTokens.has(t)) return false
-      if (FRAC.has(v)) {
-        const arg1 = tokens[i + 1], c1 = braces.get(arg1), arg2 = c1 && tokens[indexByFrom.get(c1.from) + 1], c2 = braces.get(arg2)
-        if (!c2 || c2.to > close.from || !gap(t.to, arg1.from) || !gap(c1.to, arg2.from)
-          || !source.slice(arg1.to, c1.from).trim() || !source.slice(arg2.to, c2.from).trim()) return false
-      } else if (v.startsWith('\\') && FRAC_UNARY.has(name)) {
-        let arg = tokens[i + 1]
-        if (i + 1 >= stop || !gap(t.to, arg.from) || ['^', '_'].includes(arg.value)) return false
-        if (name === 'sqrt' && arg.value === '[') {
-          const c = closeAt.get(arg)
-          arg = c && tokens[indexByFrom.get(c.from) + 1]
-          if (!arg || !gap(c.to, arg.from)) return false
-        }
-        if (arg.from >= close.from || arg.kind === 'close' || arg.value === '{' && (!braces.has(arg) || braces.get(arg).to > close.from)) return false
-      } else if (v.startsWith('\\') && !(v === '\\limits' && limitBase.test(tokens[i - 1]?.value ?? '')
-        || DELIMITER.has(v) || named(name) || glyphFor(v) !== undefined)) return false
-      if (v === '^' || v === '_') {
-        const next = tokens[i + 1]
-        if (i + 1 >= stop || !gap(t.to, next.from) || next.value === '^' || next.value === '_' || next.kind === 'close') return false
-      }
-      if (!t.control && !/^[{}()[\]\s]$/u.test(v) && !SPACING.has(v)) hasAtom = true
-    }
-    return hasAtom
-  }
   const named = name => NAMED.has(name) || DEN_CONCEAL_OPERATORS.has(name)
+  const limitBase = /^\\(?:sum|prod|coprod|(?:i{1,4}|oi?|f|reverse)?int|big[A-Za-z]+|lim(?:inf|sup)?|sup|inf|min|max|det|gcd|Pr)$/u
+  // Every braced argument uses the same token predicates. Index failures and
+  // visible atoms once so nested fractions do not repeatedly scan their bodies.
+  const bad = new Uint32Array(tokens.length + 1), visibleAtoms = new Uint32Array(tokens.length + 1)
+  function validAtom(t, i) {
+    const v = t.value, name = v.slice(1), next = tokens[i + 1]
+    if (t.control && !sizedTokens.has(t)) return false
+    if (FRAC.has(v)) {
+      const c1 = braces.get(next), j = c1 && indexByFrom.get(c1.from) + 1
+      const arg2 = c1 && tokens[j], c2 = braces.get(arg2)
+      return !!c2 && gap(t.to, next.from) && gap(c1.to, arg2.from)
+        && tokens[i + 2].from < c1.from && tokens[j + 1].from < c2.from
+    }
+    if (v.startsWith('\\') && FRAC_UNARY.has(name)) {
+      let arg = next
+      if (!arg || !gap(t.to, arg.from) || ['^', '_'].includes(arg.value)) return false
+      if (name === 'sqrt' && arg.value === '[') {
+        const c = closeAt.get(arg)
+        arg = c && tokens[indexByFrom.get(c.from) + 1]
+        if (!arg || !gap(c.to, arg.from)) return false
+      }
+      return arg.kind !== 'close' && (arg.value !== '{' || braces.has(arg))
+    }
+    if (v.startsWith('\\') && !(v === '\\limits' && limitBase.test(tokens[i - 1]?.value ?? '')
+      || DELIMITER.has(v) || named(name) || glyphFor(v) !== undefined)) return false
+    return !['^', '_'].includes(v) || next && gap(t.to, next.from) && !['^', '_'].includes(next.value) && next.kind !== 'close'
+  }
+  for (const [i, t] of tokens.entries()) {
+    bad[i + 1] = bad[i] + Number(!validAtom(t, i))
+    visibleAtoms[i + 1] = visibleAtoms[i] + Number(!t.control && !/^[{}()[\]\s]$/u.test(t.value) && !SPACING.has(t.value))
+  }
+  const simpleArgument = (open, close) => {
+    const from = indexByFrom.get(open.from) + 1, to = indexByFrom.get(close.from)
+    return from < to && !unsafeArgument(open.to, close.from) && bad[from] === bad[to] && visibleAtoms[from] < visibleAtoms[to]
+  }
   const scriptChains = new Map()
   const rootOperand = i => {
     const t = tokens[i]
@@ -271,7 +323,6 @@ export function denMathCompactProjection(source, ctx, positions = [], linewise =
     }
     return arg.kind !== 'close' && !['^', '_', '&'].includes(arg.value) && (arg.value !== '{' || braces.has(arg))
   }
-  const limitBase = /^\\(?:sum|prod|coprod|(?:i{1,4}|oi?|f|reverse)?int|big[A-Za-z]+|lim(?:inf|sup)?|sup|inf|min|max|det|gcd|Pr)$/u
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i], next = tokens[i + 1], raw = t.value
     if (t.kind !== 'atom' || t.control) continue
@@ -285,51 +336,51 @@ export function denMathCompactProjection(source, ctx, positions = [], linewise =
     } else if (raw === '_' || raw === '^') {
       const prev = tokens[i - 1]
       if (prev && ['_', '^'].includes(prev.value) && gap(prev.to, t.from)) {
-        malformed.fill(1, prev.from - start, t.to - start); continue
+        malformedIndex.mark(prev.from, t.to); continue
       }
       const script = readScript(i)
       if (script) {
         const prior = scriptChains.get(t.depth), bit = raw === '^' ? 1 : 2
         const adjacent = prior && prior.to <= script.from && gap(prior.to, script.from)
-        if (adjacent && prior.kinds & bit) malformed.fill(1, prior.from - start, script.to - start)
+        if (adjacent && prior.kinds & bit) malformedIndex.mark(prior.from, script.to)
         scriptChains.set(t.depth, { from: adjacent ? prior.from : script.from, to: script.to, kinds: (adjacent ? prior.kinds : 0) | bit })
         scripts.push(script)
       }
       else if (next && gap(t.to, next.from) && FRAC_UNARY.has(next.value.slice(1))) {
         const arg = tokens[i + 2], close = braces.get(arg)
-        revealed.fill(1, t.from - start, (close?.to ?? next.to) - start)
+        revealIndex.mark(t.from, close?.to ?? next.to)
       }
     } else if (FRAC.has(raw) && next && gap(t.to, next.from)) {
       const n = braces.get(next), dOpen = n && tokens[indexByFrom.get(n.from) + 1], d = braces.get(dOpen)
-      if (!d || !gap(n.to, dOpen.from) || d.to - t.from > MAX_FRAC || !inside(t.from, d.to)
-        || hits(blocked, t.from, d.to) || !simpleArgument(next, n) || !simpleArgument(dOpen, d)) continue
-      const vulgar = vulgarFractions && DEN_CONCEAL_FRACTIONS[source.slice(next.from, n.to) + source.slice(dOpen.from, d.to)]
+      if (!d || !gap(n.to, dOpen.from) || !inside(t.from, d.to)
+        || blocked(t.from, d.to) || !simpleArgument(next, n) || !simpleArgument(dOpen, d)) continue
+      const vulgar = vulgarFractions && n.to - next.from + d.to - dOpen.from <= DEN_CONCEAL_VULGAR_WIDTH && DEN_CONCEAL_FRACTIONS[source.slice(next.from, n.to) + source.slice(dOpen.from, d.to)]
       fractions.push({ from: t.from, to: d.to, spans: vulgar ? [span(t.from, d.to, vulgar, 'number')]
         : [span(t.from, next.to, '('), span(n.from, dOpen.to, ')/('), span(d.from, d.to, ')')] })
     } else if (STRUCTURAL_BRACKETS.has(raw) && next && gap(t.to, next.from)) {
       const close = braces.get(next), [left, right] = STRUCTURAL_BRACKETS.get(raw)
-      if (close && simpleArgument(next, close) && !hits(blocked, t.from, close.to)) {
+      if (close && simpleArgument(next, close) && !blocked(t.from, close.to)) {
         structural.push({ from: t.from, to: close.to, spans: [span(t.from, next.to, left), span(close.from, close.to, right)] })
       }
     } else if (raw === '\\sqrt' && next?.value === '[' && gap(t.to, next.from)) {
       const close = closeAt.get(next), idx = close && tokens[indexByFrom.get(close.from) + 1], root = braces.get(idx)
       const degree = close && source.slice(next.to, close.from).trim()
-      if (root && gap(close.to, idx.from) && /^[0-9A-Za-z]{1,4}$/u.test(degree) && simpleArgument(idx, root)) {
+      if (root && gap(close.to, idx.from) && /^[0-9A-Za-z]+$/u.test(degree) && simpleArgument(idx, root)) {
         structural.push({ from: t.from, to: root.to, spans: [{ ...span(t.from, close.to, degree + '√'),
           parts: [{ glyph: degree, script: 'sup' }, { glyph: '√' }] }] })
       }
     }
   }
 
-  const wrappers = denConcealWrappers(source, ctx, { groupAt, gap, glyphFor, allowedWrappers,
-    blocked: (from, to) => hits(blocked, from, to) })
+  const wrappers = denConcealWrappers(source, ctx, { groupArgument, gap, glyphFor, allowedWrappers, blocked })
   // Reveal whole active constructs. For sized delimiters keep their bodies
   // independently editable, but reveal the two (or more) delimiters together.
   const groups = [...fractions, ...scripts, ...structural, ...compounds, ...wrappers]
-  for (const group of groups) if (touched(group.from, group.to)) revealed.fill(1, group.from - start, group.to - start)
-  for (const group of sized) if (touched(group.from, group.to)) for (const { from, to } of group.spans) revealed.fill(1, from - start, to - start)
+  for (const group of groups) if (touched(group.from, group.to)) revealIndex.mark(group.from, group.to)
+  for (const group of sized) if (touched(group.from, group.to)) for (const { from, to } of group.spans) revealIndex.mark(from, to)
+  revealed = revealIndex.finish(); malformed = malformedIndex.finish()
   for (const group of [...groups, ...sized]) {
-    if (touched(group.from, group.to) || hits(malformed, group.from, group.to)) continue
+    if (touched(group.from, group.to) || malformed(group.from, group.to)) continue
     const allowProtected = allowedWrappers.has(group.from) && group.spans.every(s => s.allowProtected)
     if (add(group.spans, allowProtected)) for (const { allowProtected: _, ...mark } of group.marks ?? []) marks.push(mark)
   }
@@ -339,7 +390,7 @@ export function denMathCompactProjection(source, ctx, positions = [], linewise =
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i], v = t.value, name = v.slice(1)
     if (t.control || sizedOperands.has(t.from) || v[0] !== '\\' || !['atom', 'open', 'close'].includes(t.kind)) continue
-    if (v === '\\sqrt' && !rootOperand(i) || hits(malformed, t.from, t.to)) continue
+    if (v === '\\sqrt' && !rootOperand(i) || malformed(t.from, t.to)) continue
     let glyph = glyphFor(v)
     const left = tokens[i - 1], right = tokens[i + 1]
     if (Object.hasOwn(OPERATORS, name)) {

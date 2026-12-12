@@ -61,7 +61,7 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
     const slot = primary?.key === key && primary.format === 1 ? r.id : key
     const d = recovery?.get(slot)
     if (!d || d.key !== key || d.format !== 1 || r.meta.type !== 'note'
-      || typeof d.text !== 'string' || d.text.length > codec.noteLimit || typeof d.baseline !== 'string' || d.baseline.length > codec.noteLimit) return
+      || typeof d.text !== 'string' || typeof d.baseline !== 'string') return
     r.base = { text: d.baseline, version: d.version }
     r.recovering = { target: d.target }
     r.state = Object.freeze({ ...r.state, text: d.text, opened: true, dirty: true, recoveryPending: true,
@@ -289,7 +289,6 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
     }
     const draft = r.state.text, base = r.base, h = b.handle, retry = r.state.conflict
     stopSave(r)
-    if (new TextEncoder().encode(draft).length > codec.noteLimit) { publish(r, { error: 'fileSize' }); return false }
     const op = begin(r, 'save')
     // Install the completion latch before observable state (including callbacks
     // that may synchronously dispose the runtime).
@@ -430,6 +429,13 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
   }
   return {
     view(board) { return record(board)?.view }, bind, async save(id, automatic = false) { return save(id, automatic) }, releaseWorkspace, setActiveSheets, syncBoards, dispose,
+    setAutosaveDelay(ms) {
+      if (ms === autosaveMs || !Number.isFinite(ms) || ms <= 0) return
+      autosaveMs = ms
+      // Re-arm only pending timers. Never start a write for a failed save,
+      // a conflicted draft or an idle record just because a setting changed.
+      for (const r of records.values()) if (r.debounce !== null) schedule(r)
+    },
     captureDraft(id, expectedSnapshot) {
       const r = records.get(id)
       if (!r || !live(r) || r.state !== expectedSnapshot || r.meta.type !== 'note' || !r.state.dirty) return null
@@ -451,7 +457,7 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
     hasDirty() { return !!recovery?.size || [...records.values()].some(r => r.state.dirty || r.state.saving) },
     edit(id, text, expectedSnapshot) {
       const r = records.get(id)
-      if (!r || !live(r) || (expectedSnapshot !== undefined && r.state !== expectedSnapshot) || r.operation?.commitKey || r.meta.type !== 'note' || !r.state.opened || r.state.readOnly || typeof text !== 'string' || text.length > codec.noteLimit) return false
+      if (!r || !live(r) || (expectedSnapshot !== undefined && r.state !== expectedSnapshot) || r.operation?.commitKey || r.meta.type !== 'note' || !r.state.opened || r.state.readOnly || typeof text !== 'string') return false
       ++r.revision
       // Undo to an obsolete baseline is not a confirmed discard. Protect the
       // local text until the user decides what to do with the other version.

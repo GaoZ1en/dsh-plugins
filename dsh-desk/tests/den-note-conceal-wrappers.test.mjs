@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { denConcealSafeColor, denConcealWrappers } from '../src/den-note-conceal-wrappers.mjs'
+import { denConcealGroupLookup } from '../src/den-note-conceal.mjs'
 import { denMathStructure } from '../src/den-note-math-input.mjs'
 
 const glyphs = new Map([['\\alpha', 'α'], ['\\theta', 'θ'], ['\\infty', '∞']])
@@ -9,12 +10,10 @@ function fixture(body, { protect = [], allow = [] } = {}) {
   const source = prefix + body + '$ note'
   const range = { bodyFrom: prefix.length, bodyTo: prefix.length + body.length }
   const ctx = { range, ...denMathStructure(source, range) }
-  const groupAt = new Map(ctx.pairs.filter(({ open, close }) => open.value === '{' && close.value === '}' && !open.control && !close.control)
-    .map(({ open, close }) => [open.from, close]))
   const denied = protect.map(raw => { const from = source.indexOf(raw); assert.ok(from >= 0); return [from, from + raw.length] })
   const allowedWrappers = new Set(allow.map(raw => source.indexOf(raw)))
   const groups = denConcealWrappers(source, ctx, {
-    groupAt, gap: (from, to) => /^[\t ]*$/u.test(source.slice(from, to)), glyphFor: raw => glyphs.get(raw),
+    groupArgument: denConcealGroupLookup(source, range), gap: (from, to) => /^[\t ]*$/u.test(source.slice(from, to)), glyphFor: raw => glyphs.get(raw),
     blocked: (from, to) => denied.some(([a, b]) => a < to && from < b), allowedWrappers,
   })
   function rows() {
@@ -108,12 +107,12 @@ test('textcolor allowlists opaque names and hex, styling editable math and allow
   }
 })
 
-test('guards reject nested literal/verb controls, comments, multiline and overlong shapes; escaped braces are not group ends', () => {
+test('guards reject nested literal/verb controls, comments, and multiline shapes; escaped braces are not group ends', () => {
   const text = String.raw`\text{\mathbb{Q}\operatorname*{tr}}`
   const verbatim = String.raw`\verb|\mathfrak{q}|`
   assert.deepEqual(fixture(`${text} ${verbatim}`, { protect: [text, verbatim], allow: [text] }).groups, [])
   for (const raw of [String.raw`\\mathbb{R}`, String.raw`\hat{\verb|}|}`, String.raw`\tilde\unknown`, String.raw`\mathbf{}`, String.raw`\textcolor{red}x`,
-    '\\vec{x% }\ny}', '\\ddot % no\nx', '\\mathbb{X\nY}', '\\overline{unclosed', '\\mathcal{' + 'x'.repeat(250) + '}']) {
+    '\\vec{x% }\ny}', '\\ddot % no\nx', '\\mathbb{X\nY}', '\\overline{unclosed']) {
     assert.deepEqual(fixture(raw).groups, [], JSON.stringify(raw))
   }
   const raw = String.raw`\overline{\}x}`

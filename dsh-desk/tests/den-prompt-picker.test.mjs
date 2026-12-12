@@ -23,7 +23,7 @@ test('workspace and global rows, body+title matching, stable pin/recent sort',()
   const rows=[['A','ws',false,2],['B',null,true,1],['C','other',true,5]].map(([title,workspaceId,pinned,lastUsedAt])=>({...denNewPrompt(workspaceId),title,pinned,lastUsedAt,body:'汉字 field'}))
   assert.deepEqual(denPromptRows(rows,'ws','FIELD 汉').map(r=>r.title),['B','A']);assert.deepEqual(denPromptRows(rows,'ws','field A').map(r=>r.title),['A']);assert.equal(denPromptRows(rows,null).length,1)
 })
-test('Generic research template has two required file fields and excludes unselected optional instructions',()=>{
+test('Note sample has two required file fields and excludes unselected optional instructions',()=>{
   const item=denStudyPrompt('note');assert.equal(item.fields.filter(f=>f.required).length,2)
   const text=renderDenPrompt(item,{'研究材料':'论文 A.md','目标笔记':'新 笔记.md'});assert.match(text,/@"论文 A.md"/);assert.equal((text.match(/@"/g) ?? []).length,2);assert.doesNotMatch(text,/审查记录|对照框架|请与|校核推导|\{\{/)
   assert.match(renderDenPrompt(item,{'研究材料':'a.md','目标笔记':'b.md','对照框架':'other.md'}),/请与 @"other.md" 比较/)

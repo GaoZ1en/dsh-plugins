@@ -109,10 +109,10 @@ $$`
   assert.deepEqual(fixture(source).rows(), [['\\alpha', 'α'], ['\\pi', 'π'], ['\\gamma', 'γ']])
 })
 
-test('unfinished, multiline, overlong or unfamiliar fractions do not conceal their scaffolding', () => {
+test('unfinished, multiline or unfamiliar fractions do not conceal their scaffolding', () => {
   for (const body of [String.raw`\frac{a}{}`, String.raw`\frac{a}{ `, String.raw`\frac{a}`,
     String.raw`\myfrac{a}{b}`, String.raw`\frac{\unknown{x}}{y}`, String.raw`\frac{x^}{b}`,
-    `\\frac{${'x'.repeat(181)}}{z}`, '\\dfrac{x\n+y}{b}', '\\dfrac{x}{y% commented\n+z}',
+    '\\dfrac{x\n+y}{b}', '\\dfrac{x}{y% commented\n+z}',
     String.raw`\tfrac{x&y}{z}`, String.raw`\frac{a}{[b)}`]) {
     const { rows } = fixture(`$$\n${body}\n$$`)
     assert.ok(rows().every(([, glyph]) => glyph !== ')/('), body)

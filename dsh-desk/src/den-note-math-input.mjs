@@ -1,5 +1,5 @@
 import { denNoteScan } from './den-note-engine.mjs'
-import { denRenderNoteMath } from './den-note-math-render.mjs'
+import { denNoteMathEqual, denRenderNoteMath } from './den-note-math-render.mjs'
 import { denMathCompactProjection } from './den-note-conceal.mjs'
 
 // Editor behavior adapted from Obsidian LaTeX Suite 1.14.5, MIT,
@@ -7,7 +7,6 @@ import { denMathCompactProjection } from './den-note-conceal.mjs'
 // https://github.com/artisticat1/obsidian-latex-suite/tree/1.14.5/src/features
 // This module deals only with current editor text and produces CM transactions.
 
-const DEN_MATH_STRUCTURE_LIMIT = 12_000
 const DEN_MATH_PAIRS = Object.freeze({ '(': ')', '[': ']', '{': '}', '\\{': '\\}', '\\lbrace': '\\rbrace',
   '\\lbrack': '\\rbrack', '\\langle': '\\rangle', '\\lvert': '\\rvert', '\\lVert': '\\rVert',
   '\\lfloor': '\\rfloor', '\\lceil': '\\rceil', '\\ulcorner': '\\urcorner' })
@@ -50,15 +49,19 @@ function denMathExplicitContext(source, position, protectedSpans) {
   // Initial empty pairs are absent from the preview scanner. This recovery is
   // line-scoped and refuses Markdown code/YAML/link/HTML ranges.
   const line = denMathLine(source, position)
-  if (line.to - line.from > DEN_MATH_STRUCTURE_LIMIT || protectedSpans.some(r => r.from <= position && position <= r.to)) return null
+  if (protectedSpans.some(r => r.from <= position && position <= r.to)) return null
   const overlaps = protectedSpans.filter(r => r.from <= line.to && r.to > line.from)
   const text = source.slice(line.from, line.to)
   if (/^(?:[\t ]*(?:>[\t ]*)*)?(?:`{3,}|~{3,})/u.test(text)) return null
   const displayPrefix = /^[\t ]*(?:>[\t ]*)*(?:(?:[-+*]|\d+[.)])[\t ]+)?/u.exec(text)[0].length
   const offset = position - line.from
-  let open = null
+  let open = null, span = 0, slashes = 0
   for (let i = 0; i < text.length; i++) {
-    if (denMathEscaped(text, i) || overlaps.some(r => r.from <= line.from + i && line.from + i < r.to)) continue
+    const escaped = slashes % 2 === 1
+    slashes = text[i] === '\\' ? slashes + 1 : 0
+    const at = line.from + i
+    while (overlaps[span]?.to <= at) span++
+    if (escaped || overlaps[span]?.from <= at) continue
     let mark
     if (text.startsWith('\\(', i)) mark = '\\('
     else if (text.startsWith('\\)', i)) mark = '\\)'
@@ -76,6 +79,7 @@ function denMathExplicitContext(source, position, protectedSpans) {
         closer: mark === '\\(' ? '\\)' : mark === '\\[' ? '\\]' : mark, opening: mark }
     }
     i += mark.length - 1
+    slashes = 0
   }
   return open && open.bodyFrom <= position ? { ...open, bodyTo: line.to, to: line.to } : null
 }
@@ -93,7 +97,7 @@ function denMathEquationRange(source, position, suppliedScan) {
 
 export function denMathEquationAt(source, position, suppliedScan) {
   const range = denMathEquationRange(source, position, suppliedScan)
-  if (!range || range.bodyTo - range.bodyFrom > DEN_MATH_STRUCTURE_LIMIT) return null
+  if (!range) return null
   const opening = range.opening ?? /(?:\$\$?|\\\(|\\\[)$/u.exec(source.slice(range.from, range.bodyFrom))?.[0] ?? ''
   const closer = range.closer ?? (opening === '\\(' ? '\\)' : opening === '\\[' ? '\\]' : opening)
   const from = opening ? range.bodyFrom - opening.length : range.from
@@ -108,8 +112,9 @@ export function denMathEquationAt(source, position, suppliedScan) {
 export function denMathStructure(source, range) {
   const { bodyFrom: start, bodyTo: end } = range
   const tokens = [], pairs = [], scopes = [], stack = [], envs = []
-  if (end - start > DEN_MATH_STRUCTURE_LIMIT) return { tokens, pairs, scopes }
   let last = null
+  const envArgument = /\s*\{([A-Za-z]+\*?)\}/uy
+  const bodyPrefix = source.slice(0, end)
   const atom = at => {
     if (source[at] !== '\\') return { value: source[at] ?? '', to: at + 1 }
     let stop = at + 1
@@ -133,7 +138,8 @@ export function denMathStructure(source, range) {
     let { value } = initial
     i = initial.to
     if (value === '\\begin' || value === '\\end') {
-      const arg = /^\s*\{([A-Za-z]+\*?)\}/u.exec(source.slice(i, Math.min(i + 64, end)))
+      envArgument.lastIndex = i
+      const arg = envArgument.exec(bodyPrefix)
       if (arg) {
         const kind = value === '\\begin' ? 'envOpen' : 'envClose'
         const name = arg[1]
@@ -221,7 +227,7 @@ export function denMathFractionPlan(source, from, to, opts, scan) {
   if (from === to) {
     const closing = new Map(pairs.map(pair => [pair.close.to, pair]))
     const tokensByEnd = new Map(tokens.map(token => [token.to, token]))
-    const breaks = ` \n\r$([{${typeof settings.autofractionBreakingChars === 'string' ? settings.autofractionBreakingChars.slice(0, 64) : '+-=\t'}`
+    const breaks = ' \n\r$([{' + (typeof settings.autofractionBreakingChars === 'string' ? settings.autofractionBreakingChars : '+-=\t')
     for (; start > range.bodyFrom;) {
       const pair = closing.get(start)
       if (pair) { start = pair.open.from; continue }
@@ -359,14 +365,28 @@ export function denMathEnlargeChanges(source, position, opts, scan) {
   if (!settings.autoEnlargeBrackets) return []
   const ctx = denMathContext(source, position, scan)
   if (!ctx) return []
-  const triggers = denMathArray(settings.autoEnlargeBracketsTriggers, DEN_NOTE_MATH_INPUT_DEFAULTS.autoEnlargeBracketsTriggers)
-    .map(t => String(t).replace(/^\\/u, '')).filter(t => /^[A-Za-z]+$/u.test(t))
-  const tall = ctx.tokens.filter(t => t.kind === 'atom' && t.value.startsWith('\\') && triggers.includes(t.value.slice(1)))
+  const triggers = new Set(denMathArray(settings.autoEnlargeBracketsTriggers, DEN_NOTE_MATH_INPUT_DEFAULTS.autoEnlargeBracketsTriggers)
+    .map(t => String(t).replace(/^\\/u, '')).filter(t => /^[A-Za-z]+$/u.test(t)))
+  const tall = ctx.tokens.filter(t => t.kind === 'atom' && t.value.startsWith('\\') && triggers.has(t.value.slice(1)))
   if (!tall.length) return []
   const changes = []
+  const textScopes = ctx.scopes.filter(s => s.kind === 'command' && DEN_MATH_TEXT_CMDS.has(s.name)).sort((a, b) => a.bodyFrom - b.bodyFrom)
+  const scopeEnds = []
+  for (const s of textScopes) scopeEnds.push(Math.max(scopeEnds.at(-1) ?? -1, s.bodyTo))
+  const lowerBound = (items, test) => {
+    let lo = 0, hi = items.length
+    while (lo < hi) {
+      const mid = lo + Math.floor((hi - lo) / 2)
+      if (test(items[mid])) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
   for (const { open, close } of ctx.pairs) {
-    if (open.control || close.control || open.value === '{' || denMathTextScope(ctx, open.from)
-      || !tall.some(t => open.to <= t.from && t.to <= close.from)) continue
+    if (open.control || close.control || open.value === '{') continue
+    const firstTall = tall[lowerBound(tall, item => item.from < open.to)]
+    const scope = lowerBound(textScopes, item => item.bodyFrom <= open.from) - 1
+    if (!firstTall || firstTall.to > close.from || scopeEnds[scope] >= open.from) continue
     const before = settings.autoEnlargeBracketsSpace && !/\s/u.test(source[open.to] ?? '') ? ' ' : ''
     const after = settings.autoEnlargeBracketsSpace && !/\s/u.test(source[close.from - 1] ?? '') ? ' ' : ''
     const openGap = /^\\[A-Za-z]+$/u.test(open.value) ? ' ' : ''
@@ -385,7 +405,7 @@ export function denMathEquationPlan(source, action, position, scan) {
   const right = bodyTo > bodyFrom + left && source[bodyTo - 1] === '\n' ? 1 : 0
   const from = bodyFrom + left, to = bodyTo - right
   if (action === 'select') return { selection: denMathSelection(from, to), scrollIntoView: true }
-  if (action !== 'box' || from === to || bodyTo - bodyFrom > DEN_MATH_STRUCTURE_LIMIT) return null
+  if (action !== 'box' || from === to) return null
   const leading = range.kind === 'block' && left === 0 ? '\n' : ''
   const trailing = range.kind === 'block' && right === 0 ? '\n' : ''
   const insert = leading + '\\boxed{' + source.slice(from, to) + '}' + trailing
@@ -450,8 +470,12 @@ export function denNoteFieldStack({ StateField, StateEffect, isolateHistory }) {
             : { from: map(r.from, i === frame.index ? -1 : 1), to: map(r.to, i === frame.index ? 1 : -1) }
         })) }))
       }
-      if (tr.selection) while (frames.length && !contains(frames.at(-1), tr.newSelection.ranges)) frames = frames.slice(0, -1)
-      return child ? [...frames.slice(-15), child.value] : frames.length ? frames : null
+      if (tr.selection) {
+        let keep = frames.length
+        while (keep && !contains(frames[keep - 1], tr.newSelection.ranges)) keep--
+        if (keep !== frames.length) frames = frames.slice(0, keep)
+      }
+      return child ? [...frames, child.value] : frames.length ? frames : null
     },
   })
   const select = (editor, ranges) => {
@@ -542,7 +566,7 @@ export function createDenNoteMathInput(assets, { getSettings, getScan, getStateS
   }
   class Formula extends WidgetType {
     constructor(latex, block, above) { super(); this.latex = latex; this.block = block; this.above = above }
-    eq(other) { return this.latex === other.latex && this.block === other.block && this.above === other.above }
+    eq(other) { return denNoteMathEqual(this.latex, other.latex) && this.block === other.block && this.above === other.above }
     toDOM(view) {
       const anchor = view.dom.ownerDocument.createElement('span')
       anchor.className = 'kden-math-input-anchor'
@@ -555,7 +579,7 @@ export function createDenNoteMathInput(assets, { getSettings, getScan, getStateS
   }
   class BlockPreview extends WidgetType {
     constructor(latex) { super(); this.latex = latex }
-    eq(other) { return this.latex === other.latex }
+    eq(other) { return denNoteMathEqual(this.latex, other.latex) }
     paint(node) {
       try { denRenderNoteMath(katex, node, this.latex, true); node.hidden = false }
       catch { node.replaceChildren(); node.hidden = true }
@@ -613,13 +637,14 @@ export function createDenNoteMathInput(assets, { getSettings, getScan, getStateS
     let tooltip = null
     if (opts.mathPreviewEnabled && ranges.length === 1 && main.empty && katex) {
       const raw = source.slice(range.bodyFrom, range.bodyTo).trim()
-      const latex = (getPlannedMath?.(state, range) ?? raw).trim()
+      const planned = getPlannedMath?.(state, range) ?? raw
+      const latex = typeof planned === 'string' ? planned.trim() : planned
       if (block) {
-        if (opts.mathPreviewBelowEditedBlock && scanned && raw && latex && latex.length <= 12_000) {
+        if (opts.mathPreviewBelowEditedBlock && scanned && raw && latex) {
           const row = state.doc.lineAt(scanned.to)
           output.push(Decoration.widget({ widget: new BlockPreview(latex), block: true, side: 1 }).range(row.to))
         }
-      } else if (raw && latex && latex.length <= 1200) {
+      } else if (raw && latex) {
         const above = opts.mathPreviewPositionIsAbove
         if (showTooltip) tooltip = { pos: main.head, above, arrow: false, create(view) { return { dom: formulaDOM(view, latex, false) } } }
         else output.push(Decoration.widget({ widget: new Formula(latex, false, above), side: 1 }).range(main.head))

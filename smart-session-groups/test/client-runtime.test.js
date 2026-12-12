@@ -18,6 +18,7 @@ test('authenticated API uses exact channel, method, payload, signal and RPC fail
   const calls = [], signal = new AbortController().signal;
   const api = createSmartGroupsApi({ rpc: { async call(...args) { calls.push(args); return { ok: true, value: { revision: 4 } }; } } });
   assert.deepEqual(await api('snapshot', { workspaceId: 'w' }, signal), { revision: 4 });
+  await assert.rejects(api('classify', { workspaceId: 'w', confirmed: true }, signal), /preview-expired/);
   assert.deepEqual(calls, [['/api', 'koishi.smartGroups.snapshot', { workspaceId: 'w' }, signal]]);
   const bad = createSmartGroupsApi({ rpc: { async call() { return { ok: false, error: { code: 'revision-conflict', message: 'Changed elsewhere' } }; } } });
   await assert.rejects(bad('mutate', {}), { message: 'Changed elsewhere', code: 'revision-conflict' });
@@ -68,6 +69,8 @@ test('batch confirmation never silently truncates selection or broadens grouped 
   assert.deepEqual(smartBatchRequest(preview, ['a', 'a', 'c'], 2), { sessionIds: ['a', 'c'], confirmed: true, maxCalls: 2, includeGrouped: false });
   assert.equal(smartBatchRequest(preview, ['a'], 1, true).includeGrouped, true);
   assert.equal(smartBatchRequest({...preview,configRevision:8},['a'],1).configRevision,8);
+  const previewId=crypto.randomUUID();
+  assert.equal(smartBatchRequest({...preview,previewId},['a'],1).previewId,previewId);
   for (const limit of [0, 3, 51, 1.5, NaN]) assert.throws(() => smartBatchRequest(preview, ['a'], limit));
   assert.throws(() => smartBatchRequest(preview, [], 1), /至少/);
   assert.throws(() => smartBatchRequest(preview, ['other','a'], 2), /范围/);

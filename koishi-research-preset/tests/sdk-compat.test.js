@@ -14,6 +14,7 @@ import * as compaction from '../compaction.js';
 const sdk = process.env.DSH_SDK_ROOT;
 const options = { skip: !sdk && 'Set DSH_SDK_ROOT to a supported SDK root.' };
 const sdkRoot = sdk && resolve(sdk);
+if (sdkRoot) process.env.DSH_INSTALL_DIR = join(sdkRoot, 'node_modules', '@deepseek-ai', 'dsh');
 const moduleAt = name => import(pathToFileURL(join(sdkRoot, 'node_modules', '@deepseek-ai', name, 'lib/index.js')));
 async function runtime() {
   const [{ Context }, { default: Loader }, { default: Prompt }, { ToolsService }, { createScope }, native] = await Promise.all([
@@ -52,6 +53,13 @@ test('real target registry/native executor inherits restrictions and rejects rem
       assert.equal(batch.results.length, 2);
       assert.equal(batch.results[0].result.value, 'unaltered');
       assert.equal(batch.results[1].result.isError, true);
+      const names = ['desk_memory_search', 'desk_memory_add'];
+      for (const name of names) f.ctx.tools.register(definition(name, async () => { executions++; return 'must-not-run'; }));
+      const blocked = await f.ctx.tools.execute({ calls: names.map(name => call(name, name)), agent: child, signal: new AbortController().signal });
+      for (const { result } of blocked.results) {
+        assert.equal(result.isError, true);
+        assert.match(result.content[0].text, /Desk memory is unavailable/);
+      }
       assert.equal(executions, 1);
     } finally { await childScope.dispose(); }
   } finally { await f.scoped.dispose(); await f.ctx.fiber.dispose(); }

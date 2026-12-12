@@ -64,12 +64,11 @@ test('reject malformed persisted records and strip unknown fields, including nes
   const record = denCaptureNotePosition(model, { topLine: 9, rowOffset: 10_000, caret: -1 })
   assert.equal(record.topLine, 2)
   assert.equal(record.rowOffset, 10_000)
-  assert.equal(denCaptureNotePosition(model, { topLine: 1, rowOffset: 50_000_000 }).rowOffset, 16_777_216)
   assert.equal(record.caret, undefined)
   assert.deepEqual(denReadNotePosition({ ...record, heading: { ...record.heading, title: 'private' }, text: 'private' }), record)
   assert.deepEqual(denReadNotePosition(JSON.parse(JSON.stringify(record))), record)
   for (const bad of [null, [], {}, { ...record, v: 2 }, { ...record, hash1: -1 }, { ...record, hash2: 2 ** 32 }, { ...record, topLine: 0 },
-    { ...record, topLine: 1.1 }, { ...record, length: 4 * 1024 * 1024 + 1 }, { ...record, caret: 20 }, { ...record, caret: null },
+    { ...record, topLine: 1.1 }, { ...record, caret: 20 }, { ...record, caret: null },
     { ...record, rowOffset: -1 }, { ...record, rowOffset: NaN }, { ...record, rowOffset: Infinity }, { ...record, rowOffset: '3' },
     { ...record, heading: { ...record.heading, title1: null } }, { ...record, heading: { ...record.heading, line: 3 } }]) {
     assert.equal(denReadNotePosition(bad), null)
@@ -78,20 +77,4 @@ test('reject malformed persisted records and strip unknown fields, including nes
   assert.equal(denCaptureNotePosition(model, { topLine: 0 }), null)
   assert.equal(denCaptureNotePosition(model, { topLine: 1, rowOffset: Infinity }), null)
   assert.equal(denCaptureNotePosition(model, { topLine: 1, rowOffset: -.25 }).rowOffset, 0)
-})
-
-test('the full 4MiB document still hashes to the tail, including a heading, without storing raw content', () => {
-  const limit = 4 * 1024 * 1024
-  const tail = '\n# Finish\nthe end'
-  const prefix = 'p'.repeat(limit - tail.length)
-  const text = prefix + tail
-  const model = prepare(text)
-  assert.equal(model.length, limit)
-  assert.equal(model.lines, 3)
-  const record = denCaptureNotePosition(model, { topLine: 3, rowOffset: 6, caret: limit })
-  assert.equal(record.heading.line, 2)
-  assert.deepEqual(denRestoreNotePosition(prepare(text), record), { topLine: 3, rowOffset: 6, caret: limit, exact: true })
-  assert.deepEqual(denRestoreNotePosition(prepare(prefix + tail.slice(0, -1) + '!'), record), { topLine: 2, rowOffset: 0, exact: false })
-  assert.ok(JSON.stringify(record).length < 300)
-  assert.equal(denPrepareNotePosition(text + '!'), null)
 })

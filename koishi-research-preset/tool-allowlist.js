@@ -15,6 +15,8 @@ export const APPROVED_TOOLS = Object.freeze([
   // Optional history remains available only when its provider is enabled.
   'session_search', 'session_trace', 'session_event_read',
   'session_event_search', 'session_event_trace',
+  // Optional: Desk owns availability, scope and revocation on each step.
+  'desk_memory_search', 'desk_memory_add',
   // Existing mathematical backends and their resource discovery/read tools.
   'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource',
   'mcp__mathematica__evaluate_mathematica',

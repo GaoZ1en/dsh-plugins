@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createDenActions, createDenSignal, denActive, denFileRuntimeBoards, denPaneWidth, denScrollLeft } from '../src/den-controller.mjs'
+import { createDenActions, createDenSignal, denActive, denFileRuntimeBoards, denPaneWidth, denRailPrefs, denScrollLeft } from '../src/den-controller.mjs'
 import { createDenState, DEN_STORAGE_KEY, denActiveFileSheet } from '../src/den-state.mjs'
 import { createWebWorkspace, normalizeWebUrl, WEB_STORAGE_KEY } from '../src/core.mjs'
 
@@ -8,7 +8,7 @@ const fixedPages = () => new Map([[WEB_STORAGE_KEY, JSON.stringify({
   version: 1, initialized: true, pinnedPages: [{ id: 'web:fixed', title: 'Fixed', startUrl: 'https://fixed.example.test/' }],
 })]])
 
-async function setup({ values = new Map(), activePanelId = null, terminalRuntime, fileRuntime, connectWorkspace, sessionPhase = 'ready', workspacePhase = 'ready' } = {}) {
+async function setup({ values = new Map(), deskPrefs, activePanelId = null, terminalRuntime, fileRuntime, connectWorkspace, sessionPhase = 'ready', workspacePhase = 'ready' } = {}) {
   const storage = { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v) }
   const store = createDenState({ storage, mint: (() => { let next = 0; return () => 'id' + ++next })(), validateUrl: normalizeWebUrl })
   const workspace = createWebWorkspace({ storage })
@@ -18,7 +18,7 @@ async function setup({ values = new Map(), activePanelId = null, terminalRuntime
   const workspaces = createDenSignal({ phase: workspacePhase, archivedSessionIds: [] })
   const panel = createDenSignal({ activePanelId })
   const host = []
-  const actions = createDenActions({ store, workspace, terminalRuntime, fileRuntime, storage, sessionList: sessions, workspaceList: workspaces,
+  const actions = createDenActions({ store, workspace, deskPrefs, terminalRuntime, fileRuntime, storage, sessionList: sessions, workspaceList: workspaces,
     uiWorkspace: { connectWorkspace, openSession(id) { host.push(id); sessions.set(catalog(id)); panel.set({ activePanelId: null }) } },
     layout: { panelInfo: panel, selectPanel(id) { panel.set({ activePanelId: id }) } } })
   await Promise.resolve()
@@ -32,7 +32,7 @@ for (const catalogName of ['sessions', 'workspaces']) for (const phase of ['load
       { id: 'note', kind: 'file', file: { type: 'note', name: 'Local.md', path: '/docs/Local.md' } },
       { id: 'web', kind: 'web', sheets: [{ id: 'sheet', url: 'https://example.test/' }] },
     ] }] }
-    const values = new Map([[DEN_STORAGE_KEY, JSON.stringify(saved)]])
+    const values = new Map([[WEB_STORAGE_KEY, JSON.stringify({ version: 1, initialized: true, pinnedPages: [] })], [DEN_STORAGE_KEY, JSON.stringify(saved)]])
     const synced = []
     const f = await setup({ values, [catalogName === 'sessions' ? 'sessionPhase' : 'workspacePhase']: phase,
       fileRuntime: { syncBoards: rows => synced.push(...rows) } })
@@ -124,6 +124,46 @@ test('a saved unresolved Session never steals a later local board or Host panel 
     assert.deepEqual(f.host, [])
     if (choice === 'local') assert.equal(denActive(f.store.getSnapshot()).board.id, 'w')
     else assert.equal(f.panel.getSnapshot().activePanelId, 'settings')
+  }
+})
+
+for (const sessionPhase of ['ready', 'loading']) for (const sidebar of [false, true]) {
+  test(`restoring a saved Session never exits settings (${sessionPhase}, sidebar=${sidebar})`, async t => {
+    const values = new Map([[DEN_STORAGE_KEY, JSON.stringify({ version: 1, activeDeskId: 'd', desks: [{ id: 'd', activeBoardId: 's', boards: [
+      { id: 's', kind: 'session', sessionId: 's2' },
+    ] }] })]])
+    const f = await setup({ values, activePanelId: 'settings', sessionPhase })
+    t.after(f.done)
+    f.sessions.set(f.catalog('s1'))
+    await Promise.resolve()
+    if (sidebar) f.sessions.set(f.catalog('s3'))
+    await Promise.resolve()
+    assert.equal(f.panel.getSnapshot().activePanelId, 'settings')
+    assert.deepEqual(f.host, [])
+    f.panel.set({ activePanelId: null })
+    await Promise.resolve(); await Promise.resolve()
+    assert.equal(denActive(f.store.getSnapshot()).board.sessionId, sidebar ? 's3' : 's2')
+    assert.equal(f.actions.hostSelected(), sidebar ? 's3' : 's2')
+    assert.deepEqual(f.host, sidebar ? [] : ['s2'])
+  })
+}
+
+test('partial controller setup releases all earlier resources even if one unsubscribe fails', async () => {
+  for (const failure of ['subscribe', 'sync']) {
+    const active = new Set()
+    const signal = name => ({ getSnapshot: () => ({ activePanelId: null, ids: [], desks: [], ready: true }), subscribe() {
+      if (failure === 'subscribe' && name === 'panel') throw Error(failure)
+      active.add(name)
+      return () => { active.delete(name); if (name === 'store') throw Error('off') }
+    } })
+    let released = 0
+    assert.throws(() => createDenActions({
+      store: { ...signal('store'), reconcile() {} }, sessionList: signal('sessions'), workspaceList: signal('workspaces'),
+      workspace: signal('web'), layout: { panelInfo: signal('panel') },
+      fileCoordinator: { sync() { throw Error('sync') }, dispose() { released++ } },
+    }), { message: failure })
+    assert.equal(active.size, 0)
+    assert.equal(released, 1)
   }
 })
 
@@ -313,36 +353,60 @@ test('numeric Desk switching and transfer follow current Desk order and no-op fo
   await done()
 })
 
-test('transferring one Sheet preserves carrier identity and loads only the source replacement', async () => {
-  const { store, actions, workspace, done } = await setup({ values: fixedPages() })
-  const source = store.getSnapshot().activeDeskId
-  const fixedBoard = store.getSnapshot().desks[0].boards.find(board => board.kind === 'web')
-  const fixed = fixedBoard.sheets[0]
-  const live = actions.openSheet(fixedBoard.id, 'https://example.test/')
-  const web = workspace.getSnapshot()
-  const core = web.tabs.find(tab => tab.id === `web:sheet:${live}`)
-  assert.equal(core.requested, true)
-  assert.equal(web.tabs.find(tab => tab.id === fixed.pinId).requested, false)
-  const dest = actions.addDesk('Destination')
-  assert.equal(actions.switchDeskAt(1), true)
-  assert.equal(actions.transferFocusedToDeskAt(2), true)
-  const selectedReplacement = workspace.getSnapshot()
-  assert.equal(selectedReplacement.tabs.find(tab => tab.id === fixed.pinId).requested, true)
-  assert.deepEqual(selectedReplacement.tabs.find(tab => tab.id === core.id), core)
-  const after = store.getSnapshot().desks
-  assert.equal(after[0].id, source)
-  assert.equal(after[0].activeBoardId, fixedBoard.id)
-  assert.equal(after[0].boards.find(board => board.id === fixedBoard.id).sheetId, fixed.id)
-  assert.equal(after[1].id, dest)
-  const moved = after[1].boards[0]
-  assert.equal(moved.sheetId, live)
-  assert.deepEqual(moved.sheets, [{ id: live, url: 'https://example.test/' }])
-  assert.equal(actions.transferFocusedToDeskAt(2), true)
-  assert.equal(workspace.getSnapshot(), selectedReplacement)
-  assert.equal(store.getSnapshot().desks[1].activeBoardId, moved.id)
-  assert.equal(store.getSnapshot().desks[1].boards[1].sheets[0], fixed)
-  await done()
-})
+for (const activeFile of [false, true]) {
+  test(`numeric transfer moves the entire mixed board with ${activeFile ? 'a PDF' : 'a live page'} selected`, async t => {
+    const synced = []
+    const draft = { dirty: true, text: 'unsaved' }
+    const records = new Map()
+    const fileRuntime = {
+      syncBoards: rows => synced.push(rows.map(row => row.id)),
+      canClose: id => !records.get(id)?.dirty,
+      view: row => ({ getSnapshot: () => records.get(row.id) }),
+    }
+    const { store, actions, workspace, host, done } = await setup({ fileRuntime, values: fixedPages() })
+    t.after(done)
+    const { desk: source, board: neighbor } = denActive(store.getSnapshot())
+    const id = source.boards.find(board => board.kind === 'web').id
+    const live = actions.openSheet(id, 'https://example.test/')
+    const pdf = actions.openFile({ name: 'Article.pdf', type: 'pdf', page: 8 }, id)
+    const note = actions.openFile({ name: 'Notes.md', type: 'note' }, id)
+    assert.ok(live && pdf && note)
+    records.set(note, draft)
+    assert.equal(activeFile ? actions.selectFileSheet(id, pdf) : actions.selectSheet(id, live), true)
+    const dest = store.createDesk('Destination')
+    const existing = store.insertBoard(dest, { kind: 'session', sessionId: 's2' })
+    const unrelated = store.getSnapshot().desks.find(desk => desk.id === dest)
+    assert.equal(actions.switchDeskAt(1), true)
+    assert.equal(store.resizeBoard(id, .75), true)
+    const before = denActive(store.getSnapshot()).board
+    assert.equal(before.id, id)
+    assert.equal(before.sheetId, live)
+    assert.equal(denActiveFileSheet(before)?.id, activeFile ? pdf : undefined)
+    const core = workspace.getSnapshot().tabs.find(tab => tab.id === `web:sheet:${live}`)
+    assert.equal(core.requested, true)
+    assert.equal(workspace.getSnapshot().tabs.find(tab => tab.id === 'web:fixed').requested, false)
+    const catalogEvents = synced.length
+    assert.equal(actions.transferFocusedToDeskAt(2), true)
+    const after = store.getSnapshot()
+    assert.equal(after.activeDeskId, source.id)
+    assert.equal(denActive(after).board, neighbor)
+    assert.deepEqual(after.desks[0].boards, [neighbor])
+    assert.equal(actions.reveal.getSnapshot().id, neighbor.id)
+    const target = after.desks.find(desk => desk.id === dest)
+    assert.equal(target.activeBoardId, existing)
+    assert.equal(target.anchorId, unrelated.anchorId)
+    const { width, ...boardAtDestination } = before
+    assert.equal(width, .75)
+    assert.deepEqual(target.boards, [...unrelated.boards, boardAtDestination])
+    assert.equal(target.boards[1].sheets, before.sheets)
+    assert.equal(target.boards[1].fileSheets, before.fileSheets)
+    assert.deepEqual(workspace.getSnapshot().tabs.find(tab => tab.id === core.id), core)
+    assert.equal(workspace.getSnapshot().tabs.find(tab => tab.id === 'web:fixed').requested, false)
+    assert.equal(synced.length, catalogEvents, 'moving the board does not replace its file runtime records')
+    assert.equal(records.get(note), draft)
+    assert.ok(host.every(id => id === neighbor.sessionId), 'do not select the destination Session')
+  })
+}
 
 test('toggleFocusedPin delegates to the selected Sheet or focused board; a blank web URL does not escape', async () => {
   const { store, actions, workspace, done } = await setup()
@@ -555,6 +619,50 @@ test('focused width steps by 10% of app pixels and no-ops at bounds and on narro
   assert.equal(actions.adjustFocusedWidth(1, NaN), false)
   assert.equal(store.getSnapshot(), min)
   await done()
+})
+
+test('live width preferences preserve the ledger and step from the current pixels, not a stale default', async t => {
+  const deskPrefs = createDenSignal({ boardWidth: 60, railGap: 20, widthStep: 5 })
+  const values = new Map()
+  const { store, actions, done } = await setup({ deskPrefs, values })
+  t.after(done)
+  const board = () => denActive(store.getSnapshot()).board
+  const pixels = () => denPaneWidth(1000, board().width, deskPrefs.getSnapshot())
+  assert.equal(pixels(), 564)
+  assert.equal(board().width, undefined)
+  assert.equal(actions.adjustFocusedWidth(1, 1000, 1200), true)
+  assert.equal(pixels(), 624)
+  assert.equal(board().width, .65)
+  const saved = values.get(DEN_STORAGE_KEY)
+  const snapshot = store.getSnapshot()
+  deskPrefs.set({ boardWidth: 100, railGap: 4, widthStep: 20 })
+  assert.equal(pixels(), 645)
+  assert.equal(store.getSnapshot(), snapshot)
+  assert.equal(values.get(DEN_STORAGE_KEY), saved)
+  assert.equal(actions.adjustFocusedWidth(-1, 1000, 1200), true)
+  assert.equal(pixels(), 405)
+  assert.equal(actions.adjustFocusedWidth(1, 619, 1200), false)
+})
+
+test('rail layout selection excludes command-only and unrelated settings; narrow and full panes use both edges', () => {
+  const previous = denRailPrefs()
+  assert.deepEqual(previous, { boardWidth: 50, railGap: 12 })
+  assert.equal(denRailPrefs({ railGap: 12, widthStep: 5, other: 'unrelated' }, previous), previous)
+  assert.equal(denRailPrefs({ railGap: NaN, boardWidth: 0 }, previous), previous)
+  for (const railGap of [4, 12, 24]) {
+    const prefs = { railGap, boardWidth: 100 }
+    assert.equal(denPaneWidth(1000, undefined, prefs), 1000 - 2 * railGap)
+    assert.equal(denPaneWidth(1000, .75, prefs), (1000 - 2 * railGap) * .75)
+    assert.equal(denPaneWidth(619, .75, prefs), 619 - 2 * railGap)
+    assert.equal(denPaneWidth(619, undefined, { railGap }), 619 - 2 * railGap)
+    assert.equal(denPaneWidth(1001, undefined, { railGap }), Math.floor((1001 - 3 * railGap) / 2))
+    assert.equal(denPaneWidth(620, undefined, { railGap, boardWidth: 35 }), (620 - 3 * railGap) / 2)
+  }
+  assert.equal(denPaneWidth(1000, undefined, { railGap: 4, boardWidth: 35 }), 345)
+  const geometry = { current: 0, viewportLeft: 10, viewportWidth: 1000, paneLeft: 234, paneRight: 1040, railGap: 24, limit: 500 }
+  assert.equal(denScrollLeft(geometry), 54)
+  assert.equal(denScrollLeft({ ...geometry, restore: true }), 200)
+  assert.equal(denScrollLeft({ ...geometry, current: 50, paneLeft: 20 }), 36)
 })
 
 test('scroll geometry reveals boards without artificial trailing space', () => {

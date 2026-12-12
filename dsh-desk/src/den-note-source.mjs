@@ -9,7 +9,7 @@ export function denCmSourceFormat(raw) {
   return { bom: raw.startsWith('\uFEFF') ? '\uFEFF' : '', separator: first, mixed }
 }
 
-export function createDenNoteSource({ snapshot, readCurrent, commit, save, limit, onLimit, onBlocked }) {
+export function createDenNoteSource({ snapshot, readCurrent, commit, save, onBlocked }) {
   const sameOwner = value => value?.opened === true && value.id === snapshot.id && value.bindingGeneration === snapshot.bindingGeneration
   if (!sameOwner(snapshot) || readCurrent() !== snapshot || typeof snapshot.text !== 'string') return null
   let expected = snapshot, project = denNoteProject(snapshot.text), format = denCmSourceFormat(snapshot.text), disposed = false, committing = false
@@ -22,8 +22,6 @@ export function createDenNoteSource({ snapshot, readCurrent, commit, save, limit
   function publish(raw, stillCurrent = () => true) {
     // The runtime publishes synchronously. Never put rejected bytes into
     // the view or its history, even if a nested observer replaces a grant.
-    const max = limit?.() ?? Infinity
-    if (Number.isFinite(max) && (raw.length > max || new TextEncoder().encode(raw).length > max)) { onLimit?.(); return false }
     let accepted = false
     committing = true
     try { accepted = commit(raw, expected) === true } finally { committing = false }

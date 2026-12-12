@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Smart session groups",
+    "description": "Organize workspace sessions in the sidebar with nested folders, drag and drop, and locks. Optional AI grouping sends eligible dialogue from the current memory interval to the selected classifier. Manual grouping still works with memory off."
+  }
+}

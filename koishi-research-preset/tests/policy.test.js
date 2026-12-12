@@ -8,7 +8,7 @@ const exec = () => ({ name: 'mcp__sage__sage_run', callId: 'call1', arguments: {
 const result = () => ({ isError: false, value: { content: [{ type: 'text', text: 'full payload' }], structuredContent: { mode: 'run', ok: true, result: '4', resultType: 'sage.rings.integer.Integer', truncated: false, error: null, stdout: '', stderr: '', warnings: [], stdoutTruncated: false, stderrTruncated: false } }, content: [{ type: 'text', text: 'full payload' }] });
 const storage = () => {
   const saved = [];
-  return { saved, async saveText(input) { saved.push(input); return { locator: `/private/file-${saved.length}`, bytes: Buffer.byteLength(input.content), retrievalHint: 'Use read with offset/limit, or grep this path to search within it.' }; } };
+  return { saved, async saveText(input) { saved.push(input); return { locator: `/fixture/file-${saved.length}`, bytes: Buffer.byteLength(input.content), retrievalHint: 'Use read with offset/limit, or grep this path to search within it.' }; } };
 };
 
 // Public-contract double, not a replacement for live HostLoader validation:
@@ -40,9 +40,11 @@ function toolPolicyFixture() {
   };
   const schemas = scope => [...visible(scope).values()].map(({ execute, ...schema }) => structuredClone(schema));
   const ctx = {
+    systemPrompt: { variable() {}, context() {} },
     tools: {
+      guard() {},
       schemas,
-      // 0.2.2-rc.1 has no presentAs: native execution belongs to a preset row.
+      // 0.2.2-rc.5 has no presentAs: native execution belongs to a preset row.
       restrict(filter) {
         assert.deepEqual(Object.keys(filter), ['deny'], 'policy must never create an allowlist');
         assert.ok(filter.deny.length > 0);
@@ -257,7 +259,7 @@ test('unknown future globals are denied initially and late without touching othe
 test('all approved exact names may arrive late without enabling providers or copying schemas', () => {
   const f = toolPolicyFixture(); apply(f.ctx);
   assert.equal(new Set(APPROVED_TOOLS).size, APPROVED_TOOLS.length);
-  assert.equal(APPROVED_TOOLS.length, 40);
+  assert.equal(APPROVED_TOOLS.length, 42);
   assert.ok(Object.isFrozen(APPROVED_TOOLS));
   for (const name of APPROVED_TOOLS) {
     f.register(name);
@@ -289,19 +291,24 @@ test('math projection saves server-returned evidence without changing canonical 
   const data = JSON.parse(store.saved[0].content);
   assert.equal(data.completeness, 'server-returned'); assert.deepEqual(data.received.value, r.value);
   assert.deepEqual(data.arguments, e.arguments); assert.equal(store.saved[0].owner.sessionId, 'session1');
-  assert.match(decision.content[0].text, /4/); assert.match(decision.content[0].text, /\/private\/file-1/); assert.match(decision.content[0].text, /\/private\/file-2/);
+  assert.match(decision.content[0].text, /4/); assert.match(decision.content[0].text, /\/fixture\/file-1/); assert.doesNotMatch(decision.content[0].text, /file-2|retrievalHint/);
 });
-test('the complete inline response, including both artifact paths, fits 4096 characters', async () => {
+test('the complete inline response, including the single canonical locator, fits 4096 characters', async () => {
   const store = storage(), r = result(); r.value.structuredContent.result = '𝛼'.repeat(6000);
   const output = await createMathResultListener(store)(exec(), r, async () => ({ kind: 'accept' }));
   assert.ok(output.content[0].text.length <= 4096); assert.match(output.content[0].text, /display omitted/);
-  assert.match(output.content[0].text, /\/private\/file-1/); assert.match(output.content[0].text, /\/private\/file-2/);
+  assert.match(output.content[0].text, /\/fixture\/file-1/); assert.doesNotMatch(output.content[0].text, /file-2/);
 });
 
-test('huge retrieval hints fail open to the original, never a pathless projection', async () => {
+test('retrieval hints cannot inject instructions; invalid or excessive locators preserve original content', async () => {
   const original = { kind: 'accept' };
-  const store = { async saveText() { return { locator: '/some/file', retrievalHint: 'x'.repeat(5000) }; } };
-  assert.equal(await createMathResultListener(store)(exec(), result(), async () => original), original);
+  const store = { async saveText() { return { locator: '/fixture/result', retrievalHint: 'NOT_AN_INSTRUCTION' }; } };
+  const decision = await createMathResultListener(store)(exec(), result(), async () => original);
+  assert.doesNotMatch(decision.content[0].text, /NOT_AN_INSTRUCTION/);
+  for (const locator of ['', 'fake\nheader', 'x'.repeat(5000)]) {
+    const broken = { async saveText() { return { locator }; } };
+    assert.equal(await createMathResultListener(broken)(exec(), result(), async () => original), original);
+  }
 });
 
 test('blocked/value-replaced/redacted/errored/unknown/non-math outcomes pass through', async () => {

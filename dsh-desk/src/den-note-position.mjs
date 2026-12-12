@@ -2,8 +2,6 @@ import { denNoteScan } from './den-note-engine.mjs'
 
 // These are matching hints, not cryptographic digests or file identities. They
 // must never be used to authorize a read, pass a version check, or write a file.
-const DEN_NOTE_POS_LIMIT = 4 * 1024 * 1024
-const DEN_NOTE_POS_MAX_OFFSET = 16_777_216
 const DEN_NOTE_POS_FNV = 0x811c9dc5
 const DEN_NOTE_POS_JENKINS = 0x6d2b79f5
 const DEN_NOTE_POS_HEADING_WIDTH = 5
@@ -24,10 +22,10 @@ function denNotePosTitle(title) {
 
 /** Prepare once per normalized document. Feed the preview scanner's headings
  * if available; don't derive headings from lines inside fences or frontmatter.
- * A dense heading index keeps even near-limit documents bounded. It contains
+ * A dense heading index stores a fixed number of integers per heading. It contains
  * positions and hashes only, not raw lines, selected text, or caret geometry. */
 export function denPrepareNotePosition(text, headings) {
-  if (typeof text !== 'string' || text.length > DEN_NOTE_POS_LIMIT) return null
+  if (typeof text !== 'string') return null
   const marks = Array.isArray(headings) ? headings : denNoteScan(text).headings
   const index = new Uint32Array(Math.min(marks.length, Math.ceil(text.length / 4)) * DEN_NOTE_POS_HEADING_WIDTH)
   const ancestry = new Array(7)
@@ -68,8 +66,8 @@ const denNotePosObject = row => Boolean(row && typeof row === 'object' && !Array
 export function denReadNotePosition(value) {
   if (!denNotePosObject(value)) return null
   const { v, length, hash1, hash2, topLine, rowOffset, caret, heading } = value
-  if (v !== 1 || !denNotePosInt(length, 0, DEN_NOTE_POS_LIMIT) || !denNotePosHash(hash1) || !denNotePosHash(hash2)
-    || !denNotePosInt(topLine, 1, length + 1) || !Number.isFinite(rowOffset) || rowOffset < 0 || rowOffset > DEN_NOTE_POS_MAX_OFFSET
+  if (v !== 1 || !denNotePosInt(length, 0, Number.MAX_SAFE_INTEGER - 1) || !denNotePosHash(hash1) || !denNotePosHash(hash2)
+    || !denNotePosInt(topLine, 1, length + 1) || !Number.isFinite(rowOffset) || rowOffset < 0
     || (caret !== undefined && !denNotePosInt(caret, 0, length))) return null
   const record = { v, length, hash1, hash2, topLine, rowOffset }
   if (caret !== undefined) record.caret = caret
@@ -88,7 +86,7 @@ export function denCaptureNotePosition(model, { topLine, rowOffset = 0, caret } 
   if (!model || !denNotePosInt(topLine, 1, Number.MAX_SAFE_INTEGER) || !Number.isFinite(rowOffset)) return null
   const { length, lines, hash1, hash2, index } = model
   const line = Math.min(lines, topLine)
-  const record = { v: 1, length, hash1, hash2, topLine: line, rowOffset: Math.min(DEN_NOTE_POS_MAX_OFFSET, Math.max(0, rowOffset)) }
+  const record = { v: 1, length, hash1, hash2, topLine: line, rowOffset: Math.max(0, rowOffset) }
   if (denNotePosInt(caret, 0, length)) record.caret = caret
   let lo = 0, hi = index.length / DEN_NOTE_POS_HEADING_WIDTH
   while (lo < hi) {

@@ -1,1 +1,6 @@
-{"meta":{"title":"research & manuscript","description":"Scientific research and manuscript writing, with verification tools and recoverable context."}}
+{
+  "meta": {
+    "title": "Research & manuscript",
+    "description": "Research and writing with recoverable checkpoints, optional Desk memory and opt-in research Goal review."
+  }
+}

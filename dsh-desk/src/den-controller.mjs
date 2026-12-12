@@ -1,9 +1,12 @@
-import { DEN_DEFAULT_BOARD_WIDTH, denActiveFileSheet, denFileSheets } from './den-state.mjs'
+import { createDenNavigation } from './den-navigation.mjs'
+import { closeDenResources } from './den-client-lifetime.mjs'
+import { DESK_DEFAULTS, deskPreference } from './preferences.mjs'
+import { denActiveFileSheet, denFileSheets } from './den-state.mjs'
 import { denSheetCoreId } from './den-web.mjs'
 import { denFileMeta, denFileType } from './den-file-model.mjs'
 import { createDenFilePicks } from './den-file-picks.mjs'
 import { createDenFileCoordinator, denFileCatalog } from './den-file-catalog.mjs'
-import { denCanEditBlankSession } from './den-tools.mjs'
+import { denCanEditBlankSession } from './den-session-policy.mjs'
 import { denTerminalLinkUrl } from './den-terminal-body.mjs'
 
 // The desk ledger owns presentation, never the Host's processes or Session data.
@@ -45,37 +48,48 @@ export function denFileRuntimeBoards(state, selectedOnly = false) {
   return selectedOnly ? selected : files
 }
 
-export function denMainSession(list) {
-  return list.ids?.find(id => (list.byId?.[id]?.retainedBy?.mainView ?? 0) > 0)
+export { denMainSession, denReadLegacy } from './den-navigation.mjs'
+
+export const DEN_RAIL_GAP = DESK_DEFAULTS.railGap
+
+// Only these two preferences affect rendering. Reuse the selected snapshot
+// when another setting changes, even if the parent store emits a new object.
+export function denRailPrefs(prefs, previous) {
+  const boardWidth = deskPreference(prefs, 'boardWidth')
+  const railGap = deskPreference(prefs, 'railGap')
+  return previous?.boardWidth === boardWidth && previous.railGap === railGap ? previous : { boardWidth, railGap }
 }
 
-export function denReadLegacy(storage) {
-  try {
-    const current = storage?.getItem('dsh.tab.view.v2')
-    const value = current == null ? { tabs: JSON.parse(storage?.getItem('dsh.tab.openSessions.v1') ?? '[]') } : JSON.parse(current)
-    if (!Array.isArray(value?.tabs)) return undefined
-    const known = new Set(value.tabs)
-    const pinned = [...new Set((Array.isArray(value.pinned) ? value.pinned : []).filter(id => known.has(id)))]
-    return [...pinned.map(id => ({ id, pinned: true })), ...[...known].filter(id => !pinned.includes(id)).map(id => ({ id }))]
-  } catch { return undefined }
+// Automatic widths reserve the centre gap for a second board. A full-width
+// board and manual ratios instead use the whole span between the two edges.
+export function denRailMetrics(viewport, prefs) {
+  const { boardWidth, railGap } = denRailPrefs(prefs)
+  const available = Number.isFinite(viewport) ? Math.max(0, viewport - 2 * railGap) : 0
+  const canResize = Number.isFinite(viewport) && viewport >= 620
+  const pair = available - railGap
+  // Keep small percentages usable, without displacing either default column
+  // when the original two-column layout itself fits less than 320 px each.
+  const minimum = Math.min(320, Math.floor(pair / 2))
+  const auto = boardWidth === 100 ? available : Math.max(minimum, Math.floor(pair * boardWidth / 100))
+  return {
+    available, canResize,
+    paneWidth(saved) {
+      if (!canResize) return available
+      return saved === undefined ? auto : Math.min(available, Math.max(320, Math.round(available * saved)))
+    },
+    manualRatio(pixels) { return Math.max(.35, Math.min(1, pixels / available)) },
+  }
 }
 
-export const DEN_RAIL_GAP = 12
-
-export function denPaneWidth(viewport, saved) {
-  if (!Number.isFinite(viewport)) return 0
-  const available = Math.max(0, viewport - 2 * DEN_RAIL_GAP)
-  if (viewport < 620) return available
-  // Keep the same default half-width when adding a third or later board.
-  if (saved === undefined) return Math.floor((available - DEN_RAIL_GAP) * DEN_DEFAULT_BOARD_WIDTH)
-  return Math.min(available, Math.max(320, Math.round(available * saved)))
+export function denPaneWidth(viewport, saved, prefs) {
+  return denRailMetrics(viewport, prefs).paneWidth(saved)
 }
 
 // Reveal only the clipped edge. Restoring a Desk can seek its saved leading
 // card, but never past the natural end of the rail just to left-align it.
-export function denScrollLeft({ current, viewportLeft, viewportWidth, paneLeft, paneRight, limit, restore = false }) {
-  const left = viewportLeft + DEN_RAIL_GAP
-  const right = viewportLeft + viewportWidth - DEN_RAIL_GAP
+export function denScrollLeft({ current, viewportLeft, viewportWidth, paneLeft, paneRight, limit, restore = false, railGap = DEN_RAIL_GAP }) {
+  const left = viewportLeft + railGap
+  const right = viewportLeft + viewportWidth - railGap
   const startDelta = paneLeft - left
   const endDelta = paneRight - right
   const tooWide = paneRight - paneLeft > right - left + 1
@@ -83,13 +97,12 @@ export function denScrollLeft({ current, viewportLeft, viewportWidth, paneLeft, 
   return Math.max(0, Math.min(limit, current + delta))
 }
 
-export function createDenActions({ store, workspace, terminalRuntime, fileRuntime, fileCoordinator = fileRuntime && createDenFileCoordinator({ runtime: fileRuntime }), sessionList, workspaceList, uiWorkspace, layout, storage, readBoundSession, readBoundInput, createWorkspaceSession, selectSessionPreset }) {
+export function createDenActions({ store, workspace, deskPrefs, terminalRuntime, fileRuntime, fileCoordinator = fileRuntime && createDenFileCoordinator({ runtime: fileRuntime }), sessionList, workspaceList, uiWorkspace, layout, storage, readBoundSession, readBoundInput, createWorkspaceSession, selectSessionPreset }) {
   const read = store.getSnapshot
   const modal = createDenSignal(null)
   const notice = createDenSignal(null)
   const reveal = createDenSignal(null)
   const webState = workspace.getSnapshot
-  const hostSelected = () => denMainSession(sessionList.getSnapshot())
   const currentPanel = () => layout.panelInfo.getSnapshot().activePanelId
   const inMain = () => currentPanel() === null
   const ensureMain = () => { if (!inMain()) layout.selectPanel(null) }
@@ -105,16 +118,10 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
     return false
   }
   let disposed = false
-  let previousHost
-  let previousPanel
-  let hostObserved = false
-  let deferredBoard = null, freshDesk = null
   const terminalStarts = new Map()
   const terminalCloses = new Map()
-  let pendingHost = null
   let launchEpoch = 0
   const blankChanges = new Set()
-  let rendering = false
   let revealSeq = 0
   const actualSheet = (board, id = board?.sheetId) => board?.kind === 'web' ? board.sheets.find(item => item.id === id) : undefined
   const locateSession = id => read().desks.flatMap(desk => desk.boards).find(board => board.kind === 'session' && board.sessionId === id)
@@ -130,16 +137,10 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
     return denReadingPDFBoard(board) || board?.kind === 'web' && board.activeSheetKind !== 'file' ? board.id : undefined
   }
   const requestReveal = (id, immediate = false) => { if (id) reveal.set({ id, immediate, seq: ++revealSeq }) }
-  const confirmed = (sessionId, input) => input.ready && input.sessionIds.includes(sessionId)
-    && !input.archivedSessionIds.includes(sessionId) && !!sessionList.getSnapshot().byId?.[sessionId]
-  const rememberHost = (sessionId, boardId) => {
-    if (!sessionId || disposed) return
-    const input = status()
-    if (!input.ready) { deferredBoard = boardId; return }
-    if (!confirmed(sessionId, input) || (input.activeSessionId === sessionId && inMain())) return
-    pendingHost = { sessionId, boardId }
-    try { uiWorkspace.openSession(sessionId) } catch { pendingHost = null; commandError() }
-  }
+  const navigation = createDenNavigation({ store, sessionList, workspaceList, storage, uiWorkspace, webState,
+    active: () => denActive(read()), inMain, route: id => routeSession(id, undefined, false),
+    requestReveal, requestSheet, commandError, stopped: () => disposed })
+  const { confirmed, status, hostSelected, rememberHost, queueHostSync } = navigation
   const locateOrInsert = (sessionId, deskId = deskOf()?.id) => {
     if (!deskId || !confirmed(sessionId, status())) return null
     const old = locateSession(sessionId)
@@ -151,7 +152,7 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
     const location = denLocate(read(), id)
     if (!location) return false
     const { desk, board } = location
-    freshDesk = null // Explicit focus supersedes a pending first-run Host selection.
+    navigation.localFocus()
     const active = denActive(read())
     if (active.desk?.id !== desk.id || active.board?.id !== id) {
       store.focusBoard(id)
@@ -182,60 +183,6 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
     focus(boardId, { host })
     return true
   }
-  const status = () => {
-    const list = sessionList.getSnapshot()
-    const workspaces = workspaceList.getSnapshot()
-    return { ready: list.phase === 'ready' && Array.isArray(list.ids) && workspaces.phase === 'ready', sessionIds: list.ids,
-      archivedSessionIds: workspaces.archivedSessionIds ?? [], activeSessionId: hostSelected() }
-  }
-  function synchronizeHost() {
-    if (disposed || rendering) return
-    const input = status()
-    rendering = true
-    try {
-      const panel = currentPanel()
-      const returningToMain = previousPanel != null && panel === null
-      previousPanel = panel
-      if (!read().ready) {
-        const web = webState(), pins = web.tabs.filter(tab => tab.pinned)
-        store.init({ ...input, legacySessions: denReadLegacy(storage), legacyPins: pins,
-          confirmedPinIds: web.pinCatalogReady ? pins.map(tab => tab.id) : undefined })
-        previousHost = input.activeSessionId
-        hostObserved = input.ready
-        const { desk, board: active } = denActive(read())
-        // On first migration the Host's main Session may arrive after local
-        // startup. Only seed an untouched Desk, never replace newer local work.
-        if (store.layoutSource === 'new' && !input.ready) freshDesk = desk
-        if (active) {
-          requestReveal(desk.anchorId ?? active.id, true)
-          if (store.layoutSource === 'saved' && active.kind === 'session') rememberHost(active.sessionId, active.id)
-          if (active.kind === 'web' && panel === null) requestSheet(active.id, active.sheetId)
-        }
-        return
-      }
-      const seedMain = freshDesk && deskOf() === freshDesk
-      store.reconcile(input)
-      if (input.ready && (!hostObserved || deferredBoard)) {
-        const active = denActive(read()).board
-        previousHost = input.activeSessionId
-        hostObserved = true
-        if (panel === null && deferredBoard && active?.id === deferredBoard && active.kind === 'session') rememberHost(active.sessionId, active.id)
-        else if (seedMain && previousHost && panel === null) routeSession(previousHost, undefined, false)
-        deferredBoard = freshDesk = null
-      } else if (input.ready && input.activeSessionId !== previousHost) {
-        previousHost = input.activeSessionId
-        const expected = pendingHost?.sessionId === previousHost
-        pendingHost = null
-        // An official selection initiated by the sidebar or an external open
-        // owns the navigation only once the main panel is visible.
-        if (!expected && previousHost && panel === null) routeSession(previousHost, undefined, false)
-      }
-      if (returningToMain) {
-        const active = denActive(read()).board
-        if (active?.kind === 'web') requestSheet(active.id, active.sheetId)
-      }
-    } finally { rendering = false }
-  }
   const coreIds = new Set()
   let terminalBoards = []
   function synchronizeRecords() {
@@ -264,21 +211,7 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
       terminalRuntime?.syncBoards(terminals)
     }
   }
-  // The Host can emit temporary overlap during retain-new/release-old. Route
-  // only the settled selection, and after its matching panel update.
-  let queuedSync = false
-  function queueHostSync() {
-    if (queuedSync || disposed) return
-    queuedSync = true
-    queueMicrotask(() => { queuedSync = false; synchronizeHost() })
-  }
-  const unsubscribe = [sessionList.subscribe(queueHostSync), workspaceList.subscribe(queueHostSync), store.subscribe(synchronizeRecords),
-    layout.panelInfo.subscribe(() => {
-      if (!inMain()) modal.set(null)
-      queueHostSync()
-    })]
-  synchronizeHost()
-  synchronizeRecords()
+  const unsubscribe = []
 
   const appendBoard = payload => {
     const { desk, index } = denActive(read())
@@ -397,8 +330,7 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
   }
   function openDesk(id) {
     if (!store.selectDesk(id) && read().activeDeskId !== id) return false
-    freshDesk = null
-    pendingHost = null
+    navigation.selectDesk()
     const { desk, board } = denActive(read())
     if (board?.kind === 'session') rememberHost(board.sessionId, board.id)
     if (board?.kind === 'web' && inMain()) requestSheet(board.id, board.sheetId)
@@ -444,8 +376,7 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
       const destination = deskAt(n)
       const { desk, board } = denActive(read())
       if (disposed || !inMain() || !board || !destination || destination === desk) return false
-      const moved = store.transferActiveItem(board.id, destination.id)
-      if (!moved) return false
+      if (!store.moveBoard(board.id, destination.id)) return false
       const { desk: source, board: next } = denActive(read())
       // Keep the source Desk visible. Only its replacement selection loads;
       // the destination remains cold until the user switches to it.
@@ -466,14 +397,15 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
       catch { commandError(); return false }
     },
     adjustFocusedWidth(direction, railWidth, appWidth = railWidth) {
-      if (disposed || !inMain() || (direction !== -1 && direction !== 1) || !Number.isFinite(railWidth) || railWidth < 620
-        || !Number.isFinite(appWidth) || appWidth <= 0) return false
+      if (disposed || !inMain() || (direction !== -1 && direction !== 1) || !Number.isFinite(appWidth) || appWidth <= 0) return false
       const { board } = denActive(read())
-      if (!board) return false
-      const available = railWidth - 2 * DEN_RAIL_GAP
-      const before = denPaneWidth(railWidth, board.width)
-      const width = Math.max(0.35, Math.min(1, (before + direction * appWidth / 10) / available))
-      if (direction * (denPaneWidth(railWidth, width) - before) <= 0) return false
+      const prefs = deskPrefs?.getSnapshot()
+      const metrics = denRailMetrics(railWidth, prefs)
+      if (!board || !metrics.canResize) return false
+      const before = metrics.paneWidth(board.width)
+      const step = deskPreference(prefs, 'widthStep')
+      const width = metrics.manualRatio(before + direction * appWidth * step / 100)
+      if (direction * (metrics.paneWidth(width) - before) <= 0) return false
       const changed = store.resizeBoard(board.id, width)
       if (changed) requestReveal(board.id, true)
       return changed
@@ -748,7 +680,29 @@ export function createDenActions({ store, workspace, terminalRuntime, fileRuntim
       }
       return false
     },
-    dispose() { disposed = true; filePicks.dispose(); ++launchEpoch; clearTimeout(savingNotice); for (const off of unsubscribe) off(); fileCoordinator?.dispose() },
+    dispose() {
+      if (disposed) return
+      disposed = true
+      ++launchEpoch
+      clearTimeout(savingNotice)
+      return closeDenResources([() => filePicks.dispose(), ...unsubscribe.splice(0).reverse(), () => fileCoordinator?.dispose()])
+    },
+  }
+  try {
+    unsubscribe.push(sessionList.subscribe(queueHostSync))
+    unsubscribe.push(workspaceList.subscribe(queueHostSync))
+    unsubscribe.push(store.subscribe(synchronizeRecords))
+    unsubscribe.push(layout.panelInfo.subscribe(() => {
+      if (!inMain()) modal.set(null)
+      queueHostSync()
+    }))
+    navigation.synchronizeHost()
+    synchronizeRecords()
+  } catch (error) {
+    // All subscriptions are synchronous. Unwind even a partial startup and
+    // surface the original error rather than an optional service's disposer.
+    void actions.dispose().catch(() => {})
+    throw error
   }
   return actions
 }

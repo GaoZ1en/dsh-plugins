@@ -1,4 +1,4 @@
-import { denPdfBytes, denPdfDocumentOptions, denPdfFeedback, denPdfFitWidth, denPdfOutline, denPdfOutlinePage, denPdfPage, denPdfPageInput, denPdfPixelRatio, denPdfSameFrame, denPdfSearch, denPdfSelectedText, denPdfWorkerUrl, denPdfZoom } from './den-pdf-model.mjs'
+import { denPdfBytes, denPdfDocumentOptions, denPdfFeedback, denPdfFitWidth, denPdfOutline, denPdfOutlinePage, denPdfPage, denPdfPageInput, denPdfPixelRatio, denPdfSameFrame, denPdfSearch, denPdfSelectedText, denPdfViewportScale, denPdfWorkerUrl, denPdfZoom } from './den-pdf-model.mjs'
 
 export const DEN_PDF_I18N = {
   zh: { pdfPrevious: '上一页', pdfNext: '下一页', pdfPage: '页码', pdfZoomOut: '缩小', pdfZoomIn: '放大', pdfFit: '适合宽度',
@@ -105,7 +105,6 @@ export function createDenPdfView(React, loadPdfEngine) {
         setFailure({ bytes, code: error?.name === 'PasswordException' ? 'pdfProtected' : 'pdfUnavailable' })
         cleanup()
       }
-      const timeout = setTimeout(fail, 30000)
       void (async () => {
         const data = denPdfBytes(bytes)
         if (!data) throw Error('Invalid PDF bytes')
@@ -117,15 +116,15 @@ export function createDenPdfView(React, loadPdfEngine) {
         rawWorker = new win.Worker(url, { type: 'module', name: 'DSH Desk PDF' })
         rawWorker.addEventListener('error', fail, { once: true })
         worker = engine.PDFWorker.create({ port: rawWorker })
-        task = engine.getDocument(denPdfDocumentOptions(data, worker))
+        task = engine.getDocument(denPdfDocumentOptions(data, worker, url))
         const document = await task.promise
         if (!active) return
         if (!Number.isSafeInteger(document.numPages) || document.numPages < 1) throw Error('Empty PDF')
         const previous = positionRef.current
         acceptPosition(previous.page, previous.zoom, document.numPages)
         setOpened({ bytes, engine, document, generation: current })
-      })().catch(fail).finally(() => clearTimeout(timeout))
-      return () => { active = false; clearTimeout(timeout); cleanup() }
+      })().catch(fail)
+      return () => { active = false; cleanup() }
     }, [bytes, activated, retry])
 
     const loaded = opened?.bytes === bytes && failure?.bytes !== bytes && opened.generation === generation.current ? opened : null
@@ -163,11 +162,12 @@ export function createDenPdfView(React, loadPdfEngine) {
         const proxy = await doc.getPage(page)
         if (!active || generation.current !== next.docGeneration) return
         const base = proxy.getViewport({ scale: 1 })
-        const factor = Math.min(viewWidth / base.width, 8) * zoom
+        const factor = denPdfViewportScale(base.width, base.height, viewWidth, zoom)
+        if (!factor) throw Error('Invalid PDF page dimensions')
         const viewport = proxy.getViewport({ scale: factor })
         const { width, height } = viewport
         const ratio = denPdfPixelRatio(width, height, owner.defaultView?.devicePixelRatio)
-        if (!ratio) throw Error('PDF page too large')
+        if (!ratio) throw Error('Invalid PDF page dimensions')
         // PDF.js paints into a detached canvas. Until this render resolves,
         // the scroller holds the previous fully painted page and text layer.
         const sheet = owner.createElement('div')
@@ -266,7 +266,7 @@ export function createDenPdfView(React, loadPdfEngine) {
         const value = denPdfPageInput(pageField, doc?.numPages ?? 0)
         if (value !== null) go(value); else setPageField(String(page))
       } }, h('input', { className: 'kden-pdf-input', value: pageField, disabled: !doc, 'aria-label': translate('pdfPage'),
-        onChange: event => setPageField(event.target.value), inputMode: 'numeric', maxLength: 8, onBlur: () => setPageField(String(page)) }), h('span', null, `/ ${doc?.numPages ?? presented?.count ?? '–'}`)),
+        onChange: event => setPageField(event.target.value), inputMode: 'numeric', onBlur: () => setPageField(String(page)) }), h('span', null, `/ ${doc?.numPages ?? presented?.count ?? '–'}`)),
       button(translate('pdfNext'), '›', () => go(page + 1), { disabled: !doc || page >= doc.numPages }),
       divider(),
       button(translate('pdfZoomOut'), '−', () => setZoom(zoom - .15), { disabled: !doc || zoom <= .5 }),
@@ -276,7 +276,9 @@ export function createDenPdfView(React, loadPdfEngine) {
       button(translate('pdfOutline'), icon('M5 4h8M5 8h8M5 12h8M2.5 4h.1m-.1 4h.1m-.1 4h.1'), () => toggle('outline'), { disabled: !doc, 'aria-pressed': panel === 'outline' }),
       button(translate('pdfSearch'), icon('M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-1 3 3 3'), () => toggle('search'), { disabled: !doc, 'aria-pressed': panel === 'search' }),
       typeof onReload === 'function' ? button(translate('pdfReload'), '↻', () => {
-        const needsRetry = failure?.bytes === bytes || denPdfSameFrame(pageFailure, wanted)
+        // Explicit reload also retires a stuck open or render when rereading
+        // returns the same bytes. Only the same visible generation may retry.
+        const needsRetry = !doc || !denPdfSameFrame(presented, wanted) || failure?.bytes === bytes || denPdfSameFrame(pageFailure, wanted)
         const at = generation.current
         void Promise.resolve(onReload()).then(ok => {
           if (ok && needsRetry && generation.current === at) setRetry(value => value + 1)

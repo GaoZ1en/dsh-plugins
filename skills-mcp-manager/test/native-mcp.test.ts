@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import { installExecutor, executeOne } from './sdk.ts'
+import { fixtureNode, installExecutor, executeOne } from './sdk.ts'
 import * as mcpClient from '@deepseek-ai/dsh-mcp-client'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { listToggleableNativeIds, setNativeMcpEnabled, type NativeMcpContext } from '../src/native-mcp.ts'
@@ -97,7 +97,7 @@ test('native disable unloads actual SDK tools/instructions; re-enable restores b
   const instructions = async () => (await ctx.systemPrompt.assemble()).sections.filter(section => section.name === 'mcp:native_fixture')
   const trace = join(dir, 'trace.jsonl')
   const config: mcpClient.Config = {
-    serverName: 'native_fixture', transport: 'stdio', command: process.execPath,
+    serverName: 'native_fixture', transport: 'stdio', command: fixtureNode(),
     args: [fileURLToPath(new URL('./fixtures/mcp-stub.mjs', import.meta.url)), trace],
     env: { NATIVE_FIXTURE: 'original-value' }, cwd: dir,
     failOnStartupError: true, toolCallTimeoutMs: 60_000, reconnect: { enabled: false, initialDelayMs: 500, maxDelayMs: 30000, maxAttempts: 1 },

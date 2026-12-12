@@ -1,11 +1,11 @@
-import { DEN_FILE_QUOTE_LIMIT, DEN_NOTE_LIMIT, denFileQuote, denFileType } from './den-file-model.mjs'
+import { denFileQuote, denFileType } from './den-file-model.mjs'
 import { denLoadNoteRaster, denLocalNoteLinkPath, denNoteWorkspaceScope, denVerifyNoteLink } from './den-note-links.mjs'
 import { denMatchesPickedDocument } from './den-native-document-client.mjs'
 
 export const DEN_FILE_ZH = {
   fileMissing: '找不到文件', file: '文件', fileBrowse: '本机文件…', fileBrowsePdf: '打开 PDF…', fileBrowseNote: '打开 Markdown…', fileEditLocal: '选取本机原件编辑', openWorkspaceFile: '打开工作区文件', fileParent: '上一级', openFile: '打开本地文件', reopenFile: '重新选择文件', fileReload: '重新读取', fileSave: '保存',
   fileRetrySave: '重试保存', fileSaveCopy: '保存副本…', fileCopyFailed: '无法导出副本，草稿仍保留', filePathNotStored: '未能保存文件位置',
-  fileQuoteTooLong: '选区过长，请缩小范围后再引用', fileLinkUnavailable: '无法打开此链接', noteMdImageTooLarge: '图片超过 2 MiB',
+  fileLinkUnavailable: '无法打开此链接',
   fileDirty: '未保存', fileSaving: '保存中', fileReadOnly: '只读预览', fileUnavailable: '文件未打开',
   fileSystem: '本机', fileWorkspace: '工作区预览', fileChoosePreview: '预览本机文件…', filePickerUnavailable: '此窗口不支持本机文件授权',
   fileSize: '文件过大', fileChanged: '文件已变化', fileFormat: '文件格式不支持', fileMismatch: '请选择原文件',
@@ -25,7 +25,7 @@ export const DEN_FILE_ZH = {
 export const DEN_FILE_EN = {
   fileMissing: 'File not found', file: 'File', fileBrowse: 'Browse files…', fileBrowsePdf: 'Open PDF…', fileBrowseNote: 'Open Markdown…', fileEditLocal: 'Choose local original to edit', openWorkspaceFile: 'Open workspace file', fileParent: 'Parent directory', openFile: 'Open local file', reopenFile: 'Choose file again', fileReload: 'Reload file', fileSave: 'Save',
   fileRetrySave: 'Retry save', fileSaveCopy: 'Save a copy…', fileCopyFailed: 'Could not export a copy; your draft is still here', filePathNotStored: 'Could not store the file location',
-  fileQuoteTooLong: 'Selection is too long; select less text and try again', fileLinkUnavailable: 'Could not open this link', noteMdImageTooLarge: 'Image exceeds 2 MiB',
+  fileLinkUnavailable: 'Could not open this link',
   fileDirty: 'Unsaved', fileSaving: 'Saving', fileReadOnly: 'Read-only preview', fileUnavailable: 'File not open',
   fileSystem: 'On this device', fileWorkspace: 'Workspace preview', fileChoosePreview: 'Preview a local file…', filePickerUnavailable: 'This window cannot grant local file access',
   fileSize: 'File is too large', fileChanged: 'File changed', fileFormat: 'Unsupported file format', fileMismatch: 'Choose the original file',
@@ -64,7 +64,6 @@ export function denCaptureNoteQuote(file, value, expected, read, owner = () => t
       now.id === expected.id && now.bindingGeneration === expected.bindingGeneration && now.contentRevision === expected.contentRevision && now.text === expected.text && now.readOnly === expected.readOnly))
   }
   if (!live() || typeof value?.text !== 'string' || !value.text.trim()) return null
-  if (value.text.length > DEN_FILE_QUOTE_LIMIT) return { tooLong: true, live }
   const quote = denFileQuote(file, value)
   return quote && { quote, live }
 }
@@ -256,7 +255,6 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
     }, [share])
     const offer = (value = quote) => {
       if (!value?.live() || !visible || (board.file.type === 'note' && !liveNote?.live())) return
-      if (value.tooLong) { setFailure('fileQuoteTooLong'); return }
       if (!selectable.length) return
       setFailure(null)
       setDestination(quoteRouter.target(selectable.includes(actions.hostSelected()) ? actions.hostSelected() : selectable[0]))
@@ -271,7 +269,7 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
     const registerCommands = useMemo(() => denSheetCommandRegistration(noteCommands, sheetId), [sheetId])
     const noteProps = { ...port, record, t, visible, showStatus: false, onState: onNoteState, onSelection: setSelection,
       ...denNotePreferenceProps(board.file, prefs),
-      notePositions, registerCommands, maxBytes: DEN_NOTE_LIMIT, onLimit: () => setFailure('fileSize'), onBlocked: () => setFailure('noteEditBlocked'),
+      notePositions, registerCommands, onBlocked: () => setFailure('noteEditBlocked'),
       owner, onLinkFailure: () => setFailure('fileLinkUnavailable'),
       onOpenLink: link => {
         if (!owner()() || record !== readCurrent()) return false

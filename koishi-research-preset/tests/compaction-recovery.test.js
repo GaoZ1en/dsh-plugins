@@ -158,7 +158,7 @@ test('signal cancellation keeps its exact reason and never commits an original c
   const f = fixture([{ text: LONG }, { abort: reason }]); await assert.rejects(f.invoke, error => error === reason); assert.equal(f.writes.length, 0);
 });
 test('trace storage failure or missing locator cannot fall through to an unreferenced checkpoint', async () => {
-  for (const overrides of [{ storeError: new Error('ENOSPC') }, { locator: '' }]) {
+  for (const overrides of [{ storeError: new Error('ENOSPC') }, { locator: '' }, { locator: 'one\ntwo' }]) {
     const f = fixture([{ text: LONG }, { text: FACTS }], overrides); await assert.rejects(f.invoke); assert.equal(f.calls.length, 2);
   }
 });
@@ -167,9 +167,8 @@ test('cancellation during trace save wins even over an ENOSPC error', async () =
   const f = fixture([{ text: LONG }, { text: FACTS }], { storeAbort: reason, storeError: new Error('ENOSPC') });
   await assert.rejects(f.invoke, error => error === reason);
 });
-test('length-gate replay of all 21 recorded failures fits 16000, without pretending rejected texts were exported', () => {
-  const recordedSizes = [12043,12151,12624,12426,14053,12501,13208,13420,12949,12674,12682,13599,12824,12527,12099,12316,12376,12288,12721,12415,12231];
-  for (const size of recordedSizes) {
+test('synthetic checkpoint length boundaries are inclusive', () => {
+  for (const size of [12001, 13000, 15999, 16000]) {
     const output = { summary: [{ type: 'text', text: 'x'.repeat(size - FOOTER.length - 2) }] };
     assert.throws(() => finalizeCheckpoint(output, FOOTER, { maxChars: 12000 }), { code: 'SUMMARY_TOO_LONG' });
     assert.equal(finalizeCheckpoint(output, FOOTER, { maxChars: 16000 }).summary[0].text.length, size);

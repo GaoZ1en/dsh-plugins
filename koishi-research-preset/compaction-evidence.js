@@ -189,7 +189,7 @@ async function save(store, request, signal) {
     // remain: saveText has no public rollback operation.
     abortIfNeeded(signal);
   }
-  if (typeof ref?.locator !== 'string' || !ref.locator.trim()) fail('storage returned no locator.');
+  if (typeof ref?.locator !== 'string' || !ref.locator.trim() || /[\r\n]/u.test(ref.locator)) fail('storage returned no usable locator.');
   return ref;
 }
 
@@ -217,15 +217,8 @@ export async function archiveCompactionInput({ input, session, store, signal, su
   const viewRef = await save(store, { owner, source, suggestedName: `${summaryProfile}-context-readable.jsonl`, content: view.content }, signal);
   const indexRef = await save(store, { owner, source, suggestedName: `${summaryProfile}-context-index.txt`, content: renderIndex(view.index, session.id, viewRef, label) }, signal);
   if (indexRef.locator === viewRef.locator) fail('storage returned the same locator for both artifacts.');
-  const footer = [
-    `历史事件索引: ${indexRef.locator}`,
-    `历史分段原文: ${viewRef.locator}`,
-    `sessionId: ${session.id}`,
-    '以上为机器生成定位。先用 read 读取索引，再按 JSONL 行范围小分页 read 分段原文（例如 limit:10）；同一字段按 part 拼接。',
-    ...(Array.isArray(input.tools) && input.tools.some(tool => tool?.name === 'session_event_read')
-      ? ['如仍有 session_event_read 工具，可用上述 sessionId 作为 session_id、索引中的 seq 读取对应持久事件；工具不可用时使用上述阅读副本，不改变检索开关。']
-      : []),
-  ].join('\n');
+  // The index already names the owner, originals and exact retrieval ranges.
+  const footer = `历史事件索引: ${indexRef.locator}`;
   abortIfNeeded(signal);
   return { footer, indexRef, viewRef, eventSeqs: entries.map(entry => entry.seq) };
 }

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import { installExecutor, executeOne } from './sdk.ts'
+import { fixtureNode, installExecutor, executeOne } from './sdk.ts'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { connectMcp } from '../src/host.ts'
 
@@ -19,7 +19,7 @@ test('official SDK connection, actual tool call, isolated retest and awaited tea
   new ToolRuntime(ctx)
   await installExecutor(ctx)
   const trace = join(dir, 'trace.jsonl')
-  const config = { name: 'koishi_fixture', enabled: true, transport: 'stdio' as const, command: process.execPath, args: [fileURLToPath(new URL('./fixtures/mcp-stub.mjs', import.meta.url)), trace] }
+  const config = { name: 'koishi_fixture', enabled: true, transport: 'stdio' as const, command: fixtureNode(), args: [fileURLToPath(new URL('./fixtures/mcp-stub.mjs', import.meta.url)), trace] }
   const handles: Array<{ dispose(): Promise<void> }> = []
   try {
     const live = await connectMcp(ctx, config, { env: {}, headers: {} }, false); handles.push(live)

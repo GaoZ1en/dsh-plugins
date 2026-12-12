@@ -1,3 +1,5 @@
+export const WEB_ENGINE_CHOICES = [['google', 'Google'], ['bing', 'Bing'], ['duckduckgo', 'DuckDuckGo']]
+
 export const DEN_WEB_ZH = Object.freeze({
   denWebBoard: '网页栏', denWebNew: '新网页', denWebClose: '关闭网页',
   denWebBack: '后退', denWebForward: '前进', denWebReload: '刷新', denWebAddress: '地址或搜索',
@@ -238,7 +240,7 @@ export const DEN_WEB_CSS = `
 .den-web-progress{position:absolute;inset:auto auto 0 0;width:35%;height:1px;background:var(--dsw-alias-brand-primary);pointer-events:none}
 .den-web-surface{position:fixed;inset:0;z-index:1;pointer-events:none!important}
 .den-web-clip{position:fixed;overflow:hidden;pointer-events:auto;-webkit-app-region:no-drag}
-.den-web-surface[hidden],.den-web-clip[hidden],html:has([data-sidebar-drawer]:not([data-sidebar-collapsed]),[data-rightbar-fullscreen]:not(:has(.kden[data-den-tools])),dialog:modal,[role=dialog][aria-modal=true]:not([hidden]),[role=alertdialog][aria-modal=true]:not([hidden])) .den-web-surface{display:none!important}
+.den-web-surface[hidden],.den-web-clip[hidden],html:has([data-sidebar-drawer]:not([data-sidebar-collapsed]),[data-rightbar-fullscreen]:not(:has(.kden[data-den-tools])),.kden [data-sidebar-right-placement=embedded][data-sidebar-right-panel=fullscreen][data-sidebar-right-open]:not([hidden]),dialog:modal,[role=dialog][aria-modal=true]:not([hidden]),[role=alertdialog][aria-modal=true]:not([hidden])) .den-web-surface{display:none!important}
 .den-web-carrier{position:absolute;display:flex;overflow:hidden;background:var(--dsw-alias-bg-base)}
 .den-web-carrier>.kw-webview,.den-web-carrier>.kw-iframe{flex:1 1 auto;width:100%;height:100%;min-width:0;min-height:0;border:0;background:var(--dsw-alias-bg-base)}
 /* Electron's internal iframe relies on its webview host being a flex container. */
@@ -322,7 +324,7 @@ export function createDenWebUI(React, { workspace, actions }, env = globalThis.w
       h('label', null, t('denWebPinTitle'), h('input', { className: 'den-web-input', value: title, maxLength: 160,
         onChange: event => setTitle(event.target.value) })),
       h('label', null, t('denWebPinUrl'), h('input', { className: 'den-web-input', value: startUrl,
-        maxLength: 8192, spellCheck: false, onChange: event => setStartUrl(event.target.value) })),
+        spellCheck: false, onChange: event => setStartUrl(event.target.value) })),
       h('button', { className: 'den-web-button', type: 'submit', disabled: !startUrl.trim() }, t('denWebSave')),
       button(t('denWebCancel'), t('denWebCancel'), onCancel))
   }
@@ -445,7 +447,7 @@ export function createDenWebUI(React, { workspace, actions }, env = globalThis.w
           }), translate('denWebBar')),
           h('label', null, translate('denWebSearch'), h('select', { className: 'den-web-select', value: policy?.searchEngine ?? 'google',
             onChange: event => void perform(() => workspace.setSearchEngine(event.target.value)),
-          }, h('option', { value: 'google' }, 'Google'), h('option', { value: 'bing' }, 'Bing'), h('option', { value: 'duckduckgo' }, 'DuckDuckGo'))),
+          }, WEB_ENGINE_CHOICES.map(([value, label]) => h('option', { key: value, value }, label)))),
           button(translate('denWebExternal'), translate('denWebExternal'), () => onAction('openExternal'), { disabled: !availableUrl || !current }),
           typeof actions.pinSheet === 'function' && typeof actions.unpinSheet === 'function'
             ? button(translate(pin ? 'denWebUnpin' : 'denWebPin'), translate(pin ? 'denWebUnpin' : 'denWebPin'),
@@ -459,5 +461,5 @@ export function createDenWebUI(React, { workspace, actions }, env = globalThis.w
       h('div', { className: 'den-web-viewport', ref: placeholder }))
   }
 
-  return { WebBoard, WebSurface, refreshGeometry: geometry.refresh }
+  return { WebBoard, WebSurface, PinForm, refreshGeometry: geometry.refresh }
 }

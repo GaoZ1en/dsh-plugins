@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Research review settings",
+    "description": "Opt in to sending task text and drafts to a fixed reviewer model. Disabled by default."
+  }
+}

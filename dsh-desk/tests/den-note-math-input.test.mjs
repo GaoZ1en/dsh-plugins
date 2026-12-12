@@ -299,19 +299,6 @@ test('selection and widget entry on a read-only sheet require a live owner, not 
   assert.equal(source.project.raw, text)
 })
 
-test('scanner bounds select over-budget bodies without enabling expensive editing or rendering', () => {
-  const body = '𝛼'.repeat(6000) + 'x', { view, math } = editor(`$$\n▮${body}\n$$`, { concealEnabled: true }, true)
-  assert.equal(body.length, 12001)
-  const before = view.state.doc, doc = before.toString(), [token] = denNoteScan(doc).math
-  assert.equal(token.latex, undefined)
-  assert.equal(math.selectEquation(view), true)
-  assert.equal(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to), body)
-  assert.equal(view.state.doc, before)
-  assert.equal(denMathEquationPlan(doc, 'box', token.bodyFrom), null)
-  assert.deepEqual(denMathStructure(doc, token).tokens, [])
-  assert.deepEqual(denMathCompactProjection(doc, { range: token }), [])
-})
-
 test('short explicit dollar recovery is line-scoped regardless of note length', () => {
   for (const prefix of ['', 'p'.repeat(350001) + '\n']) {
     const { view, math } = editor(prefix + '$▮ x $', undefined, true)
@@ -319,10 +306,8 @@ test('short explicit dollar recovery is line-scoped regardless of note length', 
     assert.equal(math.selectEquation(view), true)
     assert.equal(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to), ' x ')
     assert.equal(view.state.doc, doc)
-    for (const row of ['`$▮ x $`', '$▮ ' + 'x'.repeat(12000) + ' $']) {
-      const [src, pos] = at(prefix + row)
-      assert.equal(denMathEquationPlan(src, 'select', pos), null)
-    }
+    const [src, pos] = at(prefix + '`$▮ x $`')
+    assert.equal(denMathEquationPlan(src, 'select', pos), null)
   }
 })
 

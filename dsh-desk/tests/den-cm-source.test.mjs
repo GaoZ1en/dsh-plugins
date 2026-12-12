@@ -8,10 +8,10 @@ import { denNoteDecorations, denNoteEditing, denNoteEnterFormula } from '../src/
 
 // No browser/DOM shim. Use bundled EditorState, its real transactions, input
 // handlers, decoration and history fields, and the production document engine.
-async function editor(t, raw, anchor = 0, max = Infinity) {
+async function editor(t, raw, anchor = 0) {
   const id = 'synthetic', name = 'Synthetic.md', path = '/notes/' + name
   const board = { id, kind: 'file', file: { name, type: 'note', path } }
-  let disk = raw, version = 1, reject = false, blocked = 0, over = 0
+  let disk = raw, version = 1, reject = false, blocked = 0
   const runtime = createDenFileRuntime({ pollMs: Infinity, autosaveMs: Infinity })
   t.after(() => runtime.dispose())
   const handle = { kind: 'file', isNativeDocument: true, name, path, async getFile() {
@@ -26,7 +26,7 @@ async function editor(t, raw, anchor = 0, max = Infinity) {
   const port = denNoteDocumentPort(runtime, id, readCurrent)
   const current = { current: { record: readCurrent() } }
   let saved
-  const source = createDenNoteSource({ snapshot: readCurrent(), readCurrent, limit: () => max, onBlocked: () => ++blocked, onLimit: () => ++over,
+  const source = createDenNoteSource({ snapshot: readCurrent(), readCurrent, onBlocked: () => ++blocked,
     commit(text, expected) { assert.equal(expected, readCurrent()); return !reject && port.onChange(text, expected) },
     save(expected) { assert.equal(expected, readCurrent()); return saved = port.onSave(expected) } })
   const preview = denNoteDecorations(cm), editing = denNoteEditing(cm, preview, current, source)
@@ -42,7 +42,7 @@ async function editor(t, raw, anchor = 0, max = Infinity) {
   }
   const key = k => view.state.facet(cm.keymap).flat().some(binding => binding.key === k && binding.run?.(view))
   return { source, readCurrent, view, type, key, preview, math: editing.math, doc: () => view.state.doc.toString(),
-    disk: () => disk, saved: () => saved, reject: () => { reject = true }, blocked: () => blocked, over: () => over,
+    disk: () => disk, saved: () => saved, reject: () => { reject = true }, blocked: () => blocked,
     close: () => runtime.syncBoards([]), external: text => { disk = text; version++; return runtime.reload(id) } }
 }
 
@@ -94,9 +94,8 @@ test('Mod-s keeps an external edit safe and retries when exact original bytes re
   assert.equal(e.readCurrent().dirty, false)
 })
 
-test('rejected and over-limit transactions never enter CM state or undo history', async t => {
-  const e = await editor(t, 'a', 1, 4), before = e.view.state
-  assert.equal(e.view.dispatch({ changes: { from: 1, insert: '中文' } }), false); assert.equal(e.over(), 1)
+test('rejected transactions never enter CM state or undo history', async t => {
+  const e = await editor(t, 'a', 1), before = e.view.state
   e.reject(); assert.equal(e.view.dispatch({ changes: { from: 1, insert: 'x' } }), false)
   assert.equal(e.blocked(), 1); assert.equal(e.view.state, before); assert.equal(e.key('Mod-z'), false); assert.equal(e.readCurrent().dirty, false)
 })

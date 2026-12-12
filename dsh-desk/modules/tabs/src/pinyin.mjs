@@ -1,4 +1,4 @@
-import pinyinVendor from './vendor/pinyin-pro-3.29.5/index.js'
+import pinyinVendor from './pinyin-vendor.cjs'
 
 // Local metadata only. One context-selected reading per character, never a Cartesian
 // product of polyphones. Unknown characters remain literal (including astral Han).

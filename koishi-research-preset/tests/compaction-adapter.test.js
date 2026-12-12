@@ -35,7 +35,7 @@ async function fixture({ body = 'λ>0；F(λ)=3λ²−2λ+7；F(2)=15，14 已�
       if (failStore) throw new Error('ENOSPC');
       writes.push(input);
       if (controller && writes.length === 1) controller.abort();
-      return { locator: `/private/${input.suggestedName}`, bytes: Buffer.byteLength(input.content), retrievalHint: 'Read the locator.' };
+      return { locator: `/fixture/${input.suggestedName}`, bytes: Buffer.byteLength(input.content), retrievalHint: 'Read the locator.' };
     } },
     llm: { async *stream(options) {
       calls.push(options); assert.equal(writes.length, 2, 'both artifacts must precede model usage');
@@ -57,9 +57,9 @@ test('adapter archives before summarizing and appends bounded actual locators wi
   assert.equal(f.calls[0].messages[0], f.messages[0]);
   assert.equal(f.calls[0].toolHistory, f.history);
   assert.ok(f.writes.every(write => !write.content.includes('SYSTEM_NOT_FOR_EXPORT')));
-  assert.ok(result.summary[0].text.includes('历史事件索引: /private/'));
-  assert.ok(result.summary[0].text.includes('历史分段原文: /private/'));
-  assert.ok(!result.rawOutput[0].text.includes('/private/'));
+  assert.ok(result.summary[0].text.includes('历史事件索引: /fixture/'));
+  assert.doesNotMatch(result.summary[0].text, /历史分段原文|sessionId:/);
+  assert.ok(!result.rawOutput[0].text.includes('/fixture/'));
   assert.equal(result.llmStreamCall, true); assert.equal(result.maxTokens, 32768);
   assert.deepEqual(result.usage, { inputTokens: 100, outputTokens: 10 });
   assert.ok(result.summary[0].text.length <= 12000);

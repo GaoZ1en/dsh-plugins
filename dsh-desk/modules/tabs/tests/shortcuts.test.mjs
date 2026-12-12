@@ -139,6 +139,31 @@ test('Desk can guard the whole shortcut group while its native dialog is open', 
   await handle.dispose();
 });
 
+test('the transferred close binding defers to the native Tools resolver without changing the binding', async () => {
+  const f = setup();
+  let nativeClosed = 0, modalOpen = false;
+  const native = { modal: null, source: 'webview', target: {} };
+  const stale = { ...native, target: {} };
+  const handle = installTabShortcuts(f.s, f.storage, { ...f.actions,
+    isObscured: () => modalOpen,
+    resolveNativeClose: context => context === native ? { status: 'handled', run: () => { nativeClosed++; } }
+      : context === stale ? { status: 'blocked', reason: 'stale' } : undefined });
+  assert.equal(await handle.ready, true);
+  const resolve = f.commands.get('koishi.tab.close').resolve;
+  resolve(native).run();
+  assert.equal(nativeClosed, 1);
+  assert.equal(f.counts.close, 0);
+  assert.deepEqual(resolve(stale), { status: 'blocked', reason: 'stale' });
+  modalOpen = true;
+  assert.deepEqual(resolve(native), { status: 'blocked', reason: 'modal' });
+  modalOpen = false;
+  resolve({ modal: null, source: 'webview' }).run();
+  assert.equal(f.counts.close, 1);
+  assert.deepEqual(f.profile()['koishi.tab.close'], binding('KeyW'));
+  assert.equal(f.profile()['page.close'], null);
+  await handle.dispose();
+});
+
 test('other environments neither register nor access storage', async () => {
   for (const options of [{ runtime: 'web' }, { platform: 'windows' }, { platform: 'linux' }]) {
     const f = setup({}, { ...options, failRead: true });

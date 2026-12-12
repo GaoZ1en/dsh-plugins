@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { filterSkills, finishMcpMutation, matchesQuery } from '../src/client/view.ts'
+import { filterSkills, finishMcpMutation, matchesQuery, refreshOnConflict } from '../src/client/view.ts'
+import { SkillsMcpApiError } from '../src/client/api.ts'
 import type { SkillSummary } from '../src/protocol.ts'
 
 const items: SkillSummary[] = [
@@ -19,6 +20,16 @@ test('committed change releases the UI mutation while its read-only refresh is p
   assert.deepEqual(events, [receipt, 'list', 'list unavailable'])
   await assert.rejects(finishMcpMutation(Promise.reject(new Error('conflict')), result => events.push(result), reload), /conflict/)
   assert.equal(events.length, 3, 'a failed write does not report saved or refresh away the draft')
+})
+
+test('edit conflicts trigger only a fresh inventory read, never another write or a saved notification', async () => {
+  for (const code of ['CONFLICT', 'NOT_FOUND', 'READ_ONLY', 'WRITE_FAILED']) {
+    const events: string[] = []
+    const write = async () => { events.push('write'); throw new SkillsMcpApiError(code, 'failure') }
+    const reload = async () => { events.push('read') }
+    await assert.rejects(finishMcpMutation(refreshOnConflict(write(), reload), () => events.push('saved'), reload), { code })
+    assert.deepEqual(events, code === 'WRITE_FAILED' ? ['write'] : ['write', 'read'])
+  }
 })
 
 test('search is trimmed and case insensitive across names and descriptions', () => {

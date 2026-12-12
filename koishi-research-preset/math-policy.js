@@ -38,15 +38,12 @@ export function createMathResultListener(store, { maxInlineChars = 4096, onStora
       if (exec.signal.aborted) return decision;
       const raw = await store.saveText({ owner, source, suggestedName: 'research-result.json', content: JSON.stringify(evidence, null, 2) + '\n' });
       if (exec.signal.aborted) return decision;
+      if (typeof raw?.locator !== 'string' || !raw.locator.trim() || /[\r\n]/u.test(raw.locator)) throw new Error('Research evidence storage returned no usable raw locator.');
       const view = await store.saveText({ owner, source, suggestedName: 'research-result-readable.txt', content: readableArtifact(exec.name, result.value) });
       if (exec.signal.aborted) return decision;
-      const references = [
-        '',
-        '原始数据（服务器实际返回）: ' + raw.locator,
-        '分行阅读视图: ' + view.locator,
-        raw.retrievalHint,
-      ];
-      const suffix = '\n' + references.join('\n');
+      if (typeof view?.locator !== 'string' || !view.locator.trim()) throw new Error('Research evidence storage returned no readable locator.');
+      // Keep one retrieval entry inline and account for its actual size.
+      const suffix = '\n\n原始数据（服务器实际返回）: ' + raw.locator;
       const fitted = formatMathResult(exec.name, result.value, maxInlineChars - suffix.length);
       if (!fitted) return decision;
       return { ...decision, content: [{ type: 'text', text: fitted.text + suffix }] };

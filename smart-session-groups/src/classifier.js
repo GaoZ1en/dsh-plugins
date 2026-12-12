@@ -109,6 +109,7 @@ export async function classifyWithModel(llm, document, sessionId, excerpt, signa
   const combined = AbortSignal.any([signal, controller.signal]);
   let iterator;
   try {
+    beforeDispatch();
     const prepared = await abortable(llm.prepareCall({ provider: document.settings.provider, model: document.settings.model, maxTokens }, combined), combined);
     combined.throwIfAborted();
     beforeDispatch();

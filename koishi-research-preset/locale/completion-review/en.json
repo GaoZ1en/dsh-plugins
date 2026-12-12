@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Research Goal review",
+    "description": "Checks text submissions against the active Goal before model completion when enabled."
+  }
+}

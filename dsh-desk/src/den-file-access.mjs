@@ -1,4 +1,4 @@
-import { denFileByteLimit, denFileType, denFileMeta } from './den-file-model.mjs'
+import { denFileType, denFileMeta } from './den-file-model.mjs'
 
 // A browser FileList provides a one-off read-only snapshot. A local path can
 // only come from the separate Desktop document chooser.
@@ -25,7 +25,7 @@ export async function denChooseFile(_env, input, { signal } = {}) {
 }
 
 // Only accept an explicitly chosen, relative workspace file and retain the
-// owning Session on the wire. Reads are bounded by the caller and Host.
+// owning Session on the wire. Each range is bounded by the caller and Host.
 export function denMakeWorkspaceReader(source, readBytes, signal, readStat) {
   let cached, epoch = 0
   const reader = async () => {
@@ -46,7 +46,6 @@ export function denMakeWorkspaceReader(source, readBytes, signal, readStat) {
       if (!probe?.ok) throw Error('read-unavailable')
       if (probe.value?.version === cached.lastModified && (probe.value?.bytes === undefined || probe.value.bytes === cached.size)) return cached
     }
-    const limit = denFileByteLimit(type)
     const chunk = 1024 * 1024
     let data, revision
     for (let offset = 0;;) {
@@ -55,9 +54,9 @@ export function denMakeWorkspaceReader(source, readBytes, signal, readStat) {
       check()
       if (result?.ok !== true) throw Error('read-unavailable')
       const value = result.value
-      if (!Number.isSafeInteger(value?.bytes) || value.bytes < 0 || value.bytes > limit) throw Error('read-size')
+      if (!Number.isSafeInteger(value?.bytes) || value.bytes < 0) throw Error('read-size')
       if (!(value.data instanceof Uint8Array) || typeof value.version !== 'string' || (revision != null && revision !== value.version)
-        || value.offset !== offset || offset + value.data.length > value.bytes || (!value.eof && !value.data.length)) throw Error('read-changed')
+        || value.offset !== offset || value.data.length > chunk || value.data.length > value.bytes - offset || (!value.eof && !value.data.length)) throw Error('read-changed')
       if (!data) data = new Uint8Array(value.bytes)
       if (data.length !== value.bytes) throw Error('read-changed')
       data.set(value.data, offset)

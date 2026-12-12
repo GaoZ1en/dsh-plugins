@@ -201,12 +201,18 @@ function installShortcutGroup(s, storage, actions, JOURNAL_KEY, TARGETS) {
             id: target.id,
             label: () => actions.labelForTarget?.(target) ?? actions.labels?.[target.action] ?? actions.labels?.[target.id] ?? target.label,
             aliases: [], defaults: {}, regions: ['page', 'editable', 'terminal'], modals: [],
-            resolve: ({ modal }) => cancelled || modal !== null || actions.isObscured?.()
-              ? { status: 'blocked', reason: cancelled ? 'not-ready' : 'modal' }
-              : { status: 'handled', run: () => {
+            resolve: context => {
+              if (cancelled || actions.isObscured?.()) return { status: 'blocked', reason: cancelled ? 'not-ready' : 'modal' };
+              if (target.action === 'closeTab') {
+                const nativeClose = actions.resolveNativeClose?.(context);
+                if (nativeClose !== undefined) return nativeClose;
+              }
+              if (context.modal !== null) return { status: 'blocked', reason: 'modal' };
+              return { status: 'handled', run: () => {
                 try { Promise.resolve(actions[target.action](...(target.args ?? []))).catch(() => report('shortcuts.action')); }
                 catch { report('shortcuts.action'); }
-              } },
+              } };
+            },
           }));
           registered.add(target.id);
         } catch { report('shortcuts.register'); ok = false; }

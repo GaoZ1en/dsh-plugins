@@ -1,39 +1,108 @@
-import { readFile, writeFile, mkdir, rename, unlink } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { relative } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { parse } from 'acorn'
+import { build } from 'esbuild'
+import { analyze } from 'eslint-scope'
 
 const root = new URL('../', import.meta.url)
-const read = (name) => readFile(new URL(name, root), 'utf8')
+const cwd = fileURLToPath(root)
+const read = name => readFile(new URL(name, root), 'utf8')
 const manifest = JSON.parse(await read('package.json'))
-const versionArg = process.argv.find(arg => arg.startsWith('--version='))?.slice(10)
-const version = versionArg ?? manifest.version
-if (!/^\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.-]+)?$/.test(version)) throw Error('Invalid plugin version')
-const inline = input => input.replace(/^import [^\n]*\n/gm, '').replace(/^export /gm, '')
-function moduleWrap(input) {
-  return `(function () { const module = { exports: {} }; const exports = module.exports;\n${input}\nreturn module.exports; })()`
+const entry = 'src/client-entry.mjs'
+
+// esbuild checks import/export linkage, but an undeclared name would otherwise
+// be left as a runtime global. Only permit the browser primitives Desk uses.
+const globals = new Set(`AbortController AbortSignal AggregateError Array ArrayBuffer Blob Boolean Date Error
+  Infinity Int32Array JSON Map Math MutationObserver Number Object Promise RangeError RegExp ResizeObserver
+  Set String Symbol SyntaxError TextDecoder TextEncoder TypeError URL Uint32Array Uint8Array WeakMap WeakSet
+  cancelAnimationFrame clearTimeout console crypto decodeURIComponent document globalThis queueMicrotask
+  requestAnimationFrame setTimeout undefined window`.split(/\s+/))
+
+export function checkBindings(source, file) {
+  const cjs = file.endsWith('.cjs')
+  const sourceType = cjs ? 'script' : 'module'
+  const ast = parse(source, { ecmaVersion: 'latest', sourceType, ranges: true, locations: true })
+  const { globalScope } = analyze(ast, { sourceType, ecmaVersion: 2025, nodejsScope: cjs })
+  for (const ref of globalScope.through) {
+    const { name, loc } = ref.identifier
+    if (!ref.isWrite() && (globals.has(name) || (cjs && ['exports', 'require'].includes(name)))) continue
+    throw Error(`${file}:${loc.start.line}:${loc.start.column + 1}: undeclared binding ${name}`)
+  }
 }
-const [pinyinVendor, pinyinLicense, pinyin, quick, quickView, shortcuts, workspaceOrder] = await Promise.all([
-  read('modules/tabs/src/vendor/pinyin-pro-3.29.5/index.js'), read('modules/tabs/src/vendor/pinyin-pro-3.29.5/LICENSE'),
-  ...['pinyin', 'quick-open', 'quick-open-view', 'shortcuts', 'workspace-order'].map(name => read(`modules/tabs/src/${name}.mjs`)),
-])
-const terminalDir = 'src/vendor/terminal/'
-const [xterm, fit, termCss] = await Promise.all(['xterm.js', 'addon-fit.js', 'xterm.css'].map(file => read(terminalDir + file)))
-const noteEditor = await read('src/vendor/note/editor.cjs')
-const noteAssets = `let denNoteAssets;\nfunction loadDenNoteAssets() { return denNoteAssets ??= ${moduleWrap(noteEditor)} }`
-const blocks = await Promise.all([
-  'core', 'carrier', 'den-state', 'den-client-lifetime', 'den-file-catalog', 'den-web', 'den-terminal-runtime', 'den-terminal-body', 'den-file-picks', 'den-controller', 'den-safety', 'den-shortcuts', 'den-rail', 'den-tools', 'den-launcher-model', 'den-launcher-view', 'den-note-suite-defaults', 'den-note-engine', 'den-note-import', 'den-note-position', 'den-note-position-store', 'den-note-math-render', 'den-note-conceal-symbols', 'den-note-conceal-wrappers', 'den-note-conceal', 'den-note-math-input', 'den-note-markdown', 'den-note-links', 'den-note-source', 'den-note-completion', 'den-note-completion-client', 'den-note-view', 'den-note-settings', 'den-document-engine', 'den-file-model', 'den-pdf-model', 'den-pdf-view', 'den-native-document-client', 'den-file-access', 'den-file-quote', 'den-prompt-model', 'den-prompt-client', 'den-prompt-forms', 'den-prompt-sources', 'den-prompt-surface', 'den-prompt-picker', 'den-file-view', 'den-create-workspace', 'den-directory-view', 'den-ui', 'den-apply',
-].map(async name => inline(await read(`src/${name}.mjs`))))
-const terminal = `const DEN_TERMINAL_CSS = ${JSON.stringify(termCss)};\nlet denTerminalAssets;\nfunction loadDenTerminalAssets() {\n  if (denTerminalAssets) return denTerminalAssets;\n  const { Terminal } = ${moduleWrap(xterm)};\n  const { FitAddon } = ${moduleWrap(fit)};\n  return denTerminalAssets = { Terminal, FitAddon };\n}`
-const bootstrap = [
-  `/* pinyin-pro@3.29.5 — offline build input\n${pinyinLicense.replace(/\*\//g, '* /')}\n*/`,
-  // Only Han search needs the offline dictionary; keep Latin-only sessions
-  // from constructing the vendor's tables on every Client activation.
-  `let denPinyinLibrary; const pinyinVendor = { pinyin(...args) { return (denPinyinLibrary ??= ${moduleWrap(pinyinVendor)}).pinyin(...args) } };`,
-  ...[pinyin, quick, quickView, shortcuts, workspaceOrder].map(inline), terminal, noteAssets, ...blocks,
-].join('\n\n')
-const artifact = `// Generated: one public plugin; the spatial Desk is the only main view.\nwindow.__ModuleLoader__.load({\n  id: ${JSON.stringify(manifest.name)},\n  factory(require) {\n    const React = require('react');\n    const { createPortal } = require('react-dom');\n${bootstrap}\n    return {\n      name: 'koishi-desk@${version}',\n      inject: ['slots', 'locale', 'layout', 'sessions', 'uiWorkspace', 'workspaces', 'shortcuts'],\n      apply: applyDen,\n    }\n  },\n})\n`
-const path = process.argv.slice(2).find(arg => !arg.startsWith('--'))
-const output = path ? new URL(path, root) : new URL('client.js', root)
-await mkdir(new URL('./', output), { recursive: true })
-const temporary = new URL(`./.dsh-desk-${process.pid}-${crypto.randomUUID()}.tmp`, output)
-try { await writeFile(temporary, artifact, { flag: 'wx' }); await rename(temporary, output) }
-finally { await unlink(temporary).catch(() => {}) }
-console.log(`Built ${manifest.name}@${version} (Den)`)
+
+const checkSources = {
+  name: 'desk-bindings',
+  setup(builder) {
+    builder.onLoad({ filter: /\.[cm]js$/ }, async ({ path }) => {
+      const file = relative(cwd, path)
+      if (file.includes('/vendor/')) return
+      const contents = await readFile(path, 'utf8')
+      checkBindings(contents, file)
+      return { contents, loader: 'js' }
+    })
+  },
+}
+
+// Fail before publishing if a Host module, runtime package or cycle leaks in.
+export function checkGraph({ inputs, outputs }) {
+  const files = Object.values(outputs)
+  if (files.length !== 1 || files[0].entryPoint !== entry || files[0].imports.length) throw Error('Expected one self-contained Desk client')
+  const visited = new Set(), active = new Set()
+  function visit(file) {
+    if (active.has(file)) throw Error(`Cyclic Desk import: ${[...active, file].join(' -> ')}`)
+    if (visited.has(file)) return
+    if (!inputs[file] || !/^(?:src|modules\/tabs\/src)\//.test(file) || /\/(?:node_modules\/|den-host-)/.test(file)) {
+      throw Error(`Unexpected Desk client dependency: ${file}`)
+    }
+    active.add(file)
+    for (const dependency of inputs[file].imports) visit(dependency.path)
+    active.delete(file)
+    visited.add(file)
+  }
+  visit(entry)
+}
+
+const notices = [
+  'LICENSE', 'src/appearance/LICENSE', 'modules/tabs/LICENSE', 'modules/tabs/src/vendor/pinyin-pro-3.29.5/LICENSE',
+  'src/vendor/terminal/XTERM-LICENSE', 'src/vendor/terminal/ADDON-FIT-LICENSE',
+  'src/vendor/note/LICENSES.txt', 'src/vendor/note/KATEX-FONT-LICENSE.txt', 'src/vendor/note/LATEX-SUITE-LICENSE.md',
+]
+
+export async function buildClient(version = manifest.version) {
+  if (!/^\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.-]+)?$/.test(version)) throw Error('Invalid plugin version')
+  const licenses = await Promise.all(notices.map(async path => `/*! ${path}\n${(await read(path)).replaceAll('*/', '* /')} */`))
+  // DSH executes the registration immediately, but evaluates the entire module
+  // graph only inside factory(require). The CJS output never touches window.
+  const { outputFiles, metafile, warnings } = await build({
+    absWorkingDir: cwd, entryPoints: [entry], outfile: 'client.js', bundle: true, write: false,
+    platform: 'browser', format: 'cjs', target: 'esnext', charset: 'utf8', legalComments: 'inline',
+    loader: { '.css': 'text' }, plugins: [checkSources], metafile: true, logLevel: 'silent',
+    banner: { js: `// Generated by scripts/build.mjs.\n${licenses.join('\n')}\nwindow.__ModuleLoader__.load({\n  id: ${JSON.stringify(manifest.name)},\n  factory(require) {\n    "use strict";\n    const module = { exports: {} };` },
+    footer: { js: `    return module.exports.createClient(require, ${JSON.stringify(version)});\n  }\n});` },
+  })
+  if (warnings.length) throw Error(warnings.map(w => `${w.location?.file}: ${w.text}`).join('\n'))
+  checkGraph(metafile)
+  return { artifact: outputFiles[0].text, metafile }
+}
+
+async function main(args) {
+  const version = args.find(arg => arg.startsWith('--version='))?.slice(10) ?? manifest.version
+  const path = args.find(arg => !arg.startsWith('--')) ?? 'client.js'
+  const output = new URL(path, root)
+  const { artifact } = await buildClient(version)
+  if (args.includes('--check')) {
+    if (await readFile(output, 'utf8') !== artifact) throw Error(`${path} is stale; rebuild the Desk client`)
+    console.log(`Verified ${manifest.name}@${version}`)
+    return
+  }
+  await mkdir(new URL('./', output), { recursive: true })
+  const temporary = new URL(`./.dsh-desk-${process.pid}-${randomUUID()}.tmp`, output)
+  await writeFile(temporary, artifact, { flag: 'wx' })
+  try { await rename(temporary, output) }
+  finally { await unlink(temporary).catch(() => {}) }
+  console.log(`Built ${manifest.name}@${version} (Den)`)
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) await main(process.argv.slice(2))

@@ -4,7 +4,6 @@ import { DEN_NOTE_MATH_INPUT_DEFAULTS } from './den-note-math-input.mjs'
 
 const DEN_NOTE_SETTINGS_KEY = 'koishi.desk.noteSnippets.v1'
 const DEN_NOTE_PROFILE_KEY = 'koishi.desk.noteProfile.v1'
-const DEN_NOTE_IMPORT_LIMIT = 1024 * 1024
 const denNoteMathNames = Object.keys(DEN_NOTE_MATH_INPUT_DEFAULTS)
 const denNoteSimpleRuleFields = new Set(['id', 'trigger', 'replacement', 'options', 'description'])
 
@@ -15,7 +14,12 @@ export const DEN_NOTE_SETTINGS_I18N = {
     noteAllRules: '全部', notePersonalRules: '我的片段', noteDefaultRules: '默认片段', noteDisabledRules: '已停用', noteRuleNew: '新建',
     noteRulePersonal: '个人', noteRuleDefault: '默认', noteRuleOverride: '覆盖默认', noteRuleOverridden: '已覆盖', noteRuleDisabled: '已停用',
     noteRuleTrigger: '触发词', noteRuleReplacement: '替换内容', noteRuleOptions: '选项', noteRuleDescription: '名称', noteRuleComplex: '规则源码',
-    noteRuleDisable: '停用', noteRuleRestore: '恢复', noteRuleDelete: '移除', noteRuleEdit: '编辑规则', noteRuleApply: '应用此项', noteRuleFields: '字段',
+    noteRuleDisable: '停用', noteRuleRestore: '恢复', noteRuleDelete: '移除', noteRuleEdit: '覆盖默认', noteRuleFields: '字段',
+    noteRuleScope: '范围', noteScopeAll: '不限', noteScopeMath: '公式', noteScopeText: '正文', noteScopeInline: '行内公式', noteScopeBlock: '块公式',
+    noteScopeMathText: '公式内文本', noteScopeCode: '代码块', noteScopeInlineCode: '行内代码', noteScopeMixed: '组合范围',
+    noteRuleAuto: '自动展开', noteRuleWord: '完整单词', noteRuleFlags: '选项标志', noteRuleDiscard: '放弃此项', noteDiscard: '放弃修改',
+    noteClose: '关闭', noteMissingReplacement: '请输入替换内容', noteOnlyRaw: '此规则仅支持源码编辑', noteMissingTrigger: '请输入触发词', noteInvalidTrigger: '触发词无效', noteInvalidOptions: '标志无效或重复', noteInvalidPattern: '不支持此正则表达式',
+    noteInvalidRule: '需要一条声明式规则', noteDuplicateId: '片段 ID 重复', noteInvalidVisual: '选区片段需要单个字符或按键，不能使用正则',
     noteRuleBuiltin: '内置动态规则', noteRuleNoMatches: '无匹配片段', noteRuleEmpty: '未选中片段',
     noteDefaultsEnabled: '启用 LaTeX Suite 默认片段', noteResetBehavior: '恢复默认行为',
     noteImport: '导入…', noteImportMerge: '合并', noteImportReplace: '替换', noteImportReview: '待导入', noteImportFailed: '无法导入此配置',
@@ -34,7 +38,12 @@ export const DEN_NOTE_SETTINGS_I18N = {
     noteAllRules: 'All', notePersonalRules: 'My snippets', noteDefaultRules: 'Defaults', noteDisabledRules: 'Disabled', noteRuleNew: 'New',
     noteRulePersonal: 'Personal', noteRuleDefault: 'Default', noteRuleOverride: 'Overrides default', noteRuleOverridden: 'Overridden', noteRuleDisabled: 'Disabled',
     noteRuleTrigger: 'Trigger', noteRuleReplacement: 'Replacement', noteRuleOptions: 'Options', noteRuleDescription: 'Name', noteRuleComplex: 'Rule source',
-    noteRuleDisable: 'Disable', noteRuleRestore: 'Restore', noteRuleDelete: 'Remove', noteRuleEdit: 'Edit rule', noteRuleApply: 'Apply rule', noteRuleFields: 'Fields',
+    noteRuleDisable: 'Disable', noteRuleRestore: 'Restore', noteRuleDelete: 'Remove', noteRuleEdit: 'Override default', noteRuleFields: 'Fields',
+    noteRuleScope: 'Scope', noteScopeAll: 'All', noteScopeMath: 'Math', noteScopeText: 'Text', noteScopeInline: 'Inline math', noteScopeBlock: 'Display math',
+    noteScopeMathText: 'Text in math', noteScopeCode: 'Code block', noteScopeInlineCode: 'Inline code', noteScopeMixed: 'Combined',
+    noteRuleAuto: 'Auto-expand', noteRuleWord: 'Whole words', noteRuleFlags: 'Option flags', noteRuleDiscard: 'Discard rule edits', noteDiscard: 'Discard changes',
+    noteClose: 'Close', noteMissingReplacement: 'Enter a replacement', noteOnlyRaw: 'This rule requires source editing', noteMissingTrigger: 'Enter a trigger', noteInvalidTrigger: 'Invalid trigger', noteInvalidOptions: 'Unknown or duplicate flag', noteInvalidPattern: 'Unsupported regular expression',
+    noteInvalidRule: 'Expected one declarative rule', noteDuplicateId: 'Duplicate snippet ID', noteInvalidVisual: 'Selection snippets require one character or key, not a regex',
     noteRuleBuiltin: 'Built-in dynamic rule', noteRuleNoMatches: 'No matching snippets', noteRuleEmpty: 'No snippet selected',
     noteDefaultsEnabled: 'Use LaTeX Suite defaults', noteResetBehavior: 'Reset behavior',
     noteImport: 'Import…', noteImportMerge: 'Merge', noteImportReplace: 'Replace', noteImportReview: 'Ready to import', noteImportFailed: 'Could not import this configuration',
@@ -49,7 +58,7 @@ export const DEN_NOTE_SETTINGS_I18N = {
   },
 }
 
-// Import and the form use the same bounded persistent shape. Values unknown to
+// Import and the form use the same persistent shape. Values unknown to
 // this build are never executed.
 function denNoteMathSettings(patch, fallback = DEN_NOTE_MATH_INPUT_DEFAULTS) {
   const math = {}
@@ -58,8 +67,8 @@ function denNoteMathSettings(patch, fallback = DEN_NOTE_MATH_INPUT_DEFAULTS) {
     const value = patch?.[name]
     const normalized = Array.isArray(kind) && typeof value === 'string' ? value.split(',').map(item => item.trim()).filter(Boolean) : value
     const valid = typeof kind === 'boolean' ? typeof normalized === 'boolean'
-      : Array.isArray(kind) ? Array.isArray(normalized) && normalized.length <= 64 && normalized.every(entry => typeof entry === 'string' && entry.length <= 80 && !/[\u0000\r\n]/u.test(entry))
-        : typeof normalized === 'string' && normalized.length <= 256 && !/[\u0000\r\n]/u.test(normalized)
+      : Array.isArray(kind) ? Array.isArray(normalized) && normalized.every(entry => typeof entry === 'string' && !/[\u0000\r\n]/u.test(entry))
+        : typeof normalized === 'string' && !/[\u0000\r\n]/u.test(normalized)
     const item = valid ? normalized : fallback[name] ?? kind
     math[name] = Array.isArray(item) ? Object.freeze([...item]) : item
   }
@@ -185,22 +194,119 @@ const denRuleShownTrigger = rule => {
 }
 const denRuleText = row => typeof row.replacement === 'string' ? row.replacement : row.replacement && JSON.stringify(row.replacement)
 
+const scopes = { m: 'noteScopeMath', n: 'noteScopeInline', M: 'noteScopeBlock', t: 'noteScopeText', T: 'noteScopeMathText', c: 'noteScopeCode', C: 'noteScopeInlineCode', '': 'noteScopeAll' }
+export function denNoteRuleScope(options = '') {
+  const flags = [...options].filter(c => Object.hasOwn(scopes, c)).join('')
+  if (flags.includes('M') && flags.includes('n') && /^[Mnm]+$/u.test(flags)) return 'm'
+  return flags.length > 1 ? 'mixed' : flags
+}
+
+// A field changes only its own letters. Unknown, repeated and advanced flags
+// remain visible in the text field; validation still belongs to the engine.
+export function denNoteRuleOptions(options = '', field, value) {
+  if (field === 'scope' && Object.hasOwn(scopes, value)) return value + options.replace(/[tmMnTcC]/gu, '')
+  if (field !== 'A' && field !== 'w') return options
+  return value ? options.includes(field) ? options : options + field : options.replaceAll(field, '')
+}
+
+// The parser accepts data, not necessarily a usable profile. Never render
+// malformed collections as rows; leave the original source in the editor.
+export function denNoteSettingsProfile(source, readProfile) {
+  if (!source.trim()) return { profile: { defaults: true, rules: [] } }
+  const { error } = denCompileNoteSnippets(source)
+  if (error) return { error }
+  const result = readProfile ? readProfile(source) : { profile: denReadNoteDeclarations(source) }
+  // Disabled declarations need no executable body, but their labels must
+  // still be text before rendering or searching the dormant entry.
+  if (result.profile?.rules?.some(rule => rule.disabled && ['id', 'description', 'triggerKey', 'options'].some(key =>
+    rule[key] !== undefined && typeof rule[key] !== 'string'))) return { error: { message: 'noteInvalidRule' } }
+  if (typeof result.profile?.disabled === 'string') return { profile: { ...result.profile, disabled: [result.profile.disabled] } }
+  return result
+}
+
+export function denNoteRuleEditor(row, showOverride = false) {
+  const original = row && (row.index === undefined ? row.rule : denNoteReplacementDefault(row.rule))
+  const draft = !row ? { trigger: '', replacement: '', options: 'mA' }
+    : row.index === undefined ? { id: original.id, replacement: original.replacement ?? '' } : row.rule
+  const complex = !original && typeof draft.trigger !== 'string' || typeof draft.replacement !== 'string'
+    || Object.keys(draft).some(key => !denNoteSimpleRuleFields.has(key)) || typeof (draft.options ?? '') !== 'string'
+  const dynamic = !showOverride && row?.index === undefined ? original?.handler : undefined
+  return { key: row?.key, index: row?.index, draft, original, complex, dynamic }
+}
+
+// Folding a field editor into a draft is not a preference write. Switches,
+// merge and Save must all validate the *same* complete profile (variables,
+// default overrides, disabled rules and raw declarations included).
+export function denNoteEditedProfile(profile, edit) {
+  if (!edit) return { profile }
+  let row = edit.draft
+  if (edit.raw !== undefined) {
+    try {
+      const data = denReadNoteDeclarations('[' + edit.raw + ']')
+      if (data.rules.length !== 1) return { error: { message: 'noteInvalidRule' } }
+      row = data.rules[0]
+    } catch (error) { return { error: { message: error.message, offset: error.offset } } }
+  } else if (!edit.complex && !edit.original && !row.trigger) return { error: { message: 'noteMissingTrigger' } }
+  // Leaving a half-filled form must not turn typing a trigger into deletion.
+  // Preserve existing rules and intentional empty replacements in source mode.
+  if (edit.index === undefined && edit.raw === undefined && !row.replacement) {
+    return { error: { message: 'noteMissingReplacement' } }
+  }
+  const rules = [...(profile.rules ?? [])]
+  const index = edit.index ?? rules.length
+  rules[index] = row
+  const modified = { ...profile, rules }
+  const { error } = denCompileNoteSnippets(denProfileSource(modified))
+  return error ? { error } : { profile: modified, index }
+}
+
+export function denNoteRuleFields(profile, edit) {
+  const parsed = denNoteEditedProfile(profile, edit)
+  if (parsed.error) return parsed
+  const fields = denNoteRuleEditor({ key: edit.key, index: parsed.index, rule: parsed.profile.rules[parsed.index] })
+  return fields.complex ? { error: { message: 'noteOnlyRaw' } } : { edit: { ...fields, index: edit.index } }
+}
+
+export function denSaveNoteSettings(prefs, { base, source, math, ruleEdit }, profile) {
+  const edited = ruleEdit && denNoteEditedProfile(profile, ruleEdit)
+  if (edited?.error) return edited
+  const result = prefs.set(edited ? denProfileSource(edited.profile) : source, math, { expected: base })
+  return result.error ? result : { snapshot: prefs.getSnapshot(), edited }
+}
+
+// The plugin page and ⌘N dialog may coexist. Keep separate, in-memory drafts
+// and their original CAS snapshots, never a new storage key or a stale write.
+const pendingSettings = new WeakMap()
+export function denNoteSettingsDrafts(prefs, embedded) {
+  if (!pendingSettings.has(prefs)) pendingSettings.set(prefs, { page: {}, dialog: {} })
+  return pendingSettings.get(prefs)[embedded ? 'page' : 'dialog']
+}
+
 export function denNoteSettingsRows(profile, query = '', filter = 'all') {
   const personal = profile.rules ?? []
+  const blocked = typeof profile.disabled === 'string' ? [profile.disabled] : profile.disabled ?? []
+  if (!Array.isArray(personal) || !Array.isArray(blocked)) return []
   const overrideIds = new Set(personal.map(row => row.id).filter(Boolean))
-  const disabled = new Set([...(profile.disabled ?? []), ...personal.filter(row => row.disabled).map(denRuleTrigger)])
+  const disabled = new Set([...blocked, ...personal.filter(row => row.disabled).map(denRuleTrigger)])
   const defaultIds = new Set(DEN_SUITE_DEFAULTS.map(row => row.id))
   const rows = [
     ...personal.map((rule, index) => ({ key: `p${index}`, rule, index, status: rule.disabled ? 'disabled' : defaultIds.has(rule.id) ? 'override' : 'personal' })),
     ...DEN_SUITE_DEFAULTS.map(rule => ({ key: rule.id, rule, status: overrideIds.has(rule.id) ? 'overridden'
       : profile.defaults === false || disabled.has(rule.id) || disabled.has(denRuleTrigger(rule)) ? 'disabled' : 'default' })),
   ]
-  const needles = query.trim().toLocaleLowerCase().split(/\s+/u)
-  return rows.filter(({ rule, index, status }) => {
+  const exact = query.trim(), needles = exact.toLocaleLowerCase().split(/\s+/u)
+  const matches = rows.filter(({ rule, index, status }) => {
     if ((filter === 'personal' && index === undefined) || (filter === 'default' && index !== undefined) || (filter === 'disabled' && !['disabled', 'overridden'].includes(status))) return false
-    const searchable = [rule.id, denRuleShownTrigger(rule), rule.triggerKey, rule.options, rule.description, denRuleText(rule)].filter(Boolean).join('\n').toLocaleLowerCase()
+    if (!exact) return true
+    const original = denNoteReplacementDefault(rule) ?? rule
+    const searchable = [rule.id, denRuleShownTrigger(rule), original.triggerKey, original.options, rule.description ?? original.description, denRuleText(rule)].filter(Boolean).join('\n').toLocaleLowerCase()
     return needles.every(part => searchable.includes(part))
   })
+  const rank = row => {
+    const trigger = denRuleShownTrigger(row.rule)
+    return trigger === exact ? 0 : trigger.toLocaleLowerCase() === needles[0] ? 1 : trigger.startsWith(exact) ? 2 : 3
+  }
+  return exact ? matches.sort((a, b) => rank(a) - rank(b)) : matches
 }
 
 export function denNoteToggleDefault(profile, id, enable) {
@@ -240,10 +346,10 @@ export function denMergeNoteSettingsProfiles(current, imported) {
 }
 
 export async function denReadNoteSettingsImport(file, { importProfile, readProfile }) {
-  if (!file || !Number.isInteger(file.size) || file.size < 1 || file.size > DEN_NOTE_IMPORT_LIMIT || typeof file.text !== 'function') return { error: { message: 'noteImportFailed' } }
+  if (!file || !Number.isInteger(file.size) || file.size < 1 || typeof file.text !== 'function') return { error: { message: 'noteImportFailed' } }
   try {
     const content = await file.text()
-    if (content.length > DEN_NOTE_IMPORT_LIMIT || new TextEncoder().encode(content).length > DEN_NOTE_IMPORT_LIMIT) return { error: { message: 'noteImportFailed' } }
+    if (typeof content !== 'string') return { error: { message: 'noteImportFailed' } }
     let json
     try { json = JSON.parse(content) } catch { /* Optional portable envelope; declarative syntax goes to the safe parser. */ }
     if (typeof json?.source === 'string') {
@@ -261,6 +367,18 @@ export async function denReadNoteSettingsImport(file, { importProfile, readProfi
     }
     return { ...readProfile(imported.source), math: imported.math, summary: imported.summary, name: file.name }
   } catch { return { error: { message: 'noteImportFailed' } } }
+}
+
+function denNoteIssueText({ message, index, offset, code, skipped }, tr) {
+  if (message === 'storageFailed' || message === 'fileMathNoSelection' || message.startsWith('note')) {
+    return [tr(message), code, skipped].filter(Boolean).join(' · ')
+  }
+  const key = message.startsWith('Supported options:') ? 'noteInvalidOptions'
+    : message === 'Invalid snippet trigger' ? 'noteInvalidTrigger'
+      : message === 'Duplicate snippet ID' ? 'noteDuplicateId'
+        : message.startsWith('Visual snippets') ? 'noteInvalidVisual'
+          : message.includes('regular expression') ? 'noteInvalidPattern' : null
+  return `${tr('fileSnippetError')}${Number.isInteger(index ?? offset) ? ' · ' + (index ?? offset) : ''}: ${key ? tr(key) : message}`
 }
 
 const DEN_MATH_SETTINGS_CSS = `
@@ -289,17 +407,18 @@ const DEN_MATH_SETTINGS_CSS = `
 .kden-math-setting-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:10px 14px}.kden-math-settings label.kden-math-switch{display:flex;align-items:center;gap:6px}
 .kden-math-footer{padding-top:9px;border-top:1px solid var(--dsw-alias-border-l1);justify-content:flex-end}
 .kden-math-import{padding:8px 9px;border:1px solid var(--dsw-alias-border-l1);border-radius:6px}.kden-math-import-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;max-width:28ch}
-@media(max-width:570px){.kden-math-settings{padding:12px}.kden-math-browser{grid-template-columns:1fr}.kden-math-list{min-height:70px;max-height:28dvh}.kden-note-settings-dialog{width:calc(100vw - 22px);max-height:calc(100dvh - 22px)}}
+.kden-math-settings{container:den-math / inline-size}.kden-math-settings :is(label,input,textarea,select,.kden-math-grow){min-width:0}.kden-math-actions label.kden-math-grow{flex-basis:108px}
+.kden-math-settings select{font:inherit;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:5px;padding:5px;min-height:30px}
+.kden-math-settings select:focus-visible{outline:2px solid var(--dsw-alias-border-l2)}.kden-math-settings [aria-invalid=true]{outline:1px solid var(--dsw-alias-state-error-primary)}
+.kden-math-settings summary{cursor:pointer;color:var(--dsw-alias-label-secondary);font-size:12px}.kden-math-settings summary+label{margin-top:6px}
+.kden-math-tabs{flex-wrap:wrap}.kden-math-status{overflow-wrap:anywhere}.kden-math-detail,.kden-math-rail{grid-template-columns:minmax(0,1fr)}.kden-math-options{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
+@container den-math (max-width:535px){.kden-math-browser{grid-template-columns:minmax(0,1fr)}.kden-math-list{min-height:64px;max-height:min(145px,23dvh)}}
+@media(max-width:570px){.kden-math-settings{padding:12px}.kden-note-settings-dialog{width:calc(100vw - 22px);max-height:calc(100dvh - 22px)}}
 `
 
 export function createDenNoteSettingsView(React, { prefs, actions, noteCommands, importProfile, readProfile } = {}) {
   const { createElement: h, useMemo, useRef, useState, useLayoutEffect, useSyncExternalStore } = React
-  const parse = source => {
-    if (!source.trim()) return { profile: { defaults: true, rules: [] } }
-    if (readProfile) return readProfile(source)
-    try { const value = JSON.parse(source); return { profile: Array.isArray(value) ? { defaults: true, rules: value } : value } }
-    catch { return { error: { message: 'Expected a declarative profile' } } }
-  }
+  const parse = source => denNoteSettingsProfile(source, readProfile)
   const origin = (row, tr) => {
     const from = tr(row.index === undefined ? 'noteRuleDefault' : 'noteRulePersonal')
     const state = { override: 'noteRuleOverride', overridden: 'noteRuleOverridden', disabled: 'noteRuleDisabled' }[row.status]
@@ -308,19 +427,22 @@ export function createDenNoteSettingsView(React, { prefs, actions, noteCommands,
 
   return function NoteSettings({ t, boardId, embedded = false, onClose }) {
     const dialog = useRef(null), pick = useRef(null), list = useRef(null), importGeneration = useRef(0)
+    const search = useRef(null), editor = useRef(null), focusEditor = useRef(false)
     const saved = useSyncExternalStore(prefs.subscribe, prefs.getSnapshot)
-    const [base, setBase] = useState(saved)
-    const [source, setSource] = useState(saved.source)
-    const [math, setMath] = useState(saved.math)
-    const [tab, setTab] = useState(() => parse(saved.source).profile ? 'rules' : 'source')
-    const [filter, setFilter] = useState('all'), [query, setQuery] = useState('')
-    const [selected, setSelected] = useState('')
-    const [ruleEdit, setRuleEdit] = useState(null)
-    const [rawRule, setRawRule] = useState(false)
-    const [staged, setStaged] = useState(null)
-    const [error, setError] = useState(saved.error)
+    const cache = denNoteSettingsDrafts(prefs, embedded), initial = cache.draft
+    const [base, setBase] = useState(initial?.base ?? saved)
+    const [source, setSource] = useState(initial?.source ?? saved.source)
+    const [math, setMath] = useState(initial?.math ?? saved.math)
+    const [tab, setTab] = useState(() => initial?.tab ?? (parse(saved.source).profile ? 'rules' : 'source'))
+    const [filter, setFilter] = useState(initial?.filter ?? 'all'), [query, setQuery] = useState(initial?.query ?? '')
+    const [selected, setSelected] = useState(initial?.selected ?? '')
+    const [ruleEdit, setRuleEdit] = useState(initial?.ruleEdit ?? null)
+    const [rawRule, setRawRule] = useState(initial?.rawRule ?? false)
+    const [overrideKey, setOverrideKey] = useState('')
+    const [staged, setStaged] = useState(initial?.staged ?? null)
+    const [error, setError] = useState(initial ? initial.error : saved.error)
     const [notice, setNotice] = useState('')
-    const [retained, setRetained] = useState(null)
+    const [retained, setRetained] = useState(cache.retained ?? null)
     const [importing, setImporting] = useState(false)
     const locale = t('cancel') === '取消' ? 'zh' : 'en'
     const tr = key => { const text = t(key); return text && text !== key ? text : DEN_NOTE_SETTINGS_I18N[locale][key] ?? key }
@@ -342,43 +464,32 @@ export function createDenNoteSettingsView(React, { prefs, actions, noteCommands,
     }, [base, saved, dirty, staged, importing])
 
     const update = next => { setSource(denProfileSource(next)); setNotice(''); setError(null) }
-    const begin = (row, next = false) => {
-      const original = row && (denNoteReplacementDefault(row.rule) ?? (row.index === undefined ? row.rule : null))
-      const draft = original && row.index === undefined ? { id: original.id, replacement: original.replacement ?? '' }
-        : row?.rule ?? { trigger: '', replacement: '', options: 'mA' }
-      setRuleEdit({ index: row?.index, draft, original })
-      setSelected(row?.key ?? '')
-      setRawRule(next || !original && (Object.keys(draft).some(field => !denNoteSimpleRuleFields.has(field)) || typeof draft.trigger !== 'string') || typeof draft.replacement !== 'string')
-    }
-    const addRule = () => { begin(); setFilter('personal'); setTab('rules') }
-    const toggleEditField = (field, value) => {
-      setRuleEdit(previous => ({ ...previous, raw: undefined, draft: { ...previous.draft, [field]: value } }))
-      setError(null)
-    }
-    const profileWithEdit = () => {
-      if (!profile) return { error: parseError }
-      if (!ruleEdit) return { profile }
-      let row = ruleEdit.draft
-      if (ruleEdit.raw !== undefined) {
-        const result = parse('[' + ruleEdit.raw + ']')
-        if (!result.profile || result.profile.rules?.length !== 1) return { error: result.error ?? { message: 'Expected one rule' } }
-        row = result.profile.rules[0]
+    const captureDraft = () => ({ base, source, math, ruleEdit, staged, rawRule, tab, selected, query, filter, error })
+    useLayoutEffect(() => {
+      cache.draft = dirty || staged ? captureDraft() : null
+      cache.retained = retained
+      if (focusEditor.current) { focusEditor.current = false; editor.current?.focus() }
+    })
+    const profileWithEdit = () => profile ? denNoteEditedProfile(profile, ruleEdit) : { error: parseError }
+    const foldRule = () => {
+      if (ruleEdit) {
+        const next = profileWithEdit()
+        if (next.error) { setError(next.error); return false }
+        update(next.profile); setSelected('p' + next.index); setRuleEdit(null)
       }
-      const rules = [...(profile.rules ?? [])]
-      const index = ruleEdit.index ?? rules.length
-      rules[index] = row
-      const modified = { ...profile, rules }
-      const checked = denCompileNoteSnippets(denProfileSource(modified))
-      if (checked.error) return { error: checked.error }
-      return { profile: modified, index }
-    }
-    const applyRule = () => {
-      const next = profileWithEdit()
-      if (next.error) { setError(next.error); return false }
-      update(next.profile); setSelected('p' + next.index); setRuleEdit(null); setFilter('all'); setQuery('')
+      setRawRule(false); setOverrideKey('')
       return true
     }
-    const captureDraft = () => ({ base, source, math, ruleEdit, staged, rawRule, tab, selected })
+    const addRule = () => {
+      if (!foldRule()) return
+      setRuleEdit(denNoteRuleEditor()); setSelected(''); setError(null); setNotice('')
+      focusEditor.current = true
+    }
+    const choose = key => {
+      if (ruleEdit?.key !== key && !foldRule()) return false
+      setSelected(key)
+      return true
+    }
     const loadSaved = () => {
       const { snapshot, error } = prefs.reload()
       if (error) { setError(error); return }
@@ -393,7 +504,7 @@ export function createDenNoteSettingsView(React, { prefs, actions, noteCommands,
       setRetained(dirty || staged ? captureDraft() : null)
       setBase(previous.base); setSource(previous.source); setMath(previous.math); setRuleEdit(previous.ruleEdit)
       setStaged(previous.staged); setRawRule(previous.rawRule); setTab(previous.tab); setSelected(previous.selected)
-      setError(null); setNotice('')
+      setQuery(previous.query); setFilter(previous.filter); setError(previous.error); setNotice('')
     }
     const mergeDraft = () => {
       const { snapshot, error } = prefs.reload()
@@ -408,18 +519,18 @@ export function createDenNoteSettingsView(React, { prefs, actions, noteCommands,
       setBase(snapshot); setSource(merged.source); setMath(merged.math); setRuleEdit(null); setRawRule(false); setSelected('')
       setError(denCompileNoteSnippets(merged.source).error); setNotice(tr(merged.conflicts ? 'noteMergedConflicts' : 'noteMerged'))
     }
+    const canSave = dirty && !!profile && !importing && !staged && !changedElsewhere
     const save = () => {
-      let nextSource = source
-      if (ruleEdit) {
-        const next = profileWithEdit()
-        if (next.error) { setError(next.error); return }
-        nextSource = denProfileSource(next.profile)
+      if (!canSave) return
+      const { snapshot: next, edited, error } = denSaveNoteSettings(prefs, captureDraft(), profile)
+      if (error) { setError(error); return }
+      if (edited) {
+        const key = 'p' + edited.index
+        setSelected(key)
+        if (!denNoteSettingsRows(edited.profile, query, filter).some(row => row.key === key)) { setFilter('personal'); setQuery('') }
       }
-      const result = prefs.set(nextSource, math, { expected: base })
-      if (result.error) { setError(result.error); return }
-      const next = prefs.getSnapshot()
+      cache.draft = null
       setBase(next); setSource(next.source); setMath(next.math); setRuleEdit(null); setError(null); setNotice(tr('noteSaved'))
-      if (!embedded) close()
     }
     const run = name => {
       if (dirty || embedded) return
@@ -441,11 +552,15 @@ export function createDenNoteSettingsView(React, { prefs, actions, noteCommands,
       else setStaged(result)
     }
     const commitImport = replace => {
-      if (ruleEdit || !staged) return
+      if (!staged) return
+      const edited = !replace && profileWithEdit()
+      if (edited?.error) { setError(edited.error); return }
       const next = replace ? { profile: staged.profile, added: staged.profile.rules?.length ?? 0, skipped: 0 }
-        : denMergeNoteSettingsProfiles(profile, staged.profile)
+        : denMergeNoteSettingsProfiles(edited.profile, staged.profile)
       const compiled = denCompileNoteSnippets(denProfileSource(next.profile))
       if (compiled.error) { setError(compiled.error); return }
+      if (dirty) setRetained({ ...captureDraft(), staged: null })
+      setRuleEdit(null); setRawRule(false)
       update(next.profile); setMath(current => denNoteMathSettings(staged.math, replace ? DEN_NOTE_MATH_INPUT_DEFAULTS : current))
       const skipped = next.skipped + (staged.summary?.skipped?.length ?? 0)
       setNotice(`${tr('noteImported')} · ${next.added}${skipped ? ` · ${tr('noteSkipped')} ${skipped}` : ''}`)
@@ -454,85 +569,125 @@ export function createDenNoteSettingsView(React, { prefs, actions, noteCommands,
     const button = (text, handler, props = {}) => h('button', { type: 'button', className: 'kden-btn', onClick: handler, ...props }, text)
     const rowList = useMemo(() => profile ? denNoteSettingsRows(profile, query, filter) : [], [profile, query, filter])
     const activeRow = rowList.find(row => row.key === selected) ?? rowList[0]
+    const shortcut = event => {
+      if (event.nativeEvent?.isComposing || event.isComposing || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
+      const key = event.key.toLowerCase()
+      if (key !== 's' && !(key === 'f' && search.current)) return
+      event.preventDefault(); event.stopPropagation()
+      if (key === 's') save()
+      else { search.current.focus(); search.current.select() }
+    }
     const navigate = (event, fromSearch = false) => {
-      if (!rowList.length || ruleEdit || event.isComposing) return
+      if (event.isComposing || event.nativeEvent?.isComposing) return
+      if (fromSearch && event.key === 'Escape' && query) {
+        event.preventDefault(); event.stopPropagation()
+        if (foldRule()) setQuery('')
+        return
+      }
+      if (!rowList.length) return
       let target = rowList.indexOf(activeRow)
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        if (choose(activeRow.key)) editor.current?.focus()
+        return
+      }
       if (fromSearch && event.key === 'ArrowDown') target = Math.max(0, target)
       else if (fromSearch) return
       else if (event.key === 'ArrowDown') target++
+      else if (event.key === 'ArrowUp' && target === 0) { event.preventDefault(); search.current?.focus(); return }
       else if (event.key === 'ArrowUp') target--
       else if (event.key === 'Home') target = 0
       else if (event.key === 'End') target = rowList.length - 1
       else return
       event.preventDefault()
       const next = rowList[Math.max(0, Math.min(rowList.length - 1, target))]
-      setSelected(next.key)
-      list.current?.querySelector(`[data-note-row="${next.key}"]`)?.focus()
+      if (choose(next.key)) list.current?.querySelector(`[data-note-row="${next.key}"]`)?.focus()
     }
     const field = (key, value, change, text = false, props = {}) => h('label', null, tr(key), h(text ? 'textarea' : 'input', {
       value: value ?? '', spellCheck: false, onChange: event => change(event.target.value), ...props,
     }))
+    const problem = error ?? (tab === 'source' ? parseError : null)
+    const issue = problem && !(changedElsewhere && problem.message === 'noteSettingsChangedElsewhere') && h('span', { role: 'alert', className: 'kden-math-status' },
+      denNoteIssueText(problem, tr))
     function details(row) {
-      if (ruleEdit) return h('div', { className: 'kden-math-detail' },
-        h('div', { className: 'kden-math-actions' }, h('h3', { className: 'kden-math-title' }, ruleEdit.draft.id || denRuleShownTrigger(ruleEdit.draft) || tr('noteRuleNew')),
-          h('span', { className: 'kden-math-grow' }), !rawRule
-            ? button(tr('noteRuleComplex'), () => setRawRule(true))
-            : ruleEdit.raw === undefined && (ruleEdit.original || typeof ruleEdit.draft.trigger === 'string') && typeof ruleEdit.draft.replacement === 'string'
-              && Object.keys(ruleEdit.draft).every(key => denNoteSimpleRuleFields.has(key)) ? button(tr('noteRuleFields'), () => setRawRule(false)) : null),
-        rawRule ? field('noteRuleComplex', ruleEdit.raw ?? JSON.stringify(ruleEdit.draft, null, 2), raw => setRuleEdit(previous => ({ ...previous, raw })), true, { rows: 8 })
-          : h(React.Fragment, null, field('noteRuleDescription', ruleEdit.draft.description, value => toggleEditField('description', value)),
-            field('noteRuleTrigger', ruleEdit.original ? denRuleShownTrigger(ruleEdit.original) : ruleEdit.draft.trigger, value => toggleEditField('trigger', value), false, ruleEdit.original ? { readOnly: true } : { autoFocus: true }),
-            field('noteRuleReplacement', ruleEdit.draft.replacement, value => toggleEditField('replacement', value), true, { rows: 4, autoFocus: !!ruleEdit.original }),
-            field('noteRuleOptions', ruleEdit.original?.options ?? ruleEdit.draft.options, value => toggleEditField('options', value), false, { readOnly: !!ruleEdit.original })),
-        h('div', { className: 'kden-math-actions' }, button(tr('cancel'), () => { setRuleEdit(null); setError(null) }), button(tr('noteRuleApply'), applyRule)))
-      if (!row) return h('div', { className: 'kden-math-detail kden-math-muted' }, tr('noteRuleEmpty'))
-      const { rule, index, status } = row
-      const personal = index !== undefined
-      const overridden = status === 'overridden'
-      const disabled = status === 'disabled'
-      const replacement = rule.handler ? tr('noteRuleBuiltin') + ` · ${rule.handler}` : denRuleText(rule)
-      return h('div', { className: 'kden-math-detail' },
-        h('div', { className: 'kden-math-actions' }, h('h3', { className: 'kden-math-title', title: denRuleShownTrigger(rule) }, rule.description || denRuleShownTrigger(rule) || rule.id),
-          h('span', { className: 'kden-math-grow' }), h('span', { className: 'kden-math-muted' }, origin(row, tr))),
-        field('noteRuleTrigger', denRuleShownTrigger(rule), () => {}, false, { readOnly: true }),
-        field('noteRuleReplacement', replacement, () => {}, true, { readOnly: true, rows: 3 }),
-        field('noteRuleOptions', `${(denNoteReplacementDefault(rule) ?? rule).options ?? ''}${(denNoteReplacementDefault(rule) ?? rule).triggerKey ? ` · ${(denNoteReplacementDefault(rule) ?? rule).triggerKey}` : ''}`, () => {}, false, { readOnly: true }),
+      if (!row && !ruleEdit) return h('div', { className: 'kden-math-detail kden-math-muted' }, tr('noteRuleEmpty'))
+      const edit = ruleEdit ?? denNoteRuleEditor(row, overrideKey === row?.key)
+      const { draft, original, complex, dynamic } = edit
+      const raw = complex || rawRule
+      const flags = original?.options ?? draft.options ?? ''
+      const scope = !raw && denNoteRuleScope(flags)
+      const overridden = row?.status === 'overridden', restore = overridden || row?.status === 'disabled'
+      const change = patch => { setRuleEdit({ ...edit, ...patch }); setSelected(edit.key ?? ''); setNotice(''); setError(null) }
+      const toggleSource = () => {
+        if (edit.raw !== undefined) {
+          const next = denNoteRuleFields(profile, edit)
+          if (next.error) { setError(next.error); return }
+          setRuleEdit(next.edit); setError(null)
+        }
+        setRawRule(!raw)
+      }
+      const set = key => value => change({ draft: { ...draft, [key]: value } })
+      const option = (flag, value) => set('options')(denNoteRuleOptions(flags, flag, value))
+      const lock = !!original
+      const flagCheck = (label, flag) => h('label', { className: 'kden-math-switch' }, h('input', { type: 'checkbox', checked: flags.includes(flag), disabled: lock,
+        onChange: event => option(flag, event.target.checked) }), tr(label))
+      const trigger = original ? denRuleShownTrigger(original) : draft.trigger
+      return h('div', { className: 'kden-math-detail', key: edit.key ?? 'new' },
+        h('div', { className: 'kden-math-actions' }, h('h3', { className: 'kden-math-title' }, row ? origin(row, tr) : tr('noteRuleNew')),
+          h('span', { className: 'kden-math-grow' }), !complex && !overridden && !dynamic
+            ? button(tr(raw ? 'noteRuleFields' : 'noteRuleComplex'), toggleSource) : null),
+        raw ? field('noteRuleComplex', edit.raw ?? denProfileSource(draft), raw => change({ raw }), true, { rows: 10, ref: editor, readOnly: overridden, 'aria-invalid': !!issue })
+          : h(React.Fragment, null,
+            h('div', { className: 'kden-math-setting-grid' },
+              field('noteRuleTrigger', trigger, set('trigger'), false, { readOnly: lock, ref: lock ? null : editor,
+                'aria-invalid': !!issue && /trigger|pattern|regular expression/iu.test(problem.message) }),
+              field('noteRuleDescription', draft.description ?? original?.description, set('description'), false, { readOnly: overridden || !!dynamic })),
+            field('noteRuleReplacement', dynamic ? tr('noteRuleBuiltin') + ` · ${dynamic}` : draft.replacement, set('replacement'), true,
+              { rows: 4, ref: lock ? editor : null, readOnly: overridden || !!dynamic }),
+            h('div', { className: 'kden-math-options' },
+              h('label', null, tr('noteRuleScope'), h('select', { value: scope, disabled: lock, onChange: event => option('scope', event.target.value) },
+                scope === 'mixed' ? h('option', { value: scope, disabled: true }, `${tr('noteScopeMixed')} · ${flags}`) : null,
+                Object.entries(scopes).map(([flag, key]) => h('option', { key, value: flag }, tr(key))))),
+              flagCheck('noteRuleAuto', 'A'), flagCheck('noteRuleWord', 'w')),
+            h('details', null, h('summary', null, `${tr('noteRuleFlags')} · ${flags}${original?.triggerKey ? ` · ${original.triggerKey}` : ''}`),
+              field('noteRuleOptions', flags, set('options'), false, { readOnly: lock }))),
+        ruleEdit ? issue : null,
         h('div', { className: 'kden-math-actions' },
-          !overridden ? button(tr(personal ? 'edit' : 'noteRuleEdit'), () => begin(row)) : null,
-          personal ? button(tr('noteRuleDelete'), () => { update({ ...profile, rules: profile.rules.filter((_, i) => i !== index) }); setSelected('') })
-            : button(tr(disabled || overridden ? 'noteRuleRestore' : 'noteRuleDisable'),
-              () => update(denNoteToggleDefault(profile, rule.id, disabled || overridden)), { disabled: profile.defaults === false })))
+          ruleEdit ? button(tr('noteRuleDiscard'), () => { setRuleEdit(null); setRawRule(false); setError(null) })
+            : row.index !== undefined ? button(tr('noteRuleDelete'), () => { update({ ...profile, rules: profile.rules.filter((_, i) => i !== row.index) }); setSelected(''); setRawRule(false) })
+              : button(tr(restore ? 'noteRuleRestore' : 'noteRuleDisable'), () => update(denNoteToggleDefault(profile, row.rule.id, restore)), { disabled: profile.defaults === false }),
+          dynamic && !overridden ? button(tr('noteRuleEdit'), () => { setOverrideKey(row.key); focusEditor.current = true }) : null))
     }
-    const settingsBody = h('div', { className: 'kden-math-settings' }, h('style', null, DEN_MATH_SETTINGS_CSS),
+    const settingsBody = h('div', { className: 'kden-math-settings', onKeyDown: shortcut }, h('style', null, DEN_MATH_SETTINGS_CSS),
       h('div', { className: 'kden-math-top' }, h('h2', null, tr('fileSnippetSettings')), h('span', { className: 'kden-math-grow' }),
         commands ? button(tr('fileMathSelect'), () => run('selectEquation'), { disabled: dirty || embedded }) : null,
         commands ? button(tr('fileMathBox'), () => run('boxEquation'), { disabled: dirty || embedded }) : null,
-        button(tr('noteImport'), () => pick.current?.click(), { disabled: importing || !!ruleEdit }),
+        button(tr('noteImport'), () => pick.current?.click(), { disabled: importing || !!staged }),
         h('input', { hidden: true, type: 'file', ref: pick, accept: '.json,application/json,.js,.txt', onChange: loadImport })),
       staged ? h('div', { className: 'kden-math-actions kden-math-import' }, h('strong', { className: 'kden-math-import-name', title: staged.name }, staged.name),
         h('span', { className: 'kden-math-muted' }, `${tr('noteImportReview')} · ${staged.profile.rules?.length ?? 0}${staged.summary?.skipped?.length ? ` · ${tr('noteSkipped')} ${staged.summary.skipped.length}` : ''}`),
         h('span', { className: 'kden-math-grow' }),
-        button(tr('cancel'), () => setStaged(null)), button(tr('noteImportMerge'), () => commitImport(false), { disabled: !profile || !!ruleEdit }),
-        button(tr('noteImportReplace'), () => commitImport(true), { disabled: !!ruleEdit })) : null,
+        button(tr('cancel'), () => setStaged(null)), button(tr('noteImportMerge'), () => commitImport(false), { disabled: !profile }),
+        button(tr('noteImportReplace'), () => commitImport(true))) : null,
       h('nav', { className: 'kden-math-tabs', 'aria-label': tr('fileSnippetSettings') },
-        ...[['rules', 'noteRules'], ['behavior', 'noteBehavior'], ['source', 'noteRulesSource']].map(([key, label]) => button(tr(label), () => setTab(key),
-          { key, 'aria-pressed': tab === key, disabled: !!ruleEdit && tab !== key }))),
+        ...[['rules', 'noteRules'], ['behavior', 'noteBehavior'], ['source', 'noteRulesSource']].map(([key, label]) => button(tr(label),
+          () => { if (key !== tab && foldRule()) setTab(key) }, { key, 'aria-pressed': tab === key, disabled: key === 'rules' && !profile }))),
       tab === 'rules' ? profile ? h('div', { className: 'kden-math-browser' },
         h('div', { className: 'kden-math-rail' }, h('div', { className: 'kden-math-actions' },
-          h('label', { className: 'kden-math-grow' }, tr('noteSearchRules'), h('input', { type: 'search', value: query, disabled: !!ruleEdit,
-            onKeyDown: event => navigate(event, true), onChange: event => setQuery(event.target.value) })),
-          button(tr('noteRuleNew'), addRule, { disabled: !!ruleEdit })),
+          h('label', { className: 'kden-math-grow' }, tr('noteSearchRules'), h('input', { ref: search, type: 'search', value: query,
+            onKeyDown: event => navigate(event, true), onChange: event => { if (foldRule()) { setQuery(event.target.value); setSelected('') } } })),
+          button(tr('noteRuleNew'), addRule)),
           h('div', { className: 'kden-math-filters', role: 'group', 'aria-label': tr('noteRules') },
             ...[['all','noteAllRules'],['personal','notePersonalRules'],['default','noteDefaultRules'],['disabled','noteDisabledRules']].map(([key,label]) =>
-              button(tr(label), () => setFilter(key), { key, 'aria-pressed': filter === key }))),
+              button(tr(label), () => { if (foldRule()) { setFilter(key); setSelected('') } }, { key, 'aria-pressed': filter === key }))),
           h('ul', { ref: list, className: 'kden-math-list', 'aria-label': tr('noteRules'), onKeyDown: navigate }, rowList.length ? rowList.map(row => h('li', { key: row.key },
             button(h(React.Fragment, null, h('code', { title: denRuleShownTrigger(row.rule) }, denRuleShownTrigger(row.rule) || row.rule.id),
-              h('span', { className: 'kden-math-muted' }, `${origin(row, tr)}${row.rule.description ? ` · ${row.rule.description}` : row.rule.options ? ` · ${row.rule.options}` : ''}`)),
-            () => setSelected(row.key), { className: 'kden-btn kden-math-row', 'data-note-row': row.key, 'aria-pressed': activeRow?.key === row.key,
-              tabIndex: activeRow?.key === row.key ? 0 : -1, disabled: !!ruleEdit })))
+              h('span', { className: 'kden-math-muted' }, `${origin(row, tr)} · ${String(row.rule.description || denRuleText(row.rule) || tr('noteRuleBuiltin'))}`)),
+            () => choose(row.key), { className: 'kden-btn kden-math-row', 'data-note-row': row.key, 'aria-pressed': (ruleEdit ? ruleEdit.key : activeRow?.key) === row.key,
+              tabIndex: activeRow?.key === row.key ? 0 : -1 })))
               : h('li', { className: 'kden-math-muted' }, tr('noteRuleNoMatches'))),
           h('div', { className: 'kden-math-muted', role: 'status' }, rowList.length)),
-        details(activeRow)) : h('span', { className: 'kden-math-muted' }, tr('fileSnippetError')) : null,
+        details(ruleEdit && !ruleEdit.key ? null : activeRow)) : h('span', { className: 'kden-math-muted' }, tr('fileSnippetError')) : null,
       tab === 'behavior' ? h('div', { className: 'kden-math-section' },
         profile ? h('label', { className: 'kden-math-switch' }, h('input', { type: 'checkbox', checked: profile.defaults !== false, onChange: event => update({ ...profile, defaults: event.target.checked }) }), tr('noteDefaultsEnabled')) : null,
         h('div', { className: 'kden-math-setting-grid' }, denNoteMathNames.map(key => {
@@ -540,19 +695,22 @@ export function createDenNoteSettingsView(React, { prefs, actions, noteCommands,
           return typeof initialValue === 'boolean' ? h('label', { className: 'kden-math-switch', key }, h('input', { type: 'checkbox', checked: value,
             onChange: event => { const checked = event.target.checked; setMath(previous => ({ ...previous, [key]: checked })); setNotice('') } }), tr('fileMath_' + key))
             : field('fileMath_' + key, Array.isArray(value) ? value.join(', ') : value,
-              next => { setMath(old => ({ ...old, [key]: next })); setNotice('') }, false, { key, maxLength: 256 })
+              next => { setMath(old => ({ ...old, [key]: next })); setNotice('') }, false, { key })
         })),
         h('div', { className: 'kden-math-actions' }, button(tr('noteResetBehavior'), () => { setMath(previous => ({ ...previous, ...Object.fromEntries(denNoteMathNames.map(key => [key, DEN_NOTE_MATH_INPUT_DEFAULTS[key]])) })); setNotice('') }))) : null,
       tab === 'source' ? field('noteRulesSource', source, next => { setSource(next); setNotice(''); setError(null); setRuleEdit(null) }, true, { rows: 14 }) : null,
       changedElsewhere ? h('div', { className: 'kden-math-actions kden-math-import' }, h('span', { className: 'kden-math-status', role: 'alert' }, tr('noteSettingsChangedElsewhere')),
         h('span', { className: 'kden-math-grow' }), button(tr('noteReloadSaved'), loadSaved, { disabled: importing }), button(tr('noteMergeDraft'), mergeDraft, { disabled: importing })) : null,
       h('div', { className: 'kden-math-footer' },
-        error && !(changedElsewhere && error.message === 'noteSettingsChangedElsewhere') ? h('span', { role: 'alert', className: 'kden-math-status' }, ['storageFailed', 'fileMathNoSelection', 'noteImportFailed', 'noteSettingsChangedElsewhere'].includes(error.message)
-          ? `${tr(error.message)}${error.code ? ` · ${error.code}` : ''}${error.skipped ? ` · ${tr('noteSkipped')} ${error.skipped}` : ''}`
-          : `${tr('fileSnippetError')}${Number.isInteger(error.index) ? ' · ' + error.index : ''}: ${error.message}`) : null,
-        !error && (dirty || notice) ? h('span', { role: 'status', className: 'kden-math-status' }, notice || tr('noteChanged')) : null,
-        h('span', { className: 'kden-math-grow' }), retained ? button(tr('noteRestoreDraft'), restoreDraft, { disabled: importing }) : null, !embedded || dirty ? button(tr('cancel'), () => embedded ? (setSource(base.source), setMath(base.math), setError(base.error), setNotice(''), setRuleEdit(null), setStaged(null)) : close()) : null,
-        button(tr('save'), save, { className: 'kden-btn kden-primary', disabled: !dirty || importing || !!changedElsewhere })))
+        ruleEdit ? null : issue,
+        !problem && (dirty || notice) ? h('span', { role: 'status', className: 'kden-math-status' }, notice || tr('noteChanged')) : null,
+        h('span', { className: 'kden-math-grow' }), retained ? button(tr('noteRestoreDraft'), restoreDraft, { disabled: importing }) : null,
+        dirty ? button(tr('noteDiscard'), () => {
+          setSource(saved.source); setMath(saved.math); setBase(saved); setError(saved.error); setNotice('')
+          setRuleEdit(null); setRawRule(false); setStaged(null); setSelected('')
+        }, { disabled: importing }) : null,
+        !embedded ? button(tr('noteClose'), close) : null,
+        button(tr('save'), save, { className: 'kden-btn kden-primary', disabled: !canSave })))
     if (embedded) return settingsBody
     return h('dialog', { ref: dialog, className: 'kden-dialog kden-note-settings-dialog', role: 'dialog', 'aria-modal': true,
       'aria-label': tr('fileSnippetSettings'), onCancel: event => { event.preventDefault(); close() } }, settingsBody)

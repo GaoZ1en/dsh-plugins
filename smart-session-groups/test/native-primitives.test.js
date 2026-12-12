@@ -12,21 +12,22 @@ import {createSmartGroupsComponents} from '../src/client-ui.js';
 import {targetSDK} from './target-sdk.js';
 const sdk=process.env.DSH_SDK_ROOT ? resolve(process.env.DSH_SDK_ROOT) : undefined;
 const target=await targetSDK(sdk);
-const asset=target.version === '0.2.2-rc.1' ? target.path : undefined;
-let available=true;try{await access(asset);}catch{available=false;}
-const options={skip:!available&&'Requires the audited DSH 0.2.2-rc.1 frontend'};
+const asset=target.path;
+if (asset) await access(asset);
+const options={skip:!asset&&'Requires a configured audited DSH frontend'};
 let cached;
 async function primitives(){
  if(cached)return cached;
- const source=await readFile(asset,'utf8');assert.equal(createHash('sha256').update(source).digest('hex'),'c7e9821660f7e0f0524cc7cb1a375a5171eebbe68e167b80d290bd2ea391286d');
+ const source=await readFile(asset,'utf8');assert.equal(createHash('sha256').update(source).digest('hex'),target.hash);
  const ast=parse(source,{ecmaVersion:'latest',sourceType:'module'}),defs=new Map();
  for(const entry of ast.body){const node=entry.declaration||entry;if(node.type==='FunctionDeclaration')defs.set(node.id.name,node);if(node.type==='VariableDeclaration')for(const decl of node.declarations)if(decl.id.type==='Identifier')defs.set(decl.id.name,decl);}
  const literalStyles=name=>Object.fromEntries(defs.get(name).init.properties.map(property=>[property.key.name,defs.get(property.value.name).init.value]));
  const expression=name=>{const node=defs.get(name);const value=node.type==='VariableDeclarator'?node.init:node;return source.slice(value.start,value.end);};
  // Actual component bodies/class maps. Only class joining, portal transport and
  // modal focus effect are isolated; these render tests make NO focus/lifecycle claim.
- const sandbox={k:React,p:jsx,de:(...parts)=>parts.filter(Boolean).join(' '),k1:literalStyles('k1'),D0:literalStyles('D0'),Fn:literalStyles('Fn'),gy(){},Ln:{createPortal:node=>node},sl:()=>null,document:{body:{}},Qv:{'triangle-right-fill':{size:16}},ey:(name,weight)=>`${name}-${weight}`};
- vm.runInNewContext(`globalThis.result={Button:(${expression('vi')}),Input:(${expression('nR')}),Modal:(${expression('wy')}),IconTriangleRightFillRegular:(${expression('M')})('triangle-right-fill','regular')};`,sandbox);
+ const current=target.version!=='0.2.2-rc.1';
+ const sandbox=current ? {x:React,m:jsx,pe:(...parts)=>parts.filter(Boolean).join(' '),fu:literalStyles('fu'),J0:literalStyles('J0'),En:literalStyles('En'),lb(){},Tn:{createPortal:node=>node},Wl:()=>null,document:{body:{}},Vw:{'triangle-right-fill':{size:16}},Hw:(name,weight)=>`${name}-${weight}`} : {k:React,p:jsx,de:(...parts)=>parts.filter(Boolean).join(' '),k1:literalStyles('k1'),D0:literalStyles('D0'),Fn:literalStyles('Fn'),gy(){},Ln:{createPortal:node=>node},sl:()=>null,document:{body:{}},Qv:{'triangle-right-fill':{size:16}},ey:(name,weight)=>`${name}-${weight}`};
+ vm.runInNewContext(`globalThis.result={Button:(${expression(current?'Pi':'vi')}),Input:(${expression(current?'DH':'nR')}),Modal:(${expression(current?'db':'wy')}),IconTriangleRightFillRegular:(${expression('M')})('triangle-right-fill','regular')};`,sandbox);
  return cached=sandbox.result;
 }
 test('actual pinned native Button forwards submit/form/accessibility props and actual Input preserves numeric constraints',options,async()=>{

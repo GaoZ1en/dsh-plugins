@@ -1,11 +1,11 @@
 import test from 'node:test'
-import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
-import { denSessionBadges, denSetSessionTools, denNativeSessionMenu, denSessionPhase, denCanEditBlankSession, denShouldFocusPane } from '../src/den-tools.mjs'
+import { createDenToolsPlacement, denSessionBadges, denSetBoardTools, denToolsExpansion, denNativeSessionMenu, denSessionPhase, denShouldFocusPane } from '../src/den-tools.mjs'
+import { createDenSignal } from '../src/den-controller.mjs'
 
 test('each board reports its own concrete preset and direct subagent count', () => {
-  const presets = [{ id: 'fixture-research', name: 'Research' }]
-  const summary = { projectionValues: { agentPreset: 'fixture-research', subagentCatalog: [{ id: 'stale' }] } }
+  const presets = [{ id: 'koishi-research', name: 'Research' }]
+  const summary = { projectionValues: { agentPreset: 'koishi-research', subagentCatalog: [{ id: 'stale' }] } }
   const projection = { values: { subagentCatalog: [{ id: 'one' }, { id: 'two' }] } }
   assert.deepEqual(denSessionBadges(summary, projection, presets), { presetName: 'Research', directCount: 2 })
   assert.deepEqual(denSessionBadges({ projectionValues: { agentPreset: 'unknown' } }, undefined, presets), { presetName: 'unknown', directCount: 0 })
@@ -50,7 +50,7 @@ test('focus and main owner never select a different composer layout', () => {
   }
 })
 
-test('only the exact retained Session can render content or own the quote/drop target; open errors remain retryable', () => {
+test('only the exact retained Session can render content or own the quote target; open errors remain retryable', () => {
   for (const [boundId, session] of [['draft', undefined], ['draft', { ...blank, removed: true }],
     ['draft', { ...blank, openState: 'error', running: true }], ['other', blank], ['draft', { ...blank, sessionId: 'other' }]]) {
     assert.equal(denSessionPhase(pane, boundId, session, true), 'unavailable')
@@ -69,23 +69,72 @@ test('native export activation by pointer or focus leaves the selected board unc
   assert.equal(captures(title), true)
 })
 
-test('Desk header keeps the left sidebar control and leaves right tools in the Session pane', async () => {
-  const ui = await readFile(new URL('../src/den-ui.mjs', import.meta.url), 'utf8')
-  const header = ui.slice(ui.indexOf("const top = h('header'"), ui.indexOf('const boards = orderedRows.map'))
-  assert.match(header, /glyph\('sidebar', t\('sidebar'\), toggleSidebar/u)
-  assert.doesNotMatch(header, /rightbar|toggleExpanded|kden-top-actions/iu)
-  assert.match(ui, /toolsOwner \? \[\{ id: 'koishi\.den\.tools'/u)
+test('native Tools requires a concrete Session and an observable, writable provider', () => {
+  const expanded = createDenSignal(false)
+  const hosting = { expanded(id) { assert.equal(id, 'target'); return expanded }, setExpanded() {} }
+  assert.equal(denToolsExpansion(hosting, 'target'), expanded)
+  assert.equal(denToolsExpansion(hosting, null), null)
+  for (const unavailable of [null, {}, { expanded: hosting.expanded }, { ...hosting, expanded: () => ({}) }]) {
+    assert.equal(denToolsExpansion(unavailable, 'target'), null)
+  }
 })
 
-test('native tools never open for the wrong Session or toggle an already-correct state', () => {
-  let session = 'a', expanded = false, toggles = 0
-  const rightbar = { mounted: { getSnapshot: () => session }, isExpanded: () => expanded,
-    toggleExpanded() { expanded = !expanded; toggles++ } }
-  assert.equal(denSetSessionTools(rightbar, 'b', true), false)
-  assert.equal(denSetSessionTools(rightbar, 'a', true), true)
-  assert.equal(denSetSessionTools(rightbar, 'a', true), true)
-  session = 'b'
-  assert.equal(denSetSessionTools(rightbar, 'a', false), false)
-  assert.equal(denSetSessionTools(rightbar, 'b', false), true)
-  assert.equal(toggles, 2)
+test('queued Tools actions apply only to the exact current provider, board and confirmed Session', () => {
+  const calls = [], expanded = createDenSignal(false)
+  const provider = { expanded: () => expanded, setExpanded(id, value) { calls.push([id, value]); expanded.set(value) } }
+  const source = createDenSignal(null)
+  const a = { id: 'a', kind: 'session', sessionId: 'left' }
+  const b = { id: 'b', kind: 'session', sessionId: 'right' }
+  let activeBoardId = 'a', confirmed = true
+  const store = {
+    sessionConfirmed: () => confirmed,
+    getSnapshot: () => ({ activeDeskId: 'desk', desks: [{ id: 'desk', activeBoardId, boards: [a, b] }] }),
+  }
+  const select = (open, board = a) => denSetBoardTools(store, source, provider, board.id, board.sessionId, open)
+  assert.equal(select(true), false)
+  source.set(provider)
+  assert.equal(select(true, b), false)
+  assert.equal(select(true, { ...a, sessionId: 'right' }), false)
+  assert.equal(select(true), true)
+  assert.equal(select(true), true)
+  confirmed = false
+  assert.equal(select(false), false)
+  confirmed = true
+  activeBoardId = 'b'
+  assert.equal(select(false), false)
+  activeBoardId = 'a'
+  source.set({ ...provider })
+  assert.equal(select(false), false)
+  source.set(null)
+  assert.equal(select(false), false)
+  source.set(provider)
+  assert.equal(select(false), true)
+  assert.deepEqual(calls, [['left', true], ['left', false]])
+})
+
+test('Tools ownership follows the active board without releasing the hidden Desk Sessions', () => {
+  const desks = [
+    { id: 'main', activeBoardId: 'a', boards: [{ id: 'a', kind: 'session', sessionId: 'left' }, { id: 'b', kind: 'session', sessionId: 'right' }] },
+    { id: 'web', activeBoardId: 'c', boards: [{ id: 'c', kind: 'web' }, { id: 'd', kind: 'terminal', sessionId: 'left' }] },
+  ]
+  const signal = createDenSignal({ desks: [], activeDeskId: undefined })
+  const placement = createDenToolsPlacement({ ...signal, sessionConfirmed: id => id === 'left' || id === 'right' })
+  assert.deepEqual(placement.getSnapshot(), { sessions: [], active: undefined, ownsMain: true })
+  const history = []
+  const stop = placement.subscribe(() => history.push(placement.getSnapshot()))
+  signal.set({ desks, activeDeskId: 'main' })
+  const first = placement.getSnapshot()
+  signal.set({ desks, activeDeskId: 'main', storageError: 'storageFailed' })
+  assert.equal(placement.getSnapshot(), first)
+  signal.set({ desks, activeDeskId: 'web' })
+  signal.set({ desks: [{ ...desks[0], activeBoardId: 'b' }, desks[1]], activeDeskId: 'main' })
+  assert.deepEqual(history, [
+    { sessions: ['left', 'right'], active: 'left', ownsMain: true },
+    { sessions: ['left', 'right'], active: 'left', ownsMain: true },
+    { sessions: ['left', 'right'], active: undefined, ownsMain: true },
+    { sessions: ['left', 'right'], active: 'right', ownsMain: true },
+  ])
+  stop()
+  signal.set({ desks: [], activeDeskId: undefined })
+  assert.equal(history.length, 4)
 })

@@ -12,7 +12,7 @@ const DEN_NOTE_AMS_ENV = Object.freeze({
   flalign: { output: 'align*', numbering: 'rows' },
   multline: { output: 'gather*', numbering: 'last' },
 })
-const DEN_NOTE_LABEL = /^[^\s{}\\%#\u0000-\u001f\u007f]{1,180}$/u
+const DEN_NOTE_LABEL = /^[^\s{}\\%#\u0000-\u001f\u007f]+$/u
 
 function denMathSkip(text, at) {
   while (at < text.length) {
@@ -54,16 +54,24 @@ function denMathEnvironment(text, command) {
   return group && /^[A-Za-z]+\*?$/u.test(group.value) ? { ...group, from: command.from, name: group.value } : null
 }
 
-function denMathPatch(text, patches) {
+function denMathPatch(text, patches, deferred = false) {
   if (!patches.length) return text
-  let result = '', at = 0
+  const parts = []
+  let at = 0
   // Zero-length inserts come before replacements at the same offset.
   for (const item of patches.sort((a, b) => a.from - b.from || a.to - b.to)) {
     if (item.from < at) continue
-    result += text.slice(at, item.from) + item.text
+    parts.push(text.slice(at, item.from))
+    if (Array.isArray(item.text)) parts.push(...item.text)
+    else parts.push(item.text)
     at = item.to
   }
-  return result + text.slice(at)
+  parts.push(text.slice(at))
+  return deferred ? parts : parts.join('')
+}
+
+export function denNoteMathEqual(a, b) {
+  return a === b || Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, i) => value === b[i])
 }
 
 function denMathAnalyze(text, isBlock) {
@@ -185,7 +193,7 @@ function denMathAnalyze(text, isBlock) {
 
 /** Return widget TeX keyed by the scanner's token.from. Do not filter the scan
  * by selection or viewport: the numbers and references are document-local. */
-export function denPlanNoteMath(tokens = []) {
+export function denPlanNoteMath(tokens = [], { deferred = false } = {}) {
   const formulas = tokens.filter(token => (token.kind === 'inline' || token.kind === 'block') && typeof token.latex === 'string')
     .sort((a, b) => a.from - b.from)
   const labels = new Map()
@@ -202,15 +210,17 @@ export function denPlanNoteMath(tokens = []) {
     return { token, ...plan }
   })
   return new Map(plans.map(({ token, refs, patches }) => {
+    let shared = false
     for (const { from, to, label, wrapped } of refs) {
       const value = labels.get(label)
+      shared ||= value !== undefined
       // tag content is authored TeX, but still compiled by KaTeX under
       // trust:false; do not re-expand through other label plans or read files.
       const text = value === undefined ? `\\text{${wrapped ? '(??)' : '??'}}`
-        : wrapped ? `\\text{(}{${value}}\\text{)}` : `{${value}}`
+        : wrapped ? ['\\text{(}{', value, '}\\text{)}'] : ['{', value, '}']
       patches.push({ from, to, text })
     }
-    return [token.from, denMathPatch(token.latex, patches)]
+    return [token.from, denMathPatch(token.latex, patches, deferred && shared)]
   }))
 }
 
@@ -229,6 +239,7 @@ export const DEN_NOTE_MATH_CSS = `
 `
 
 export function denRenderNoteMath(katex, node, latex, displayMode) {
-  katex.render(latex, node, { displayMode, trust: false, maxExpand: 256, maxSize: 12,
+  // Resolve shared tag parts only for a formula the editor actually paints.
+  katex.render(Array.isArray(latex) ? latex.join('') : latex, node, { displayMode, trust: false, maxExpand: 256, maxSize: 12,
     strict: 'ignore', throwOnError: true, output: 'htmlAndMathml' })
 }

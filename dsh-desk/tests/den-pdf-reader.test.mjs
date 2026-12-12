@@ -3,12 +3,10 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
-  DEN_PDF_MAX_BYTES,
   denPdfBytes, denPdfCountMatches, denPdfDocumentOptions, denPdfFeedback, denPdfFitWidth, denPdfOutline, denPdfOutlinePage, denPdfPage,
   denPdfPageInput, denPdfPixelRatio, denPdfSameFrame, denPdfSearch, denPdfSelectedText, denPdfText, denPdfWorkerUrl, denPdfZoom,
 } from '../src/den-pdf-model.mjs'
-import { DEN_FILE_QUOTE_LIMIT, DEN_PDF_LIMIT, denFileQuote } from '../src/den-file-model.mjs'
-import { denCaptureNoteQuote } from '../src/den-file-view.mjs'
+import { denFileQuote } from '../src/den-file-model.mjs'
 import { createDenPdfView, DEN_PDF_I18N } from '../src/den-pdf-view.mjs'
 
 test('vendored PDF.js distribution artifacts and license are unmodified', async () => {
@@ -46,12 +44,12 @@ test('worker gets transferable bytes that do not detach the scoped source; no UR
   structuredClone(bytes.buffer, { transfer: [bytes.buffer] })
   assert.deepEqual([...source], [1, 2, 3])
   assert.equal(denPdfBytes('file:///private/test.pdf'), null)
-  assert.equal(denPdfBytes(new ArrayBuffer(DEN_PDF_MAX_BYTES + 1)), null)
   const worker = { id: 'browser-only' }
-  const options = denPdfDocumentOptions(source, worker)
+  const options = denPdfDocumentOptions(source, worker, 'dsh-app://app/koishi-desk-assets/pdf-6.5.438/pdf.worker.min.mjs')
   assert.equal(options.worker, worker)
   assert.equal(options.data, source)
-  for (const key of ['url', 'docBaseUrl', 'cMapUrl', 'iccUrl', 'standardFontDataUrl', 'wasmUrl']) assert.equal(options[key], undefined)
+  for (const key of ['url', 'docBaseUrl', 'cMapUrl', 'iccUrl', 'standardFontDataUrl']) assert.equal(options[key], undefined)
+  assert.equal(options.wasmUrl, 'dsh-app://app/koishi-desk-assets/pdf-6.5.438/')
   for (const key of ['enableXfa', 'useWasm', 'useWorkerFetch', 'isEvalSupported']) assert.equal(options[key], false)
   await assert.rejects(new options.BinaryDataFactory().fetch({ type: 'cMap', filename: 'test' }), /disabled/u)
 })
@@ -97,7 +95,6 @@ test('HiDPI page render remains within canvas pixel and axis limits', () => {
   assert.ok(large > 0 && 4000 * 6000 * large ** 2 <= 12_000_001)
   const narrow = denPdfPixelRatio(10000, 60, 3)
   assert.ok(10000 * narrow <= 8192)
-  assert.equal(denPdfPixelRatio(50000, 100, 1), 0)
   assert.equal(denPdfPixelRatio(0, 100, 1), 0)
 })
 
@@ -143,19 +140,15 @@ test('outline contents yield safe internal destinations only', async () => {
   assert.equal(await denPdfOutlinePage(fixture, { action: 'launch', url: 'file:///etc/passwd' }), null)
 })
 
-test('PDF quote preserves all selected text, including beyond the former 8192 cap', () => {
-  assert.equal(DEN_PDF_MAX_BYTES, DEN_PDF_LIMIT)
+test('PDF quotes preserve selected text and exclude selections outside the page', () => {
   const outside = {}, a = {}, b = {}
   const layer = { contains: node => node === a || node === b }
   const range = { startContainer: a, endContainer: b }
-  let text = '  ' + 'T'.repeat(9_000) + '𝕏\n'
+  const text = '  ' + 'T'.repeat(16_001) + '𝕏\n'
   const selection = { isCollapsed: false, rangeCount: 1, getRangeAt: () => range, toString: () => text }
-  const file = { name: 'quote.pdf', type: 'pdf' }, snapshot = { opened: true }
+  const file = { name: 'quote.pdf', type: 'pdf' }
   assert.equal(denPdfSelectedText(selection, layer), text)
   assert.deepEqual(denFileQuote(file, { text, page: 4 }), { text, source: 'quote.pdf · 4' })
-  text = 'T'.repeat(DEN_FILE_QUOTE_LIMIT + 1)
-  assert.equal(denPdfSelectedText(selection, layer), text)
-  assert.equal(denCaptureNoteQuote(file, { text, page: 4 }, snapshot, () => snapshot).tooLong, true)
   range.endContainer = outside
   assert.equal(denPdfSelectedText(selection, layer), '')
 })

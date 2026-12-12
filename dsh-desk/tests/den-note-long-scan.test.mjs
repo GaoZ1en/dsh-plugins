@@ -57,10 +57,9 @@ test('literal typing in a long note works at both ends, and preserves protected 
   assert.equal(denNoteSnippetAt(text, tail, scan, { rules: [] }), null)
 })
 
-test('full document context is retained for oversized individual formulas and unclosed protected blocks', () => {
+test('full document context is retained for long individual formulas and unclosed protected blocks', () => {
   const text = filler + '$' + 'x'.repeat(3100) + ' a$\n$$\n' + 'x'.repeat(3100) + '\na\n$$\nLate $z$\n```\nt'
   const scan = denNoteScan(text)
-  assert.deepEqual(scan.math.map(range => [range.kind, range.latex]), [['inline', undefined], ['block', undefined], ['inline', 'z']])
   for (const position of [scan.math[0].bodyTo, text.indexOf('\na\n$$') + 2]) {
     assert.equal(denNoteTypedSnippet(text, position, position, 'f', rules, scan)?.text, '\\alpha')
   }

@@ -17,7 +17,7 @@ for (const count of [256, 1024]) test(`finder reuses all ${count} distinct synth
     const previous = read.mock.callCount(); dialog.setQuery(q); calls.push(read.mock.callCount() - previous)
     ranks.push(dialog.getSnapshot().items.map(item => item.id))
   }
-  assert.deepEqual(calls, [count, 0, 0]); assert.deepEqual(ranks[0], ranks[2]); assert.equal(ranks[2].length, 80)
+  assert.deepEqual(calls, [count, 0, 0]); assert.deepEqual(ranks[0], ranks[2])
   catalog.byId.s0 = { ...catalog.byId.s0, title: '黑洞热力学' }; dialog.refresh()
   assert.equal(read.mock.callCount(), count + 1); dialog.setQuery('heidong'); assert.equal(dialog.getSnapshot().items[0].id, 's0')
   const before = read.mock.callCount(); dialog.close(); dialog.open(); dialog.setQuery('xie')

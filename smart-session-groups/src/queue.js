@@ -63,9 +63,9 @@ export class UsageLedger {
 
 /** One globally serialized worker; browser polling neither starts calls nor owns the queue. */
 export class ClassificationQueue {
-  constructor({ store, loadSource, predict, ledger, now = Date.now, debounceMs = 30000,
+  constructor({ store, loadSource, predict, ledger, capturePrivacy = () => null, now = Date.now, debounceMs = 30000,
     setTimer = setTimeout, clearTimer = clearTimeout, draftTtlMs = DRAFT_TTL, globalSettings }) {
-    Object.assign(this,{store,loadSource,predict,ledger,now,debounceMs,setTimer,clearTimer,draftTtlMs,globalSettings});
+    Object.assign(this,{store,loadSource,predict,ledger,capturePrivacy,now,debounceMs,setTimer,clearTimer,draftTtlMs,globalSettings});
     this.pending = new Map(); this.results = new Map(); this.drafts = new Map(); this.applyJobs = new Set();
     this.current = null; this.timer = null; this.closed = false; this.lifetime = new AbortController();
     this.worker = Promise.resolve();
@@ -87,7 +87,12 @@ export class ClassificationQueue {
     for (const item of draft.items) if (['queued','running','ready'].includes(item.status)) {
       item.status = state === 'stale' || state === 'expired' ? 'stale' : 'cancelled'; item.reason = reason;
     }
-    draft.virtual = null; draft.entries = [];
+    // No old model output should remain visible or be forwarded by later items.
+    for (const item of draft.items) {
+      item.toPath = item.fromPath; item.toGroupId = item.fromGroupId;
+      delete item.confidence; delete item.newGroups;
+    }
+    draft.virtual = null; draft.entries = []; draft.grants.clear();
     this.arm();
   }
   getDraft(workspaceId, batchId) {
@@ -108,6 +113,14 @@ export class ClassificationQueue {
       catch(error) {this.endDraft(draft,'stale','settings-changed');throw error;}
     }
   }
+  // Earlier suggestions contribute virtual group labels to later requests.
+  // Revoking any source invalidates the batch as a unit, including partials.
+  assertPrivacy(draft) {
+    for (const grant of draft.grants.values()) if (!grant.current()) {
+      this.endDraft(draft,'stale','privacy-changed');
+      throw new ClassificationError('privacy-changed');
+    }
+  }
   async checkRevision(draft) {
     this.assertDraft(draft);
     const document = await this.store.snapshot(draft.workspaceId);
@@ -118,7 +131,7 @@ export class ClassificationQueue {
     }
     return document;
   }
-  async startBatch(workspaceId, sessionIds, {maxCalls=50, includeGrouped=false, configRevision} = {}) {
+  async startBatch(workspaceId, sessionIds, {maxCalls=50, includeGrouped=false, configRevision, grants} = {}) {
     createWorkspace(workspaceId);
     if (this.closed) throw new ClassificationError('closed');
     if (!Array.isArray(sessionIds) || !sessionIds.length || sessionIds.length > 50 || !Number.isInteger(maxCalls) || maxCalls < 1 || maxCalls > 50 || typeof includeGrouped !== 'boolean') throw new ClassificationError('invalid-input');
@@ -140,7 +153,13 @@ export class ClassificationQueue {
       if (!Number.isSafeInteger(configRevision) || configRevision < 0) throw new ClassificationError('invalid-input');
       if (configToken.revision !== configRevision) throw new ClassificationError('global-settings-changed');
     }
-    const draft = {id:randomUUID(),workspaceId,state:'preparing',baseRevision:null,configToken,createdAt:this.now(),expiresAt:this.now()+this.draftTtlMs,
+    const selected = new Map();
+    for (const id of ids) {
+      const grant = grants ? grants.get(id) : this.capturePrivacy(id);
+      if (!grant?.current()) throw new ClassificationError('privacy-changed');
+      selected.set(id,grant);
+    }
+    const draft = {id:randomUUID(),workspaceId,grants:selected,state:'preparing',baseRevision:null,configToken,createdAt:this.now(),expiresAt:this.now()+this.draftTtlMs,
       controller:new AbortController(),applyController:null,entries:[],virtual:null,items:ids.map(sessionId=>({sessionId,status:'queued',fromGroupId:null,toGroupId:null,fromPath:'未分组',toPath:'未分组'}))};
     this.drafts.set(workspaceId,draft); this.arm();
     try {
@@ -148,6 +167,7 @@ export class ClassificationQueue {
       this.assertDraft(draft);
       if (draft.controller.signal.aborted) throw new ClassificationError('cancelled');
       if (!document.settings.provider || !document.settings.model) throw new ClassificationError('model-required');
+      this.assertPrivacy(draft);
       draft.baseRevision = document.revision; draft.virtual = document;
       for (const item of draft.items) {
         const assignment = document.assignments[item.sessionId];
@@ -159,7 +179,7 @@ export class ClassificationQueue {
       draft.state = 'running';
       for (const sessionId of ids) {
         const key = this.key(workspaceId,sessionId);
-        const item = {key,workspaceId,sessionId,manual:true,batchId:draft.id,due:this.now()};
+        const item = {key,workspaceId,sessionId,grant:selected.get(sessionId),manual:true,batchId:draft.id,due:this.now()};
         this.pending.set(key,item); this.mark(item,'queued');
       }
       this.arm(); return {queued:ids.length,batchId:draft.id};
@@ -194,6 +214,7 @@ export class ClassificationQueue {
     if (expectedRevision !== draft.baseRevision) throw new ClassificationError('revision-conflict');
     if (draft.state === 'applied') throw new ClassificationError('batch-already-applied');
     this.assertDraft(draft);
+    this.assertPrivacy(draft);
     if (draft.state === 'applying') throw new ClassificationError('batch-applying');
     if (!this.batchView(draft).canApply) throw new ClassificationError('batch-not-ready');
     draft.state = 'applying';
@@ -208,16 +229,16 @@ export class ClassificationQueue {
     try {
       await this.checkRevision(draft); guard();
       for (const entry of draft.entries) {
-        const source = await this.loadSource(workspaceId,entry.result.sessionId,signal); guard();
+        const source = await this.loadSource(workspaceId,entry.result.sessionId,signal,draft.grants.get(entry.result.sessionId)); guard();
         if (!source.eligible || source.busy || contentFingerprint(source.dialogue,draft.virtual.settings) !== entry.result.fingerprint) throw new ClassificationError('source-changed');
         sources.push(source); guard();
       }
       await this.checkRevision(draft); guard();
       const appliedIds = new Set(draft.entries.map(entry=>entry.result.sessionId));
-      const document = await this.store.classifyBatch(workspaceId,draft.baseRevision,draft.entries,{guard});
+      const document = await this.store.classifyBatch(workspaceId,draft.baseRevision,draft.entries,{guard:()=>{guard(); this.assertPrivacy(draft);}});
       // The synchronous updater is the linearization point. Cancellation, source
       // events or expiry during the subsequent durability await cannot roll it back.
-      draft.state = 'applied'; delete draft.reason; draft.virtual = null; draft.entries = [];
+      draft.state = 'applied'; delete draft.reason; draft.virtual = null; draft.entries = []; draft.grants.clear();
       for (const item of draft.items) if (appliedIds.has(item.sessionId)) { item.status = 'applied'; delete item.reason; }
       return {document,batch:this.batchView(draft)};
     } catch (error) {
@@ -249,7 +270,7 @@ export class ClassificationQueue {
     this.results.set(key,{workspaceId:item.workspaceId,sessionId:item.sessionId,status,...reason ? {reason} : {}});
     while (this.results.size>500) this.results.delete(this.results.keys().next().value);
   }
-  enqueue(workspaceId,sessionIds,{manual=false,maxCalls=50,delayMs=this.debounceMs}={}) {
+  enqueue(workspaceId,sessionIds,{manual=false,maxCalls=50,delayMs=this.debounceMs,header}={}) {
     if (this.closed) throw new ClassificationError('closed');
     if (manual) throw new ClassificationError('use-start-batch');
     createWorkspace(workspaceId);
@@ -264,7 +285,9 @@ export class ClassificationQueue {
       const key=this.key(workspaceId,sessionId);
       if ((this.current?.key===key && !this.current.controller.signal.aborted) || this.pending.has(key)) continue;
       if (this.pending.size>=1000) break;
-      const item={key,workspaceId,sessionId,manual,configToken,due:this.now()+delayMs};
+      const grant=this.capturePrivacy(sessionId,header);
+      if (!grant) { this.mark({workspaceId,sessionId},'skipped','privacy-off'); continue; }
+      const item={key,workspaceId,sessionId,grant,manual,configToken,due:this.now()+delayMs};
       this.pending.set(key,item); this.mark(item,'queued'); queued++;
     }
     this.arm(); return queued;
@@ -312,7 +335,7 @@ export class ClassificationQueue {
     this.worker=this.run(current).catch(error=>{
       const draft = item.batchId ? this.drafts.get(item.workspaceId) : null;
       const aborted = current.controller.signal.aborted || draft?.controller.signal.aborted;
-      this.mark(item,aborted ? 'cancelled' : 'error', safeError(error));
+      this.mark(item,error?.code==='privacy-changed' ? 'skipped' : aborted ? 'cancelled' : 'error', safeError(error));
     }).finally(()=>{this.current=null; this.finishDraft(item.batchId ? this.drafts.get(item.workspaceId) : null); this.arm();});
     return this.worker;
   }
@@ -323,6 +346,10 @@ export class ClassificationQueue {
       if (draft) this.assertDraft(draft);
       else this.globalSettings?.assertCurrent(item.configToken,{requireConfigured:true});
       if (signal.aborted) throw new ClassificationError(signal.reason === 'cancelled' ? 'cancelled' : 'source-changed');
+      if (!item.grant.current()) {
+        if (draft) this.endDraft(draft,'stale','privacy-changed');
+        throw new ClassificationError('privacy-changed');
+      }
     };
     const stored=await this.store.snapshot(item.workspaceId); guard();
     if (draft && stored.revision !== draft.baseRevision) { this.endDraft(draft,'stale','revision-conflict'); throw new ClassificationError('revision-conflict'); }
@@ -330,7 +357,7 @@ export class ClassificationQueue {
     if (!item.manual && !document.settings.enabled) {this.mark(item,'skipped','disabled');return;}
     if (!document.settings.provider || !document.settings.model) throw new ClassificationError('model-required');
     if (document.assignments[item.sessionId]?.manualLock) {this.mark(item,'skipped','session-locked');return;}
-    const source=await this.loadSource(item.workspaceId,item.sessionId,signal); guard();
+    const source=await this.loadSource(item.workspaceId,item.sessionId,signal,item.grant); guard();
     if (!source.eligible) {this.mark(item,'skipped',source.reason??'ineligible');return;}
     if (source.busy) {
       // A turn/end may precede subsequent queued work. Never read its transient state as idle.
@@ -349,17 +376,19 @@ export class ClassificationQueue {
     if (!excerpt.messages.length) {this.mark(item,'skipped','no-dialogue');return;}
     if (draft) await this.checkRevision(draft);
     guard(); source.assertCurrent?.();
+    if (draft) this.assertPrivacy(draft);
     const day=await this.ledger.reserve(item.workspaceId,item.sessionId,fingerprint,document.settings.dailyLimit,item.manual);
     if (draft) await this.checkRevision(draft);
     guard(); source.assertCurrent?.();
-    const predicted=await this.predict(document,item.sessionId,excerpt,signal,{beforeDispatch:()=>{guard();source.assertCurrent?.();}});
+    const predicted=await this.predict(document,item.sessionId,excerpt,signal,{beforeDispatch:()=>{guard();source.assertCurrent?.();if (draft) this.assertPrivacy(draft);}});
     // Record billable usage even if user changes grouping while the request runs.
     await this.ledger.record(day,predicted.usage);
     guard();
-    const latest=await this.loadSource(item.workspaceId,item.sessionId,signal); guard();
+    const latest=await this.loadSource(item.workspaceId,item.sessionId,signal,item.grant); guard();
     if (!latest.eligible || latest.busy || fingerprint!==contentFingerprint(latest.dialogue,document.settings)) throw new ClassificationError('source-changed');
     if (draft) {
       await this.checkRevision(draft); guard(); latest.assertCurrent?.();
+      this.assertPrivacy(draft);
       const result = {...predicted.result,sessionId:item.sessionId,fingerprint,endSeq:source.endSeq};
       const groupIds = []; const at = this.now();
       const next = applyClassification(document,result,{expectedRevision:document.revision,sessionIds:draft.items.map(value=>value.sessionId),now:at,
@@ -386,6 +415,9 @@ export class ClassificationQueue {
     }
     const usage=await this.ledger.read();
     this.expireDrafts();
+    if (draft && !terminalStates.has(draft.state) && draft.state !== 'applying') {
+      try { this.assertPrivacy(draft); } catch (error) { if (error.code!=='privacy-changed') throw error; }
+    }
     return { batch:this.batchView(draft), queued:[...this.pending.values()].filter(item=>item.workspaceId===workspaceId).length,
       running:this.current?.workspaceId===workspaceId ? this.current.sessionId : null,
       items:[...this.results.values()].filter(item=>item.workspaceId===workspaceId).map(({workspaceId:_,...item})=>item).slice(-100),

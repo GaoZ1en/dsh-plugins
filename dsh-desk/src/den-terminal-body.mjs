@@ -1,10 +1,10 @@
 const DEN_TERMINAL_COPY = Object.freeze({
   zh: { idle: '未启动', retryStart: '重试启动', reconnect: '重新连接', takeControl: '接管输入', connecting: '连接中', creating: '启动中', closing: '正在结束终端',
     disconnected: '已断开', unavailable: '终端不可用', missing: '终端已失效', exited: '已退出（{code}）', failed: '终端操作失败',
-    inputFull: '终端输入队列已满，本次输入未发送', readOnly: '只读', label: '终端', removeBoard: '仅移除栏（不结束终端）' },
+    inputRejected: '终端无法发送本次输入', readOnly: '只读', label: '终端', removeBoard: '仅移除栏（不结束终端）' },
   en: { idle: 'Not started', retryStart: 'Retry Start', reconnect: 'Reconnect', takeControl: 'Take Control', connecting: 'Connecting', creating: 'Starting', closing: 'Closing terminal',
     disconnected: 'Disconnected', unavailable: 'Terminal unavailable', missing: 'Terminal no longer available', exited: 'Exited ({code})',
-    failed: 'Terminal operation failed', inputFull: 'Input queue full; new input was not sent', readOnly: 'Read only', label: 'Terminal', removeBoard: 'Remove board only (leave terminal running)' },
+    failed: 'Terminal operation failed', inputRejected: 'Terminal could not send this input', readOnly: 'Read only', label: 'Terminal', removeBoard: 'Remove board only (leave terminal running)' },
 })
 
 const DEN_TERMINAL_BODY_CSS = `
@@ -25,7 +25,7 @@ const DEN_TERMINAL_GESTURES = ['keydown', 'beforeinput', 'paste', 'compositionen
 const DEN_TERMINAL_FOCUS_REPORTS = new Set(['\x1b[I', '\x1b[O'])
 
 export function denTerminalLinkUrl(value) {
-  if (typeof value !== 'string' || value.length > 8192 || !/^https?:\/\/[^/?#@]+(?:[/?#]|$)/iu.test(value)
+  if (typeof value !== 'string' || !/^https?:\/\/[^/?#@]+(?:[/?#]|$)/iu.test(value)
     || /[\s\\\u0000-\u001f\u007f-\u009f]/u.test(value)) return null
   try {
     const url = new URL(value)

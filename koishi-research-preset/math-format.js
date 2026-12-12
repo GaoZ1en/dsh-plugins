@@ -163,7 +163,23 @@ function mathOutput(text) {
   return text.slice(index + MATH_MARKER.length);
 }
 
-function modelFor(toolName, canonical) {
+function inlineCheckOmissions(info, check) {
+  const omit = ['label', 'status'];
+  if (info.format === 'sage' && !check.truncated &&
+      (check.status === 'passed' && check.value === 'True' || check.status === 'failed' && check.value === 'False')) {
+    omit.push('value');
+    if (check.valueType === 'builtins.bool') omit.push('valueType');
+  }
+  if (info.format === 'xact' && !check.canonicalResidualTruncated && !check.finalResidualTruncated) {
+    // Two identical displayed prefixes are not identical residuals if upstream truncated either stage.
+    if (check.canonicalResidual === check.finalResidual) omit.push('canonicalResidual');
+    if (check.status === 'zero' && check.finalResidual === '0' &&
+        (!nonempty(check.canonicalResidual) || check.canonicalResidual === '0')) omit.push('finalResidual');
+  }
+  return omit;
+}
+
+function modelFor(toolName, canonical, inline = false) {
   const info = toolInfo(toolName);
   if (!info) return null;
   const texts = canonicalText(canonical);
@@ -187,21 +203,35 @@ function modelFor(toolName, canonical) {
   const rows = (payload.checks ?? []).map((check, index) => ({
     index, label: check.label, status: check.status,
     diagnostic: ['error', 'warnings', 'messages', 'unknownHeads'].some(key => nonempty(check[key])),
-    atoms: atomsFor(check, '', new Set(['label', 'status'])),
+    atoms: atomsFor(check, '', new Set(inline ? inlineCheckOmissions(info, check) : ['label', 'status'])),
   }));
   let header = `${info.format === 'sage' ? 'Sage' : 'xAct'} ${info.mode}; ok=${payload.ok}${controls}${transport}`;
-  if (info.format === 'xact' && info.mode === 'verify') header += '\nStatuses are kernel outcomes, not mathematical truth judgments.';
-  if (upstreamTruncated) header += '\nUpstream truncated: true (the archived response is also incomplete).';
+  if (!inline && info.format === 'xact' && info.mode === 'verify') header += '\nStatuses are kernel outcomes, not mathematical truth judgments.';
+  if (upstreamTruncated) header += `\nUpstream truncated: true (${inline ? 'raw also incomplete' : 'the archived response is also incomplete'}).`;
+  let checkCounts;
   if (info.mode === 'verify') {
-    const counts = STATUS_ORDER.map(status => {
+    const counts = STATUS_ORDER.flatMap(status => {
       const count = rows.filter(row => row.status === status).length;
-      return count ? `${status}=${count}` : '';
-    }).filter(Boolean);
-    header += `\nChecks: ${rows.length}${counts.length ? ` (${counts.join(', ')})` : ''}`;
+      return count ? [`${status}=${count}`] : [];
+    });
+    checkCounts = `Checks: ${rows.length}${counts.length ? ` (${counts.join(', ')})` : ''}`;
+  }
+  const omit = new Set(['mode', 'ok', 'allPassed', 'allZero', 'checks']);
+  if (inline) {
+    omit.add('elapsedMs');
+    omit.add('loadedPackages');
+    if (payload.pipelineSteps?.every(step => typeof step === 'string')) omit.add('pipelineSteps');
+  }
+  const atoms = atomsFor(payload, '', omit);
+  if (inline && omit.has('pipelineSteps') && payload.pipelineSteps.length) {
+    const pipeline = atoms.find(atom => atom.label === 'pipeline');
+    if (pipeline) pipeline.value += ` (${payload.pipelineSteps.join(' → ')})`;
+    else atoms.unshift({ label: 'pipelineSteps', value: payload.pipelineSteps.join(' → ') });
   }
   return {
-    format: info.format, upstreamTruncated, header, rows,
-    atoms: [...atomsFor(payload, '', new Set(['mode', 'ok', 'allPassed', 'allZero', 'checks'])), ...extraTexts],
+    format: info.format, upstreamTruncated, header, rows, checkCounts,
+    showCounts: !inline || rows.length === 0,
+    atoms: [...atoms, ...extraTexts.map(atom => inline ? { ...atom, label: atom.label.replace(/^MCP text/u, 'Diagnostic') } : atom)],
   };
 }
 
@@ -234,8 +264,9 @@ function renderRow(row, limit) {
 }
 
 function render(model, rows, limit) {
-  const parts = [model.header, ...model.atoms.map(atom => renderAtom(atom, limit)), ...rows.map(row => renderRow(row, limit))];
   const omitted = model.rows.length - rows.length;
+  const counts = model.checkCounts && (model.showCounts || omitted) ? [model.checkCounts] : [];
+  const parts = [model.header, ...counts, ...model.atoms.map(atom => renderAtom(atom, limit)), ...rows.map(row => renderRow(row, limit))];
   if (omitted) parts.push(`Display omitted: ${omitted} of ${model.rows.length} checks.`);
   return parts.join('\n');
 }
@@ -268,7 +299,7 @@ function representativeOrder(rows) {
 export function formatMathResult(toolName, canonical, maxInlineChars = 4096) {
   if (!Number.isSafeInteger(maxInlineChars) || maxInlineChars < 0) return null;
   try {
-    const model = modelFor(toolName, canonical);
+    const model = modelFor(toolName, canonical, true);
     if (!model) return null;
     const full = render(model, model.rows, Infinity);
     if (full.length <= maxInlineChars) return { text: full, upstreamTruncated: model.upstreamTruncated, format: model.format, omitted: 0 };

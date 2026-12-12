@@ -70,7 +70,7 @@ export function quickSessionItems(catalog, workspaces, query, currentId, untitle
   phonetic.finish();
   ranked.sort((a, b) => b.score - a.score || Number(b.item.current) - Number(a.item.current)
     || b.updatedAt - a.updatedAt || a.order - b.order);
-  return ranked.slice(0, 80).map(row => row.item);
+  return ranked.map(row => row.item);
 }
 
 export function createSessionQuickOpen(options) {
@@ -79,9 +79,14 @@ export function createSessionQuickOpen(options) {
   let disposed = false;
   let snapshot = Object.freeze({ open: false, query: '', items: Object.freeze([]), selectedId: null, loading: false, error: null });
   const publish = value => {
-    const next = Object.freeze({ ...value, items: Object.freeze(value.items) });
-    if (JSON.stringify(next) === JSON.stringify(snapshot)) return;
-    snapshot = next;
+    const { open, query, items, selectedId, loading, error } = value;
+    if (open === snapshot.open && query === snapshot.query && selectedId === snapshot.selectedId
+        && loading === snapshot.loading && error === snapshot.error
+        && (items === snapshot.items || (items.length === snapshot.items.length && items.every((row, index) => {
+          const prior = snapshot.items[index];
+          return row.id === prior.id && row.title === prior.title && row.workspace === prior.workspace && row.current === prior.current;
+        })))) return;
+    snapshot = Object.freeze({ ...value, items: Object.freeze(items) });
     for (const fn of [...listeners]) fn();
   };
   const collect = (query = snapshot.query) => {
@@ -115,7 +120,7 @@ export function createSessionQuickOpen(options) {
     refresh,
     setQuery(value) {
       if (disposed || !snapshot.open) return;
-      const query = typeof value === 'string' ? value.slice(0, 256) : '';
+      const query = typeof value === 'string' ? value : '';
       try {
         const data = collect(query);
         publish({ ...snapshot, query, ...data, selectedId: data.items[0]?.id ?? null, error: null });

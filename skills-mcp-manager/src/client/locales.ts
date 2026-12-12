@@ -16,7 +16,9 @@ export const en = {
   name: 'Name', transport: 'Transport', command: 'Command', args: 'Arguments · one per line',
   cwd: 'Working directory', url: 'URL', envRefs: 'Environment references · KEY=REFERENCE',
   headerRefs: 'Header references · HEADER=REFERENCE',
-  referencesHint: 'Use references for secrets; keep them out of commands and URLs. Header references must contain the full value.',
+  advanced: 'Advanced options', filter: 'Skill status', invalidCwd: 'An absolute working directory is required.',
+  draftExpired: 'Draft out of date', draftUnavailable: 'Server removed or no longer editable',
+  reloadEntry: 'Reload server', reloadConfirm: 'Discard this draft and load the current server settings?',
   enableOnSave: 'Enable on save', save: 'Save', saving: 'Saving…', test: 'Test connection', testing: 'Testing…',
   enableConfirm: 'Connect this server? A stdio server runs its local command with your user permissions.',
   testConfirm: 'Connect and test now? A stdio server runs its local command, even when disabled.',
@@ -26,7 +28,7 @@ export const en = {
   cleanupFailed: 'Runtime cleanup failed. The replacement was not started.', runtimeIncomplete: 'Runtime update incomplete. Check the server list and restart Harness if needed.',
   saved: 'Saved', testOk: 'Connection test passed', testFailed: 'Connection test failed.',
   invalidRefs: 'Use a unique, nonempty KEY=REFERENCE on each line. Do not enter secret values.',
-  required: 'Name and command / URL are required.', error: 'Operation failed', unknownError: 'Unknown error',
+  required: 'Required', error: 'Operation failed', unknownError: 'Unknown error',
 } as const
 export type SkillsMcpKey = keyof typeof en
 export type Translate = (key: SkillsMcpKey) => string
@@ -48,7 +50,9 @@ export const zh: Record<SkillsMcpKey, string> = {
   name: '名称', transport: '传输方式', command: '命令', args: '参数 · 每行一个',
   cwd: '工作目录', url: 'URL', envRefs: '环境变量引用 · KEY=REFERENCE',
   headerRefs: '请求头引用 · HEADER=REFERENCE',
-  referencesHint: '密钥仅填引用，不放入命令、参数或 URL；请求头须引用完整值。',
+  advanced: '高级选项', filter: '技能状态', invalidCwd: '工作目录须为绝对路径。',
+  draftExpired: '草稿已过期', draftUnavailable: '服务器已删除或不可编辑',
+  reloadEntry: '重新载入', reloadConfirm: '放弃当前草稿并载入最新配置？',
   enableOnSave: '保存时启用', save: '保存', saving: '保存中…', test: '测试连接', testing: '测试中…',
   enableConfirm: '连接此服务器？stdio 服务器将以你的用户权限运行本地命令。',
   testConfirm: '立即连接并测试？即使服务器已停用，stdio 服务器仍会运行本地命令。',
@@ -58,5 +62,5 @@ export const zh: Record<SkillsMcpKey, string> = {
   cleanupFailed: '运行时清理失败，未启动替代连接。', runtimeIncomplete: '运行状态未更新。请检查服务器列表，必要时重启 Harness。',
   saved: '已保存', testOk: '连接测试通过', testFailed: '连接测试失败。',
   invalidRefs: '每行须为非空且不重复的 KEY=REFERENCE，请勿填写密钥原文。',
-  required: '请填写名称及命令 / URL。', error: '操作失败', unknownError: '未知错误',
+  required: '必填', error: '操作失败', unknownError: '未知错误',
 }

@@ -361,6 +361,38 @@ test('native settings controls share one Reload/Save footer and preserve submitt
   assert.ok(!/\.dsh-sg-field\s+input/.test(SMART_GROUPS_CSS)); assert.ok(!SMART_GROUPS_CSS.includes('.dsh-sg-settings :where(button,input,select)')); assert.match(SMART_GROUPS_CSS, /--dsw-alias-border-l4/); assert.match(SMART_GROUPS_CSS, /--dsw-alias-bg-layer-1/); assert.match(SMART_GROUPS_CSS, /--dsw-alias-state-error-primary/); ui.dispose();
 });
 
+test('settings use three compact primary rows and keep advanced validation visible while collapsed', async () => {
+  const config = globalFixture(6), saves = [], ui = harness();
+  config.settings.provider = 'p'; config.settings.model = 'm';
+  const props = { config, providers: catalogFixture(), onSave: async payload => saves.push(payload) };
+  let tree = ui.render('Settings', props);
+  const primary = find(tree, node => node.props?.className === 'dsh-sg-settings-list');
+  assert.deepEqual(flatten(primary).filter(node => node.props?.['aria-label']).map(node => node.props['aria-label']), ['服务商', '模型', '每日整理额度']);
+  let advanced = find(tree, node => node.type === 'details');
+  assert.equal(advanced.props.open, undefined); assert.equal(text(advanced.props.children[0]), '高级选项');
+  assert.deepEqual(flatten(advanced).filter(node => node.props?.type === 'number').map(node => node.props['aria-label']), ['自动整理间隔（分钟）', '上下文字符上限', '最低置信度', '每个工作区的分组数量上限']);
+  assert.equal(flatten(tree).filter(node => node.props?.type === 'number').length, 5);
+  input(tree, '上下文字符上限').props.onChange({ target: { value: '999' } });
+  tree = ui.render('Settings', props); advanced = find(tree, node => node.type === 'details');
+  assert.equal(advanced.props.open, undefined);
+  const error = find(tree, node => node.props?.role === 'alert');
+  assert.match(text(error), /上下文字符上限/); assert.ok(!flatten(advanced).includes(error));
+  assert.equal(input(tree, '上下文字符上限').props['aria-invalid'], true);
+  assert.equal(input(tree, '上下文字符上限').props['aria-describedby'], error.props.id);
+  assert.equal(button(tree, '保存设置').props.disabled, true); submit(tree); assert.deepEqual(saves, []);
+  input(tree, '上下文字符上限').props.onChange({ target: { value: '12000' } });
+  input(tree, '自动整理间隔（分钟）').props.onChange({ target: { value: '2.5' } });
+  tree = ui.render('Settings', props); assert.ok(!flatten(tree).some(node => node.props?.role === 'alert'));
+  assert.equal(button(tree, '保存设置').props.disabled, false); assert.deepEqual(saves, []);
+  submit(tree); await settle(); assert.equal(saves.length, 1); assert.equal(saves[0].expectedRevision, 6);
+  assert.equal(saves[0].settings.cooldownMs, 150000); assert.equal(saves[0].settings.maxContextChars, 12000);
+  assert.equal(saves[0].settings.confidenceThreshold, .8); assert.equal(saves[0].settings.maxGroups, 200);
+  props.busy = true; tree = ui.render('Settings', props);
+  assert.ok(flatten(tree).filter(node => node.props?.['aria-label'] && node.props['aria-label'] !== '全局会话分组设置').every(node => node.props.disabled));
+  assert.match(SMART_GROUPS_CSS, /\.dsh-sg-settings \.dsh-sg-settings-title\{[^}]*font-size:18px/);
+  assert.match(SMART_GROUPS_CSS, /@container\(max-width:460px\)/); ui.dispose();
+});
+
 test('available host Modal is never used while native Input and Button preserve form submission', async () => {
   let modalCalls = 0;
   const primitives = { Modal() { modalCalls++; throw new Error('No host modal'); }, Input: () => null, Button: () => null }, panelUi = harness(null, primitives), closes = [], close = () => closes.push('close');
@@ -893,4 +925,57 @@ test('stale review restarts through explicit discard then fresh selection with n
     const props = component(f.render(), f.ui.components.BatchProgress).props, ui = harness(), tree = ui.render('BatchProgress', props); assert.ok(!text(tree).includes('计入用量')); assert.ok(!flatten(tree).some(node => node.props?.['data-smart-action'] === '确认应用分组建议'));
     button(tree, '重新选择会话').props.onClick(); await settle(); assert.ok(component(f.render(), f.ui.components.BatchPreview)); const methods = f.calls.map(([method]) => method); assert.ok(methods.indexOf('discardBatch') < methods.indexOf('preview')); assert.ok(!methods.includes('classify'));
   } finally { f.ui.dispose(); }
+});
+
+test('privacy skip feedback appears only when the Host encountered restricted candidates',()=>{
+  for (const count of [undefined,0,3]) {
+    const ui=harness(),document=documentFixture();
+    const tree=ui.render('BatchPreview',{document,nodes:nodesFixture(),preview:{configRevision:0,sessionIds:[],count:0,limit:50,privacySkipped:count},controller:{},busy:false,onClose(){}});
+    assert.equal(text(tree).includes('已按记忆权限跳过 3 个'),count===3);ui.dispose();
+  }
+});
+
+for (const phase of ['before-start','new-scope']) test(`failed ${phase} cannot replay or strand a preview; explicit retry clears selection`,async()=>{
+  const ui=harness(),document=documentFixture(),calls=[];Object.assign(document.settings,{provider:'p',model:'m'});
+  const preview={configRevision:0,previewId:'initial',sessionIds:['t'],count:1,limit:1};
+  const props={document,nodes:nodesFixture(),preview,controller:{async execute(method,payload){
+    calls.push([method,payload]);if(calls.length===1)throw Error('privacy-changed');
+    return method==='preview'?{...preview,previewId:'fresh'}:{queued:1};
+  }},busy:false,onClose(){}};
+  const render=()=>{const tree=ui.render('BatchPreview',props);ui.effects();return tree;};
+  let tree=render();
+  if(phase==='before-start'){submit(tree);submit(tree);}else {input(tree,'包含已分组会话').props.onChange({target:{checked:true}});render();}
+  await settle();tree=render();assert.equal(calls.length,1);
+  assert.ok(!text(tree).includes('正在获取'));assert.equal(button(tree,'生成分组建议').props.disabled,true);submit(tree);
+  button(tree,'重新获取预览').props.onClick();await settle();tree=render();
+  assert.deepEqual(calls[1],['preview',{includeGrouped:phase==='new-scope'}]);assert.equal(calls.length,2);
+  assert.ok(selectionChecks(tree,ui).every(node=>node.props.selected.length===0));submit(tree);assert.equal(calls.length,2);
+  button(tree,'全选').props.onClick();tree=render();submit(tree);await settle();
+  assert.equal(calls[2][0],'classify');assert.equal(calls[2][1].previewId,'fresh');assert.equal(calls.length,3);ui.dispose();
+});
+
+test('normal private skips are not generic errors in Activity',()=>{
+  const ui=harness();
+  const tree=ui.render('Activity',{status:{items:[{status:'skipped',reason:'privacy-off'}]}});
+  assert.match(text(tree),/已跳过 · 记忆权限未开启或不可用/);assert.doesNotMatch(text(tree),/操作未完成/);ui.dispose();
+});
+
+test('Settings distinguishes a failed model catalog from an empty or unselected model',()=>{
+  for(const [providers,expected] of [[[{'id':'p',models:[],error:'catalog-unavailable'}],'模型目录读取失败'],[[{id:'p',models:[]}],'当前服务商没有可用模型'],[catalogFixture(),'尚未选择模型']]) {
+    const ui=harness(),config=globalFixture(1);Object.assign(config.settings,{provider:'p',model:''});
+    const tree=ui.render('Settings',{config,providers});assert.ok(text(tree).includes(expected));assert.equal(button(tree,'保存设置').props.disabled,true);ui.dispose();
+  }
+});
+
+test('searchable choices announce the current value and keep one enabled option in tab order',()=>{
+  const ui=harness(),options=Array.from({length:55},(_,i)=>({value:String(i),label:'模型'+i,disabled:i===0}));
+  const props={'aria-label':'模型',value:'7',options};
+  let tree=ui.render('InlineChoice',props);const trigger=button(tree,'模型');
+  assert.equal(text(find(tree,n=>n.props?.id===trigger.props['aria-describedby'])),'模型7');
+  trigger.props.onClick();tree=ui.render('InlineChoice',props);
+  const stop=tree=>flatten(tree).filter(n=>n.props?.role==='option'&&n.props.tabIndex===0).map(text);
+  assert.deepEqual(stop(tree),['模型7']);button(tree,'模型8').props.onFocus();tree=ui.render('InlineChoice',props);
+  assert.deepEqual(stop(tree),['模型8']);input(tree,'搜索模型').props.onChange({target:{value:'模型2'}});
+  assert.deepEqual(stop(ui.render('InlineChoice',props)),['模型2']);ui.dispose();
+  assert.match(SMART_GROUPS_CSS,/\.dsh-sg-settings \.dsh-sg-choice-trigger\{[^}]*white-space:normal;overflow-wrap:anywhere/);
 });

@@ -20,7 +20,15 @@ function backend(){
 async function fixture(storeBackend=backend()){
   const disposers=[],events=new Map(),routes=new Map(),sessions=new Map();
   const workspace={id:'w',sessionIds:['s1','s2']};
-  const source={session:{id:'s1'},capturedThroughSeq:7,events:[{type:'user/message',data:{role:'user',source:{kind:'user'},content:[{type:'text',text:'Quantum gravity research'}]}}]};
+  const user={id:'m1',role:'user',source:{kind:'user'},content:[{type:'text',text:'Quantum gravity research'}]};
+  const raw=[
+    {seq:0,type:'agent/inbox/spliced',data:{target:'next-turn',start:0,inserted:[user]}},
+    {seq:1,type:'turn/start',data:{turn:1}},
+    {seq:2,type:'agent/inbox/spliced',data:{target:'next-turn',start:0,removedCount:1,inserted:[]}},
+    {seq:3,type:'user/message',surfaceOp:'append',data:user},
+    {seq:4,type:'turn/end',data:{turn:1,reason:{kind:'completed'}}},
+  ];
+  const source={session:{id:'s1'},capturedThroughSeq:4,inheritedEventCount:0,events:[raw[3]]};
   const ctx={
     storage:{backend:{get:()=>storeBackend},mount:()=>()=>{}},
     inject(_names,fn){fn(ctx);return Promise.resolve();},provide(name,value){ctx[name]=value;},
@@ -28,14 +36,16 @@ async function fixture(storeBackend=backend()){
     emit(){},logger:{warn(){},error(){}},
     connection:{fetch:{register(route){routes.set(route.path,route);disposers.push(()=>routes.delete(route.path));return ()=>routes.delete(route.path);}}},
     workspaceRegistry:{get:id=>id==='w'?workspace:undefined,list:()=>[workspace],archivedSessionIds:[]},
-    sessionQuery:{readSurface:async()=>structuredClone(source),listSessions:async()=>[{header:{id:'s1'}},{header:{id:'s2',origin:'subagent'}}]},
+    get(name){return ctx[name];},koishiDeskPrivacy:{grouping:()=>({epoch:'test-window',since:0})},
+    sessionQuery:{readSurface:async id=>structuredClone({...source,session:{...source.session,id}}),
+      readSession:async id=>structuredClone({session:{...source.session,id},inheritedEventCount:0,events:raw}),listSessions:async()=>[{header:{id:'s1'}},{header:{id:'s2',origin:'subagent'}}]},
     agents:{get:id=>sessions.get(id)},
     llm:{listProviders:()=>[{id:'test',name:'Test'}],listModels:async()=>[{id:'m',name:'Model'}],prepareCall(){throw Error('No real provider calls allowed in test');}},
     on(event,handler){events.set(event,handler);disposers.push(()=>events.delete(event));},
   };
   await applyStorage(ctx,{backend:'test',routes:{}});
   async function close(){for(const disposer of disposers.reverse())await disposer();}
-  return {ctx,routes,events,storeBackend,source,sessions,workspace,close};
+  return {ctx,routes,events,storeBackend,source,raw,sessions,workspace,close};
 }
 function request(operation,payload,overrides={}){
   return new Request('http://localhost/api/koishi.smartGroups.'+operation,{method:'POST',headers:{'content-type':'application/json'},
@@ -98,8 +108,9 @@ test('manual RPC is staged, requires explicit grouped inclusion, and rejects cli
   await mutate({type:'assign',sessionIds:['s1'],groupId:'g'});
   await mutate({type:'unlockSessions',sessionIds:['s1']});
   assert.deepEqual((await call(f,'preview',{workspaceId:'w'})).value.sessionIds,[]);
-  assert.deepEqual((await call(f,'preview',{workspaceId:'w',includeGrouped:true})).value.sessionIds,['s1']);
-  const payload={workspaceId:'w',sessionIds:['s1'],confirmed:true,maxCalls:1,configRevision:(await call(f,'preview',{workspaceId:'w'})).value.configRevision};
+  const preview=(await call(f,'preview',{workspaceId:'w',includeGrouped:true})).value;
+  assert.deepEqual(preview.sessionIds,['s1']);
+  const payload={workspaceId:'w',sessionIds:['s1'],confirmed:true,maxCalls:1,configRevision:preview.configRevision,previewId:preview.previewId};
   assert.equal((await call(f,'classify',payload)).error.code,'include-grouped-required');
   const classified=await call(f,'classify',{...payload,includeGrouped:true});assert.equal(classified.ok,true);
   assert.equal(classified.value.queued,1);assert.match(classified.value.batchId,/^[a-f0-9-]{36}$/);
@@ -121,7 +132,7 @@ test('preview defaults to ungrouped and prioritizes them before bounded grouped 
   const f=await fixture();await apply(f.ctx);
   f.workspace.sessionIds=[...Array.from({length:220},(_,n)=>`grouped-${n}`),'ungrouped'];
   f.ctx.sessionQuery.listSessions=async()=>f.workspace.sessionIds.map(id=>({header:{id}}));
-  let reads=0;f.ctx.sessionQuery.readSurface=async()=>{reads++;return structuredClone(f.source);};
+  let reads=0;f.ctx.sessionQuery.readSurface=async id=>{reads++;return structuredClone({...f.source,session:{id}});};
   let d=(await call(f,'snapshot',{workspaceId:'w'})).value.document;
   for(const operation of [{type:'createGroup',id:'g',name:'Grouped',parentId:null},
     {type:'assign',sessionIds:f.workspace.sessionIds.slice(0,-1),groupId:'g'},
@@ -168,7 +179,7 @@ test('real host migration never picks among conflicting workspaces or changes ma
   await apply(f.ctx);const migration=(await call(f,'globalSettings',{})).value;
   assert.equal(migration.migration.state,'choice-required');assert.equal(migration.migration.choices.length,2);assert.equal(modelCalls,0);
   assert.deepEqual(f.storeBackend.medium.tables.workspaces,{w:a,other:b});
-  assert.equal((await call(f,'classify',{workspaceId:'w',sessionIds:['s2'],maxCalls:1,confirmed:true,configRevision:0})).error.code,'global-settings-choice-required');
+  assert.equal((await call(f,'classify',{workspaceId:'w',sessionIds:['s2'],maxCalls:1,confirmed:true,configRevision:0,previewId:crypto.randomUUID()})).error.code,'global-settings-choice-required');
   const selected=migration.migration.choices.find(choice=>choice.workspaceId==='other').settings;
   assert.equal((await call(f,'updateGlobalSettings',{expectedRevision:0,settings:selected,confirmed:true})).value.migration.state,'ready');
   const snapshot=(await call(f,'snapshot',{workspaceId:'w'})).value;
@@ -182,7 +193,7 @@ test('preview and auto-enable consent cannot silently switch to a newer global m
   const preview=(await call(f,'preview',{workspaceId:'w'})).value;assert.equal(preview.configRevision,global.revision);
   const snapshot=(await call(f,'snapshot',{workspaceId:'w'})).value;
   global=(await call(f,'updateGlobalSettings',{expectedRevision:global.revision,settings:{...global.settings,model:'model-B'},confirmed:true})).value;
-  const classify={workspaceId:'w',sessionIds:['s1'],maxCalls:1,confirmed:true};
+  const classify={workspaceId:'w',sessionIds:['s1'],maxCalls:1,confirmed:true,previewId:preview.previewId};
   assert.equal((await call(f,'classify',classify)).error.code,'invalid-input');
   assert.equal((await call(f,'classify',{...classify,configRevision:preview.configRevision})).error.code,'global-settings-changed');
   const enable={workspaceId:'w',expectedRevision:snapshot.document.revision,operation:{type:'settings',patch:{enabled:true}}};
@@ -222,4 +233,128 @@ test('source checks canonical workspace membership, subagents, archive and live 
   f.sessions.set('s1',{status:'idle',inbox:{nextTurn:[{}],nextStep:[]}});assert.equal((await loadSource(f.ctx,'w','s1',signal)).busy,true);
   f.sessions.clear();const source=await loadSource(f.ctx,'w','s1',signal);assert.equal(source.dialogue[0].text,'Quantum gravity research');
   f.workspace.sessionIds=[];assert.throws(source.assertCurrent,error=>error.code==='source-changed');await f.close();
+});
+
+async function groupingFixture(t) {
+  const f=await fixture();
+  t.after(()=>f.close());
+  const w=createWorkspace('w');Object.assign(w.settings,{provider:'p',model:'m',enabled:true});
+  f.storeBackend.medium.tables.workspaces.w=w;
+  const headers=[{id:'s1',cwd:'/tmp',createdAt:1}];
+  f.source.session=headers[0];
+  f.ctx.sessionQuery.listSessions=async()=>headers.map(header=>({header}));
+  let grant={epoch:'host-only-epoch-1',since:0},reads=0,prepares=0;
+  const requests=[];
+  f.ctx.koishiDeskPrivacy.grouping=(id,header)=>header?.id===id && header?.cwd==='/tmp' && header.createdAt===1 ? grant : null;
+  const readSurface=f.ctx.sessionQuery.readSurface;
+  f.ctx.sessionQuery.readSurface=async id=>{reads++;return readSurface(id);};
+  f.ctx.llm.prepareCall=async config=>{
+    prepares++;
+    return {config,async *stream(request){
+      requests.push(JSON.parse(request.messages[0].content[0].text));
+      const value={targetGroupId:'proposal',newGroups:[{id:'proposal',parentId:null,name:'Research',description:''}],confidence:.99,reason:'Evidence'};
+      yield {type:'text-delta',text:JSON.stringify(value)};
+      yield {type:'finish',reason:{kind:'stop'}};
+    }};
+  };
+  await apply(f.ctx);
+  const rpc=(method,payload={})=>call(f,method,{workspaceId:'w',...payload});
+  const classify=preview=>rpc('classify',{confirmed:true,maxCalls:1,configRevision:preview.configRevision,previewId:preview.previewId,sessionIds:['s1']});
+  const automatic=()=>f.events.get('session/event')({id:'s1',header:headers[0]},f.raw.at(-1));
+  return {...f,rpc,automatic,classify,requests,change(value){grant=value;},get prepares(){return prepares;},get reads(){return reads;}};
+}
+
+test('Desk missing, off, async, malformed, or throwing: no reads, queue, calls or quota; manual lock still works',async t=>{
+  const f=await groupingFixture(t),service=f.ctx.koishiDeskPrivacy;
+  for(const value of [null,undefined,{epoch:'',since:0},{epoch:'a',since:-1},{epoch:'a',since:0.5},{epoch:'a',since:'0'},Promise.resolve({epoch:'a',since:0})]) {
+    f.change(value);f.automatic();
+    const preview=(await f.rpc('preview')).value;
+    assert.deepEqual(preview.sessionIds,[]);
+    assert.equal((await f.classify(preview)).error.code,'preview-expired');
+  }
+  for(const bad of [undefined,{grouping(){throw Error('private');}},{grouping(){return Promise.reject(Error('wrong API'));}}]) {
+    f.ctx.koishiDeskPrivacy=bad;f.automatic();
+    assert.equal((await f.rpc('preview')).value.count,0);
+  }
+  f.ctx.koishiDeskPrivacy=service;f.change(null);
+  const manual=await f.rpc('mutate',{expectedRevision:0,operation:{type:'assign',sessionIds:['s1'],groupId:null}});
+  assert.equal(manual.value.document.assignments.s1.manualLock,true);
+  const {queued,usage}= (await f.rpc('status')).value;
+  assert.equal(queued,0);assert.equal(usage.calls,0);assert.equal(f.reads,0);assert.equal(f.prepares,0);
+});
+
+test('authorized cold headers, denied during asynchronous read and fresh epoch after preview all fail closed',async t=>{
+  const f=await groupingFixture(t);
+  const preview=(await f.rpc('preview')).value;
+  assert.deepEqual(preview.sessionIds,['s1']);assert.ok(!JSON.stringify(preview).includes('host-only-epoch'));
+  f.change({epoch:'after-toggle',since:0});
+  assert.equal((await f.classify(preview)).error.code,'privacy-changed');
+  assert.equal((await f.classify(preview)).error.code,'preview-expired');
+  const read=f.ctx.sessionQuery.readSurface;
+  f.ctx.sessionQuery.readSurface=async id=>{const data=await read(id);f.change(null);return data;};
+  assert.deepEqual((await f.rpc('preview')).value.sessionIds,[]);
+  assert.equal(f.prepares,0);
+});
+
+test('a delayed input from the off interval never enters the prompt, including its answer; preview token is one use',async t=>{
+  const f=await groupingFixture(t);
+  f.change({epoch:'host-only-epoch-2',since:1});
+  assert.deepEqual((await f.rpc('preview')).value.sessionIds,[]);
+  const add=(type,data,surfaceOp)=>{
+    const event={seq:f.raw.length,type,data,surfaceOp};f.raw.push(event);
+    if(surfaceOp)f.source.events.push(event);
+    f.source.capturedThroughSeq=event.seq;
+  };
+  const text=text=>[{type:'text',text}], user={id:'new',role:'user',source:{kind:'user'},content:text('NEW')};
+  add('agent/inbox/spliced',{target:'next-turn',start:0,inserted:[user]});
+  add('turn/start',{turn:2});
+  add('agent/inbox/spliced',{target:'next-turn',start:0,removedCount:1,inserted:[]});
+  add('user/message',user,'append');
+  add('assistant/message',{message:{role:'assistant',content:text('VISIBLE')}},'append');
+  add('user/message',{...user,id:'unproven',content:text('FORGED')},'append');
+  add('assistant/message',{message:{role:'assistant',content:text('PRIVATE ECHO')}},'append');
+  add('turn/end',{turn:2,reason:{kind:'completed'}});
+  const preview=(await f.rpc('preview')).value;assert.equal(preview.count,1);
+  const res=await f.classify(preview);assert.equal(res.ok,true);
+  assert.equal((await f.classify(preview)).error.code,'preview-expired');
+  // Let the queued zero-delay timer run; all storage and provider operations are in-memory.
+  await new Promise(resolve=>setTimeout(resolve,5));
+  const status=(await f.rpc('status')).value;
+  assert.equal(status.batch.canApply,true);
+  assert.deepEqual(f.requests[0].conversation,[{role:'user',text:'NEW'},{role:'assistant',text:'VISIBLE'}]);
+  assert.equal(f.prepares,1);assert.ok(!JSON.stringify(status).includes('host-only-epoch'));
+  assert.ok(!JSON.stringify(f.storeBackend.medium).includes('host-only-epoch'));
+  f.change({epoch:'different-epoch-same-cut',since:1});
+  const applied=await f.rpc('applyBatch',{batchId:status.batch.id,confirmed:true,expectedRevision:status.batch.baseRevision});
+  assert.equal(applied.error.code,'privacy-changed');
+  const stale=(await f.rpc('snapshot')).value;
+  assert.equal(stale.status.batch.state,'stale');assert.equal(stale.status.batch.canApply,false);
+  assert.ok(!JSON.stringify(stale.status.batch).includes('Research'));
+  assert.deepEqual(stale.document.assignments,{});
+});
+
+test('automatic trigger rejects a closed session synchronously, uses the session header and cancels on a new insertion',async t=>{
+  const f=await groupingFixture(t);f.change(null);f.automatic();
+  assert.equal((await f.rpc('status')).value.queued,0);
+  f.change({epoch:'later',since:0});f.automatic();
+  assert.equal((await f.rpc('status')).value.queued,1);
+  f.events.get('session/event')({id:'s1',header:f.source.session},f.raw[0]);
+  assert.equal((await f.rpc('status')).value.queued,0);
+  assert.equal(f.prepares,0);
+});
+
+test('closed sessions do not consume the 200 candidate read budget; private skip counts are explicit',async t=>{
+  const f=await fixture();t.after(()=>f.close());
+  f.workspace.sessionIds=Array.from({length:430},(_,i)=>`candidate-${i}`);
+  f.ctx.sessionQuery.listSessions=async()=>f.workspace.sessionIds.map(id=>({header:{id}}));
+  let reads=0;
+  const read=f.ctx.sessionQuery.readSurface;
+  f.ctx.sessionQuery.readSurface=async id=>{reads++;return read(id);};
+  f.ctx.koishiDeskPrivacy.grouping=id=>Number(id.split('-')[1])<220?null:{epoch:'window',since:0};
+  await apply(f.ctx);
+  const first=(await call(f,'preview',{workspaceId:'w'})).value;
+  assert.equal(first.privacySkipped,220);assert.equal(first.sessionIds[0],'candidate-220');assert.equal(first.count,50);assert.equal(reads,50);
+  reads=0;f.ctx.koishiDeskPrivacy.grouping=()=>({epoch:'window',since:1});
+  const next=(await call(f,'preview',{workspaceId:'w'})).value;
+  assert.equal(next.privacySkipped,0);assert.equal(next.count,0);assert.equal(reads,200);
 });

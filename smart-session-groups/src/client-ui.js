@@ -30,12 +30,38 @@ export const SMART_GROUPS_CSS = `
 .dsh-smart-groups :where(.dsh-sg-button,.dsh-sg-icon-button,.dsh-sg-folder-toggle,.dsh-sg-lock-button,.dsh-sg-selection):focus-visible,.dsh-sg-panel :where(button,input,summary):focus-visible{outline:2px solid var(--dsw-focus-ring-color,#8998cc);outline-offset:2px}
 .dsh-sg-form{display:flex;flex-direction:column;gap:14px}.dsh-sg-field{display:flex;flex-direction:column;gap:6px;font-size:13px}.dsh-sg-field>input,.dsh-sg-choice-trigger,.dsh-sg-choice-search{box-sizing:border-box;width:100%;min-width:0;height:32px;padding:0 8px;border:.5px solid var(--dsw-alias-border-l4,#8885);border-radius:var(--dsw-radius-md,6px);background:var(--dsw-alias-bg-layer-1,#8881);color:var(--dsw-alias-label-primary,inherit);font:inherit;font-size:14px;line-height:22px}.dsh-sg-field>input:focus-visible{outline:none;border-color:var(--dsw-alias-state-business-primary,#7884b5)}.dsh-sg-choice :where(button,input):focus-visible{outline:2px solid var(--dsw-focus-ring-color,#8998cc);outline-offset:2px;border-color:var(--dsw-alias-state-business-primary,#7884b5)}
 .dsh-sg-choice,.dsh-sg-choice-content,.dsh-sg-choice-list{position:static;min-width:0}.dsh-sg-choice-trigger{text-align:start;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dsh-sg-choice-trigger:disabled,.dsh-sg-choice-option:disabled{opacity:.4;cursor:default}.dsh-sg-choice-content{display:flex;flex-direction:column;gap:6px;margin-top:6px}.dsh-sg-choice-list{display:flex;flex-direction:column;max-height:160px;overflow:auto;border:.5px solid var(--dsw-alias-border-l4,#8885);border-radius:var(--dsw-radius-md,6px)}.dsh-sg-choice-option{position:static;flex:none;min-height:32px;padding:5px 8px;border:0;background:transparent;color:inherit;font:inherit;text-align:start;overflow-wrap:anywhere;cursor:pointer}.dsh-sg-choice-option:hover,.dsh-sg-choice-option[aria-selected=true]{background:var(--dsw-alias-interactive-bg-hover,#8882)}.dsh-sg-choice-more{position:static;align-self:flex-start}
-.dsh-sg-note{font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary,#aaa);margin:0}.dsh-sg-footer{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px;margin-top:6px}.dsh-sg-footer>.dsh-sg-button{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 14px;border:.5px solid transparent;font-size:14px;line-height:22px}.dsh-sg-footer>.dsh-sg-button:not(.dsh-sg-primary){box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsh-button-outline-color,var(--dsw-alias-border-l3,#8885))}.dsh-sg-primary{background:var(--dsw-alias-button-primary-fill,#7884b5);color:var(--dsw-alias-label-primary-foreground,#fff)}
+.dsh-sg-note{font-size:12px;line-height:1.6;overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary,#aaa);margin:0}.dsh-sg-footer{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px;margin-top:6px}.dsh-sg-footer>.dsh-sg-button{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 14px;border:.5px solid transparent;font-size:14px;line-height:22px}.dsh-sg-footer>.dsh-sg-button:not(.dsh-sg-primary){box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsh-button-outline-color,var(--dsw-alias-border-l3,#8885))}.dsh-sg-primary{background:var(--dsw-alias-button-primary-fill,#7884b5);color:var(--dsw-alias-label-primary-foreground,#fff)}
 .dsh-sg-check{display:flex;align-items:center;gap:6px;font-size:14px;line-height:20px;color:var(--dsw-alias-label-primary,inherit);cursor:pointer}.dsh-sg-check>input{flex:0 0 auto;width:16px;height:16px;margin:0;accent-color:var(--dsw-alias-brand-primary,#7884b5);cursor:inherit}.dsh-sg-check>input:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#7884b5));outline-offset:2px}.dsh-sg-check:has(input:disabled){cursor:default;opacity:.5}
 .dsh-sg-advanced{font-size:12px;color:var(--dsw-alias-label-secondary,#aaa)}.dsh-sg-advanced>summary{cursor:pointer;padding:4px 0}.dsh-sg-advanced-fields{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
 .dsh-sg-list{display:flex;flex-direction:column;gap:10px;max-height:240px;overflow:auto;padding:4px 0}.dsh-sg-list-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dsh-sg-command-list{display:flex;flex-direction:column;gap:2px}.dsh-sg-command{text-align:start;padding:9px 10px;border-radius:var(--dsw-radius-md,6px);font-size:13px}.dsh-sg-command:hover{background:var(--dsw-alias-interactive-bg-hover,#8882)}.dsh-sg-command[data-danger=true]{color:var(--dsw-alias-state-error-primary,#bc6464)}.dsh-sg-command[data-separator-before=true]{border-top:.5px solid var(--dsw-alias-border-l4,#8885);margin-top:4px}
 .dsh-sg-selection-group{display:flex;flex-direction:column;gap:8px}.dsh-sg-selection-group>.dsh-sg-children{display:flex;flex-direction:column;gap:8px}.dsh-sg-review-list{max-height:320px;overflow:auto;display:flex;flex-direction:column;gap:12px}.dsh-sg-review-item{font-size:13px;overflow-wrap:anywhere}.dsh-sg-progress{display:flex;align-items:center;gap:4px;font-size:12px}.dsh-sg-progress>button:first-child{flex:1;min-width:0;text-align:start}.dsh-sg-usage{margin:0;display:grid;grid-template-columns:1fr auto;gap:10px;font-size:13px}.dsh-sg-usage dd{margin:0;font-variant-numeric:tabular-nums}.dsh-sg-empty{padding:4px 8px;font-size:12px;color:var(--dsw-alias-label-tertiary,#888)}
-.dsh-sg-settings{box-sizing:border-box;width:100%;max-width:720px;padding:0;display:flex;flex-direction:column;gap:12px}.dsh-sg-settings-title{font:inherit;font-size:16px;font-weight:500;line-height:24px;margin:0}.dsh-sg-settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:14px}.dsh-sg-settings>.dsh-sg-button{align-self:flex-start}.dsh-sg-settings .dsh-sg-button:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#7884b5));outline-offset:2px}
+.dsh-sg-settings{box-sizing:border-box;width:100%;max-width:720px;padding:0;display:flex;flex-direction:column;gap:16px;font-size:13px;line-height:1.45;container-type:inline-size}
+.dsh-sg-settings .dsh-sg-settings-title{font:inherit;font-size:18px;font-weight:600;line-height:1.5;margin:0}
+.dsh-sg-settings .dsh-sg-form{gap:14px;min-width:0}
+.dsh-sg-settings .dsh-sg-settings-list{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);min-width:0}
+.dsh-sg-settings .dsh-sg-settings-row{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;padding:10px 16px;min-height:30px;min-width:0;font-size:13px}
+.dsh-sg-settings .dsh-sg-settings-row+.dsh-sg-settings-row{border-top:1px solid var(--dsw-alias-border-l1)}
+.dsh-sg-settings .dsh-sg-settings-label{flex:1;min-width:0;overflow-wrap:anywhere}
+.dsh-sg-settings .dsh-sg-settings-control{flex:0 1 280px;min-width:0;width:100%}
+.dsh-sg-settings .dsh-sg-settings-number{flex-basis:120px;max-width:120px}
+.dsh-sg-settings .dsh-sg-settings-number input{min-width:0;text-align:end;font-variant-numeric:tabular-nums}
+.dsh-sg-settings .dsh-sg-settings-number>span{box-sizing:border-box;max-width:100%}
+.dsh-sg-settings .dsh-sg-settings-number:has(input[aria-invalid=true]){outline:1px solid var(--dsw-alias-state-error-primary);border-radius:6px}
+.dsh-sg-settings .dsh-sg-settings-control>input{box-sizing:border-box;width:100%;min-width:0;height:32px;padding:3px 7px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px}
+.dsh-sg-settings .dsh-sg-choice-trigger,.dsh-sg-settings .dsh-sg-choice-search{font-size:13px;border-color:var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}
+.dsh-sg-settings .dsh-sg-choice-trigger{border-width:1px;border-radius:6px;height:auto;min-height:32px;white-space:normal;overflow-wrap:anywhere;padding-block:4px}
+.dsh-sg-settings .dsh-sg-choice-trigger::before{content:"";float:inline-end;margin:6px 3px 0 8px;width:5px;height:5px;border-inline-end:1px solid currentColor;border-bottom:1px solid currentColor;transform:rotate(45deg)}
+.dsh-sg-settings .dsh-sg-choice-trigger[aria-expanded=true]::before{margin-top:9px;transform:rotate(225deg)}
+.dsh-sg-settings .dsh-sg-choice-trigger:hover:not(:disabled),.dsh-sg-settings .dsh-sg-choice-trigger[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover)}
+.dsh-sg-settings .dsh-sg-settings-advanced{border-bottom:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary);font-size:12px}
+.dsh-sg-settings .dsh-sg-settings-advanced>summary{padding:10px 0;cursor:pointer}
+.dsh-sg-settings .dsh-sg-settings-advanced>.dsh-sg-settings-list{margin:4px 0 14px;color:var(--dsw-alias-label-primary)}
+.dsh-sg-settings .dsh-sg-error{margin:0;padding:0;color:var(--dsw-alias-state-error-primary);font-size:12px}
+.dsh-sg-settings .dsh-sg-note{color:var(--dsw-alias-label-secondary);font-size:12px}
+.dsh-sg-settings .dsh-sg-footer{margin:0}
+.dsh-sg-settings>.dsh-sg-button{align-self:flex-start}
+.dsh-sg-settings :where(button,input,summary):focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+@container(max-width:460px){.dsh-sg-settings .dsh-sg-settings-row{flex-direction:column;align-items:stretch;gap:8px;padding:12px}.dsh-sg-settings .dsh-sg-settings-control{flex-basis:auto}.dsh-sg-settings .dsh-sg-settings-number{align-self:flex-end}}
 
 .dsh-sg-panel{position:static;min-width:0;margin:4px 8px 8px;padding:10px 0;border-block:1px solid var(--dsw-alias-border-l4,#8884);font-size:13px}
 .dsh-sg-panel-header{display:flex;align-items:center;gap:8px;margin-bottom:10px}.dsh-sg-panel-header h3{flex:1;min-width:0;margin:0;font:inherit;font-weight:500;overflow-wrap:anywhere}
@@ -75,7 +101,7 @@ export function createSmartGroupsComponents(React, WorkspaceBrowser, nativeIcons
     const label = `${locked ? '解锁' : '锁定'}${subject || ''}`;
     return h('span', { className: 'dsh-sg-lock-slot', 'aria-hidden': onToggle ? undefined : true }, onToggle && h('button', { type: 'button', className: 'dsh-sg-lock-button dsh-sg-hover-action', 'aria-label': label, 'aria-pressed': Boolean(locked), disabled, onClick: event => { event.stopPropagation(); if (!disabled) onToggle(); } }, icon(locked ? 'lock' : 'unlock')));
   };
-  const errorMessage = error => ({ 'revision-conflict': '分组已在其他位置更新，请刷新后重试。', 'storage-unavailable': '分组存储暂不可用。', 'created-session-needs-group-review': '会话已创建，分组结果待核对，请检查会话位置。', 'created-session-open-failed': '会话已创建并移入分组，但未能打开，请从分组中选择会话。', 'session-create-failed': '新建会话未完成，请稍后重试。', 'session-create-pending': '正在新建会话，请稍候。', 'session-create-unavailable': '当前无法新建会话。', 'group-not-found': '目标分组已不存在，请刷新后重试。', 'invalid-input': '请检查名称、层级或排序位置。', 'session-locked': '该会话已锁定，请先明确解锁。', 'model-required': '请先在「设置 → 会话分组」选择服务商和模型。', 'global-settings-changed': '全局分组设置已更新，请重新核对后确认。', 'settings-changed': '全局分组设置正在更新，请稍后重试。', 'global-settings-choice-required': '请先在「设置 → 会话分组」选择全局配置。', 'global-settings-required': '请在「设置 → 会话分组」修改共享配置。', 'global-group-limit': '分组数量上限低于现有分组数量。', 'batch-active': '已有待处理建议，请先查看进度、应用或放弃本批建议。', 'batch-stale': '分组已更新，本批建议已失效；请放弃后重新选择。', 'batch-not-found-or-expired': '本批建议不存在或已过期，请重新选择会话。', 'batch-applying': '正在应用本批建议，请勿重复提交。', 'batch-already-applied': '本批建议已经应用。' }[error] || '操作未完成，请刷新分组后重试。');
+  const errorMessage = error => ({ 'privacy-changed': '记忆权限已变更，请重新选择会话。', 'preview-expired': '预览已失效，请重新选择会话。', 'revision-conflict': '分组已在其他位置更新，请刷新后重试。', 'storage-unavailable': '分组存储暂不可用。', 'created-session-needs-group-review': '会话已创建，分组结果待核对，请检查会话位置。', 'created-session-open-failed': '会话已创建并移入分组，但未能打开，请从分组中选择会话。', 'session-create-failed': '新建会话未完成，请稍后重试。', 'session-create-pending': '正在新建会话，请稍候。', 'session-create-unavailable': '当前无法新建会话。', 'group-not-found': '目标分组已不存在，请刷新后重试。', 'invalid-input': '请检查名称、层级或排序位置。', 'session-locked': '该会话已锁定，请先明确解锁。', 'model-required': '请先在「设置 → 会话分组」选择服务商和模型。', 'global-settings-changed': '全局分组设置已更新，请重新核对后确认。', 'settings-changed': '全局分组设置正在更新，请稍后重试。', 'global-settings-choice-required': '请先在「设置 → 会话分组」选择全局配置。', 'global-settings-required': '请在「设置 → 会话分组」修改共享配置。', 'global-group-limit': '分组数量上限低于现有分组数量。', 'batch-active': '已有待处理建议，请先查看进度、应用或放弃本批建议。', 'batch-stale': '分组已更新，本批建议已失效；请放弃后重新选择。', 'batch-not-found-or-expired': '本批建议不存在或已过期，请重新选择会话。', 'batch-applying': '正在应用本批建议，请勿重复提交。', 'batch-already-applied': '本批建议已经应用。' }[error] || '操作未完成，请刷新分组后重试。');
 
   function SmartWorkspaceBrowser({ smartGroupsApi, ...props }) {
     return h(Context.Provider, { value: smartGroupsApi }, h('style', null, SMART_GROUPS_CSS), h(WorkspaceBrowser, props));
@@ -99,10 +125,11 @@ export function createSmartGroupsComponents(React, WorkspaceBrowser, nativeIcons
   }
   function InlineChoice({ 'aria-label': label, value = '', disabled = false, onChange, options = [] }) {
     const [open, setOpen] = React.useState(false), [query, setQuery] = React.useState(''), [limit, setLimit] = React.useState(50);
+    const [activeOption, setActiveOption] = React.useState(null);
     const ref = React.useRef(null), trigger = React.useRef(null), expanded = React.useRef(false), current = React.useRef(null), listId = React.useId();
     current.current = { disabled, onChange, options };
     const close = (restoreFocus = false) => {
-      expanded.current = false; setOpen(false); setQuery(''); setLimit(50);
+      expanded.current = false; setOpen(false); setQuery(''); setLimit(50); setActiveOption(null);
       if (restoreFocus && !current.current.disabled && ref.current?.contains(ref.current.ownerDocument.activeElement)) trigger.current?.focus({ preventScroll: true });
     };
     React.useEffect(() => { if (disabled) close(); }, [disabled]);
@@ -116,6 +143,9 @@ export function createSmartGroupsComponents(React, WorkspaceBrowser, nativeIcons
     const selected = options.find(option => String(option.value) === String(value ?? ''));
     const search = query.trim().toLocaleLowerCase();
     const matches = options.filter(option => !search || `${option.label} ${option.value}`.toLocaleLowerCase().includes(search));
+    const page = matches.slice(0, limit), valueId = listId + '-value';
+    const tabStop = page.find(item => !item.disabled && item.value === activeOption)
+      || page.find(item => !item.disabled && item === selected) || page.find(item => !item.disabled);
     const choose = next => {
       const latest = current.current, option = latest.options.find(item => String(item.value) === next);
       if (latest.disabled || !expanded.current || !option || option.disabled) return;
@@ -126,12 +156,12 @@ export function createSmartGroupsComponents(React, WorkspaceBrowser, nativeIcons
     return h('div', { ref, className: 'dsh-sg-choice',
       onBlur: event => { if (!event.currentTarget.contains(event.relatedTarget)) close(); },
       onKeyDown: event => { if (event.key === 'Escape' && expanded.current) { event.preventDefault(); event.stopPropagation(); close(true); } } },
-      h('button', { ref: trigger, type: 'button', className: 'dsh-sg-choice-trigger', 'aria-label': label, 'aria-expanded': open && !disabled, 'aria-controls': listId, disabled,
-        onClick: () => { if (current.current.disabled) return; if (expanded.current) close(true); else { expanded.current = true; setOpen(true); } } }, selected?.label ?? String(value ?? '')),
+      h('button', { ref: trigger, type: 'button', className: 'dsh-sg-choice-trigger', 'aria-label': label, 'aria-expanded': open && !disabled, 'aria-controls': listId, 'aria-describedby': valueId, disabled,
+        onClick: () => { if (current.current.disabled) return; if (expanded.current) close(true); else { expanded.current = true; setOpen(true); } } }, h('span', { id: valueId }, selected?.label ?? String(value ?? ''))),
       open && !disabled && h('div', { className: 'dsh-sg-choice-content' },
         h(nativeIcons.Input || 'input', { className: 'dsh-sg-choice-search', 'aria-label': `搜索${label}`, value: query,
           onKeyDown: event => { if (event.key === 'Enter') event.preventDefault(); },
-          onChange: event => { if (!current.current.disabled && expanded.current) { setQuery(event.target.value); setLimit(50); } } }),
+          onChange: event => { if (!current.current.disabled && expanded.current) { setQuery(event.target.value); setLimit(50); setActiveOption(null); } } }),
         h('div', { id: listId, role: 'listbox', 'aria-label': `${label}选项`, className: 'dsh-sg-choice-list',
           onKeyDown: event => {
             if (current.current.disabled || !expanded.current || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
@@ -144,8 +174,9 @@ export function createSmartGroupsComponents(React, WorkspaceBrowser, nativeIcons
             const bounds = event.currentTarget.getBoundingClientRect(), optionBounds = buttons[next].getBoundingClientRect();
             if (optionBounds.top < bounds.top) event.currentTarget.scrollTop -= bounds.top - optionBounds.top;
             else if (optionBounds.bottom > bounds.bottom) event.currentTarget.scrollTop += optionBounds.bottom - bounds.bottom;
-          } }, matches.slice(0, limit).map(option => h('button', {
+          } }, page.map(option => h('button', {
           key: String(option.value), type: 'button', role: 'option', className: 'dsh-sg-choice-option', 'aria-selected': String(option.value) === String(value ?? ''), disabled: Boolean(option.disabled),
+          tabIndex: option === tabStop ? 0 : -1, onFocus: () => setActiveOption(option.value),
           onClick: () => choose(String(option.value))
         }, option.label))),
         matches.length > limit && h('button', { type: 'button', className: 'dsh-sg-button dsh-sg-choice-more', 'aria-label': `显示更多${label}选项`,
@@ -206,25 +237,41 @@ footer(onClose, '移动分组', busy));
     const showValue = (key, value) => value === '' ? '（空）' : key === 'cooldownMs' ? value / 60000 : value;
     const patch = (key, value) => change({ [key]: value });
     const provider = providers.find(item => item.id === draft.provider), model = provider?.models.find(item => item.id === draft.model);
-    const invalidNumbers = settingFields.some(([key, , min, max]) => !Number.isFinite(draft[key]) || draft[key] < min || draft[key] > max || (key !== 'confidenceThreshold' && !Number.isInteger(draft[key])));
-    const invalid = busy || needsReload || !model || invalidNumbers || (needsChoice && !source);
+    const invalidFields = settingFields.filter(([key, , min, max]) => !Number.isFinite(draft[key]) || draft[key] < min || draft[key] > max || (key !== 'confidenceThreshold' && !Number.isInteger(draft[key])));
+    const validationId = React.useId();
+    const catalogIssue = needsChoice && !source ? '' : !providers.length ? '暂无可用服务商。'
+      : !draft.provider ? '尚未选择服务商。' : !provider ? '已选服务商不可用。'
+      : provider.error ? '模型目录读取失败。' : !provider.models.length ? '当前服务商没有可用模型。'
+      : !draft.model ? '尚未选择模型。' : !model ? '已选模型不可用。' : '';
+    const invalid = busy || needsReload || !model || Boolean(catalogIssue) || invalidFields.length > 0 || (needsChoice && !source);
+    const numberRow = ([key, label, min, max, step]) => h('label', { key, className: 'dsh-sg-settings-row' },
+      h('span', { className: 'dsh-sg-settings-label' }, label), h('span', { className: 'dsh-sg-settings-control dsh-sg-settings-number' },
+        h(nativeIcons.Input || 'input', { type: 'number', 'aria-label': label, 'aria-invalid': invalidFields.some(([name]) => name === key) || undefined,
+          'aria-describedby': invalidFields.some(([name]) => name === key) ? validationId : undefined,
+          min: key === 'cooldownMs' ? 1 : min, max: key === 'cooldownMs' ? 1440 : max, step: key === 'cooldownMs' ? 'any' : step,
+          value: key === 'cooldownMs' && draft[key] !== '' ? draft[key] / 60000 : draft[key], disabled: busy || (needsChoice && !source),
+          onChange: event => patch(key, event.target.value === '' ? '' : key === 'cooldownMs' ? Math.round(Number(event.target.value) * 60000) : Number(event.target.value)) })));
     return h('form', { className: 'dsh-sg-form', 'aria-label': '全局会话分组设置', onSubmit: event => { event.preventDefault(); if (!invalid) safely(() => onSave({ expectedRevision: revision, settings: sharedSettings(draft), confirmed: true })); } },
       needsChoice && h('div', { className: 'dsh-sg-form' },
-        h('label', { className: 'dsh-sg-field' }, '沿用配置', h(InlineChoice, { 'aria-label': '沿用配置', value: source, disabled: busy, onChange: event => {
+        h('div', { className: 'dsh-sg-field' }, '沿用配置', h(InlineChoice, { 'aria-label': '沿用配置', value: source, disabled: busy, onChange: event => {
           const value = event.target.value; setSource(value);
           const choice = choices.find(item => item.workspaceId === value);
           setEdits(settingsEdits(base, choice?.settings || base));
         }, options: [{ value: '', label: '请选择配置来源' }, ...choices.map(choice => ({ value: choice.workspaceId, label: `${choice.title || choice.workspaceId} · ${choice.settings.provider || '未选择服务商'} / ${choice.settings.model || '未选择模型'}` })), { value: '__custom__', label: '重新设置' }] }))),
-      h('label', { className: 'dsh-sg-field' }, '服务商', h(InlineChoice, { 'aria-label': '服务商', value: draft.provider, disabled: busy || (needsChoice && !source), onChange: event => change({ provider: event.target.value, model: '' }), options: [{ value: '', label: '请选择服务商' }, ...providers.map(item => ({ value: item.id, label: item.name || item.id }))] })),
-      h('label', { className: 'dsh-sg-field' }, '模型', h(InlineChoice, { 'aria-label': '模型', value: draft.model, disabled: busy || !provider || (needsChoice && !source), onChange: event => patch('model', event.target.value), options: [{ value: '', label: '请选择模型' }, ...(provider?.models || []).map(item => ({ value: item.id, label: item.name || item.id }))] })), 
-      h('div', { className: 'dsh-sg-settings-grid' }, settingFields.map(([key, label, min, max, step]) => h('label', { key, className: 'dsh-sg-field' }, label, h(nativeIcons.Input || 'input', { type: 'number', 'aria-label': label, min: key === 'cooldownMs' ? 1 : min, max: key === 'cooldownMs' ? 1440 : max, step: key === 'cooldownMs' ? 'any' : step, value: key === 'cooldownMs' && draft[key] !== '' ? draft[key] / 60000 : draft[key], disabled: busy || (needsChoice && !source), onChange: event => patch(key, event.target.value === '' ? '' : key === 'cooldownMs' ? Math.round(Number(event.target.value) * 60000) : Number(event.target.value)) })))),
+      h('div', { className: 'dsh-sg-settings-list' },
+        h('div', { className: 'dsh-sg-settings-row' }, h('span', { className: 'dsh-sg-settings-label' }, '服务商'), h('div', { className: 'dsh-sg-settings-control' }, h(InlineChoice, { 'aria-label': '服务商', value: draft.provider, disabled: busy || (needsChoice && !source), onChange: event => change({ provider: event.target.value, model: '' }), options: [{ value: '', label: '请选择服务商' }, ...providers.map(item => ({ value: item.id, label: item.name || item.id }))] }))),
+        h('div', { className: 'dsh-sg-settings-row' }, h('span', { className: 'dsh-sg-settings-label' }, '模型'), h('div', { className: 'dsh-sg-settings-control' }, h(InlineChoice, { 'aria-label': '模型', value: draft.model, disabled: busy || !provider?.models.length || Boolean(provider.error) || (needsChoice && !source), onChange: event => patch('model', event.target.value), options: [{ value: '', label: '请选择模型' }, ...(provider?.models || []).map(item => ({ value: item.id, label: item.name || item.id }))] }))),
+        numberRow(settingFields[0])),
+      catalogIssue && !needsReload && h('p', { className: provider?.error ? 'dsh-sg-error' : 'dsh-sg-note', role: provider?.error ? 'alert' : 'status' }, catalogIssue),
+      h('details', { className: 'dsh-sg-settings-advanced' }, h('summary', null, '高级选项'), h('div', { className: 'dsh-sg-settings-list' }, settingFields.slice(1).map(numberRow))),
+      invalidFields.length > 0 && h('p', { id: validationId, className: 'dsh-sg-error', role: 'alert' }, `请检查：${invalidFields.map(([, label]) => label).join('、')}。`),
       overlaps.length > 0 && h('div', { className: 'dsh-sg-note', role: 'status' }, overlaps.map(([key, { value }]) =>
         h('div', { key }, `${labelOf(key)}：最新 ${showValue(key, base[key])}；保留输入 ${showValue(key, value)}`))),
       h('div', { className: 'dsh-sg-footer' }, (Object.keys(edits).length > 0 || (needsChoice && source)) &&
         actionButton('放弃修改', { onClick: () => { setEdits({}); setSource(''); }, disabled: busy }),
         onReload && actionButton('重新加载设置', { onClick: onReload, disabled: busy }), actionButton('保存设置', { type: 'submit', variant: 'primary', disabled: Boolean(invalid) })));
   }
-  function SmartGroupsSettings({ smartGroupsApi }) {
+  function SmartGroupsSettings({ smartGroupsApi, settingsCss = SMART_GROUPS_CSS }) {
     const initial = { config: null, providers: [], loading: true, busy: false, needsReload: false, error: '', saved: false, version: 0 };
     const [state, setState] = React.useState(initial), owner = React.useRef(null), active = React.useRef(null), headingId = React.useId();
     const request = async payload => {
@@ -255,7 +302,7 @@ footer(onClose, '移动分组', busy));
       return () => { owner.current = null; active.current?.abort(); active.current = null; };
     }, [smartGroupsApi]);
     const message = { 'revision-conflict': '设置已在其他位置更新，请重新加载后核对。', 'global-settings-changed': '全局设置已更新，请重新加载后核对。', 'settings-changed': '全局设置正在更新，请重新加载后重试。', 'global-settings-choice-required': '请选择要沿用的全局配置。', 'global-group-limit': '分组数量上限低于现有工作区的分组数量，请提高上限。', 'model-required': '请选择可用的服务商和模型。' }[state.error] || '读取或保存设置未完成，请重新加载后重试。';
-    return h('section', { className: 'dsh-smart-groups dsh-sg-settings', 'aria-labelledby': headingId }, h('style', null, SMART_GROUPS_CSS),
+    return h('section', { className: 'dsh-smart-groups dsh-sg-settings', 'aria-labelledby': headingId }, h('style', null, settingsCss),
       h('h2', { id: headingId, className: 'dsh-sg-settings-title' }, '会话分组'),
       state.loading && h('p', { className: 'dsh-sg-note', role: 'status' }, '正在读取全局设置…'),
       state.error && h('p', { className: 'dsh-sg-error', role: 'alert' }, message),
@@ -288,18 +335,33 @@ footer(onClose, '移动分组', busy));
     React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
     const eligible = value => (value?.sessionIds || []).filter(id => !document.assignments[id]?.manualLock && (includeGrouped || !document.assignments[id]?.groupId));
     const [maxCalls, setMaxCalls] = React.useState(Math.min(50, initialPreview.limit, initialPreview.count)), [selected, setSelected] = React.useState(() => eligible(initialPreview).filter(id => !document.assignments[id]?.groupId));
+    const ticket = React.useRef(initialPreview), generation = React.useRef(0);
+    const reset = () => { ticket.current = null; setSelected([]); setPreview(null); setMaxCalls(0); };
+    const reload = () => {
+      if (busy || desiredScope.current !== scope || !mounted.current) return;
+      const attempt = ++generation.current;
+      scopeRef.current = scope; reset(); setLoadedScope(null);
+      safely(async () => {
+        try {
+          const result = await controller.execute('preview', { includeGrouped });
+          if (mounted.current && attempt === generation.current && desiredScope.current === scope && result.configRevision === configRevision) {
+            ticket.current = result; setPreview(result); setMaxCalls(Math.min(50, result.limit, result.count));
+          }
+        } finally {
+          // A failed or obsolete preview is not a pending request. The user can
+          // retry the current scope without resubmitting any model request.
+          if (mounted.current && attempt === generation.current && desiredScope.current === scope) setLoadedScope(scope);
+        }
+      });
+    };
     React.useEffect(() => {
       if (scopeRef.current === scope) return;
-      setSelected([]); setPreview(null);
-      if (busy) return; // A revision can arrive during another operation's post-write refresh.
-      scopeRef.current = scope;
-      safely(async () => {
-        const result = await controller.execute('preview', { includeGrouped });
-        if (mounted.current && desiredScope.current === scope && result.configRevision === configRevision) { setPreview(result); setLoadedScope(scope); setMaxCalls(Math.min(50, result.limit, result.count)); }
-      });
+      if (busy) { reset(); return; }
+      reload();
     }, [scope, controller, busy]);
-    const ids = eligible(preview), allowed = new Set(ids), selection = selected.filter(id => allowed.has(id));
-    const loading = loadedScope !== scope || !preview, limit = Math.min(50, preview?.limit ?? 0, preview?.count ?? 0);
+    const loading = loadedScope !== scope, unavailable = loading || !preview;
+    const ids = unavailable ? [] : eligible(preview), allowed = new Set(ids), selection = selected.filter(id => allowed.has(id));
+    const limit = Math.min(50, preview?.limit ?? 0, preview?.count ?? 0);
     const candidates = nodes.filter(node => allowed.has(node.id));
     const present = new Set(candidates.map(node => node.id));
     for (const id of ids) if (!present.has(id)) candidates.push({ id, title: '无标题会话' });
@@ -310,28 +372,41 @@ footer(onClose, '移动分组', busy));
     const renderGroup = group => group.count > 0 && h('div', { key: group.id, className: 'dsh-sg-selection-group', 'data-group-id': group.id },
       h(SelectionCheck, { label: `${group.name}（${group.count}）`, ids: descendants(group), selected: selection, onChange: change, disabled: loading || busy }),
       h('div', { className: 'dsh-sg-children' }, group.children.map(renderGroup), renderMembers(group)));
-    const invalid = busy || loading || !document.settings.provider || !document.settings.model || !selection.length || selection.length > maxCalls || !Number.isInteger(maxCalls) || maxCalls < 1 || maxCalls > limit;
-    return h('form', { className: 'dsh-sg-form', 'aria-label': '选择要整理的会话', onSubmit: event => { event.preventDefault(); if (!invalid) safely(async () => { const result = await controller.execute('classify', smartBatchRequest(preview, selection, maxCalls, includeGrouped)); onGenerated(result); }); } },
+    const invalid = busy || unavailable || !document.settings.provider || !document.settings.model || !selection.length || selection.length > maxCalls || !Number.isInteger(maxCalls) || maxCalls < 1 || maxCalls > limit;
+    const generate = event => {
+      event.preventDefault();
+      if (invalid || ticket.current !== preview || desiredScope.current !== scope || !mounted.current) return;
+      const payload = smartBatchRequest(preview, selection, maxCalls, includeGrouped);
+      // Any start attempt can consume the one-use Host reference, even if the
+      // response is lost. Never keep its selection or replay on refresh.
+      reset();
+      safely(async () => {
+        const result = await controller.execute('classify', payload);
+        if (mounted.current && desiredScope.current === scope) onGenerated(result);
+      });
+    };
+    return h('form', { className: 'dsh-sg-form', 'aria-label': '选择要整理的会话', onSubmit: generate },
       nativeIcons.Checkbox ? h(nativeIcons.Checkbox, { label: '包含已分组会话', checked: includeGrouped, disabled: busy, onChange: checked => { setIncludeGrouped(checked); setSelected([]); } }) : h('label', { className: 'dsh-sg-check' }, h('input', { type: 'checkbox', 'aria-label': '包含已分组会话', checked: includeGrouped, disabled: busy, onChange: event => { setIncludeGrouped(event.target.checked); setSelected([]); } }), '包含已分组会话'),
-      h('p', { className: 'dsh-sg-note', role: 'status' }, loading ? '正在获取可整理会话…' : `可选 ${ids.length} 个会话 · 已选择 ${selection.length} 个`),
+      h('p', { className: 'dsh-sg-note', role: 'status' }, loading ? '正在获取可整理会话…' : !preview ? (busy ? '正在提交…' : '预览不可用。') : `可选 ${ids.length} 个会话 · 已选择 ${selection.length} 个${preview.privacySkipped > 0 ? ` · 已按记忆权限跳过 ${preview.privacySkipped} 个` : ''}`),
       h('div', { className: 'dsh-sg-footer' }, button('全选', () => setSelected(ids), loading || busy || !ids.length), button('清空选择', () => setSelected([]), loading || busy || !selection.length)),
       h('div', { className: 'dsh-sg-list', 'aria-label': '可整理会话分组' }, !loading && tree.children.map(renderGroup), !loading && tree.sessions.length > 0 && h('div', { className: 'dsh-sg-selection-group', 'data-group-id': '__ungrouped__' }, h(SelectionCheck, { label: `未分组（${tree.sessions.length}）`, ids: tree.sessions.map(node => node.id), selected: selection, onChange: change, disabled: busy }), h('div', { className: 'dsh-sg-children' }, renderMembers(tree)))),
-      !loading && !ids.length && h('p', { className: 'dsh-sg-note' }, '没有可整理会话。'),
+      !loading && !preview && button('重新获取预览', reload, busy),
+      !unavailable && !ids.length && h('p', { className: 'dsh-sg-note' }, '没有可整理会话。'),
       h('label', { className: 'dsh-sg-field' }, '本次最多整理的会话数', h(nativeIcons.Input || 'input', { type: 'number', 'aria-label': '本次最多整理的会话数', min: limit > 0 ? 1 : 0, max: limit, value: maxCalls, disabled: loading || busy || !limit, onChange: event => setMaxCalls(Number(event.target.value)) })),
-      !loading && preview.limit === 0 && h('p', { className: 'dsh-sg-error', role: 'alert' }, '当前可用额度为零，暂时不能生成建议。'),
+      !unavailable && preview.limit === 0 && h('p', { className: 'dsh-sg-error', role: 'alert' }, '当前可用额度为零，暂时不能生成建议。'),
       selection.length > maxCalls && h('p', { className: 'dsh-sg-error', role: 'alert' }, `已选 ${selection.length} 个，超过本次上限 ${maxCalls} 个。请减少选择或提高上限。`),
       h('p', { className: 'dsh-sg-note' }, `服务商：${document.settings.provider || '未选择'}；模型：${document.settings.model || '未选择'}。本次可整理上限 ${limit} 个。`),
       footer(onClose, '生成分组建议', Boolean(invalid)));
   }
   const batchLabels = { preparing: '正在准备', queued: '排队中', running: '生成中', ready: '待核对', applying: '正在应用', applied: '已应用', skipped: '保持不变', failed: '失败，保持不变', error: '失败，保持不变', cancelled: '已停止', stale: '分组已变更，建议失效', expired: '建议已过期', discarded: '已放弃建议', 'needs-review': '不确定，保持不变' };
-  const batchReasons = { 'low-confidence': '置信度不足', 'session-locked': '会话已锁定', 'daily-limit': '已达今日额度', 'revision-conflict': '分组已更新', 'settings-changed': '全局分组设置已变更', 'global-settings-changed': '全局分组设置已变更', 'global-settings-choice-required': '需要选择全局分组配置', 'batch-expired': '建议已过期', 'empty-context': '没有足够的会话内容', 'no-dialogue': '没有可供整理的对话', 'model-required': '尚未选择模型', 'classification-failed': '生成建议失败', 'source-changed': '会话内容已变更', disabled: '自动分组已关闭', busy: '会话正在运行', ineligible: '会话暂不可整理', unchanged: '会话内容未变', cooldown: '等待整理冷却时间', cancelled: '用户停止', 'no-change': '无需调整' };
+  const batchReasons = { 'privacy-changed': '记忆权限已变更', 'privacy-off': '记忆权限未开启或不可用', 'empty-session': '当前记忆区间没有可整理的对话', 'low-confidence': '置信度不足', 'session-locked': '会话已锁定', 'daily-limit': '已达今日额度', 'revision-conflict': '分组已更新', 'settings-changed': '全局分组设置已变更', 'global-settings-changed': '全局分组设置已变更', 'global-settings-choice-required': '需要选择全局分组配置', 'batch-expired': '建议已过期', 'empty-context': '没有足够的会话内容', 'no-dialogue': '没有可供整理的对话', 'model-required': '尚未选择模型', 'classification-failed': '生成建议失败', 'source-changed': '会话内容已变更', disabled: '自动分组已关闭', busy: '会话正在运行', ineligible: '会话暂不可整理', unchanged: '会话内容未变', cooldown: '等待整理冷却时间', cancelled: '用户停止', 'no-change': '无需调整' };
   const displayPath = path => Array.isArray(path) ? path.join(' / ') || '未分组' : path || '未分组';
   function BatchProgress({ status = {}, nodes = [], controller, busy, onClose, onRestart }) {
     const batch = status.batch, titles = new Map(nodes.map(node => [node.id, node.title || '无标题会话']));
     if (!batch) return h('div', { className: 'dsh-sg-form' }, h('p', { className: 'dsh-sg-note', role: 'status' }, '正在读取分组建议状态…'), button('刷新进度', () => safely(controller.refresh), busy));
     const items = batch.items || [], running = ['preparing', 'running', 'queued', 'applying'].includes(batch.state), finished = items.filter(item => !['running', 'queued'].includes(item.status)).length;
     return h('div', { className: 'dsh-sg-form' },
-      h('p', { className: 'dsh-sg-note', role: 'status', 'aria-live': 'polite' }, `${batchLabels[batch.state] || batch.state} · ${finished} / ${items.length} 个会话`),
+      h('p', { className: 'dsh-sg-note', role: 'status', 'aria-live': 'polite' }, `${batch.reason === 'privacy-changed' ? '记忆权限已变更，建议失效' : batchLabels[batch.state] || batch.state} · ${finished} / ${items.length} 个会话`),
       h('div', { className: 'dsh-sg-review-list' }, items.map(item => h('div', { key: item.sessionId, className: 'dsh-sg-review-item' },
         h('strong', null, titles.get(item.sessionId) || '无标题会话'), h('span', { className: 'dsh-sg-note' }, ` · ${batchLabels[item.status] || item.status}`),
         h('p', { className: 'dsh-sg-note' }, `${displayPath(item.fromPath)} → ${['ready', 'applied'].includes(item.status) ? displayPath(item.toPath) : '保持原分组'}`),
@@ -348,7 +423,7 @@ footer(onClose, '移动分组', busy));
     const usage = status.usage || {}, labels = { queued: '排队中', running: '处理中', applied: '已应用', 'needs-review': '待确认', cancelled: '已取消', failed: '失败', skipped: '已跳过', deferred: '已延期' };
     return h('div', { className: 'dsh-sg-form' }, h('dl', { className: 'dsh-sg-usage' }, h('dt', null, '排队任务'), h('dd', null, status.queued || 0), h('dt', null, '今日调用（全局 UTC）'), h('dd', null, usage.calls || 0), h('dt', null, '已报告输入 / 输出用量'), h('dd', null, `${usage.inputTokens || 0} / ${usage.outputTokens || 0}`)),
       usage.unreportedCalls > 0 && h('p', { className: 'dsh-sg-note' }, `${usage.unreportedCalls} 次调用未报告用量。`),
-      h('div', { className: 'dsh-sg-list' }, (status.items || []).map((item, index) => h('p', { key: index, className: 'dsh-sg-note' }, `${labels[item.status] || '状态已更新'}${item.reason ? ' · ' + errorMessage(item.reason) : ''}`))),
+      h('div', { className: 'dsh-sg-list' }, (status.items || []).map((item, index) => h('p', { key: index, className: 'dsh-sg-note' }, `${labels[item.status] || '状态已更新'}${item.reason ? ' · ' + (batchReasons[item.reason] || errorMessage(item.reason)) : ''}`))),
       button('取消排队任务', () => safely(() => controller.execute('cancel')), busy || !(status.queued || status.running)));
   }
 

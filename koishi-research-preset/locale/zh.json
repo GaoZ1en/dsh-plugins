@@ -1,1 +1,6 @@
-{"meta":{"title":"research & manuscript","description":"科研及手稿写作，提供数学核验、精选技能与可追溯上下文。"}}
+{
+  "meta": {
+    "title": "研究与手稿",
+    "description": "研究与写作预设，可恢复检查点，按权限联动 Desk 记忆；研究目标复审默认关闭。"
+  }
+}

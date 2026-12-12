@@ -82,7 +82,7 @@ test('explicit profile merge retains current duplicate rules and variables', () 
   assert.equal(next.skipped, 1)
 })
 
-test('import reads only the explicit bounded file and never mutates preferences', async () => {
+test('import reads only the explicitly selected file and never mutates preferences', async () => {
   let selected = 0, imported = 0
   const parse = source => {
     try { const value = JSON.parse(source); return { profile: Array.isArray(value) ? { rules: value } : value } }
@@ -90,9 +90,6 @@ test('import reads only the explicit bounded file and never mutates preferences'
   }
   const dependencies = { readProfile: parse, importProfile: source => { imported++; assert.equal(source, 'obsidian data'); return { source: '[]', math: { concealEnabled: true }, summary: { fixture: 1 } } } }
   const file = content => ({ name: 'fixture.json', size: content.length, text: async () => { selected++; return content } })
-  const oversized = { ...file('unused'), size: 2 * 1024 * 1024 }
-  assert.ok((await denReadNoteSettingsImport(oversized, dependencies)).error)
-  assert.equal(selected, 0)
   const portable = await denReadNoteSettingsImport(file(JSON.stringify({ source: '[]', math: { concealEnabled: false } })), dependencies)
   assert.equal(portable.math.concealEnabled, false)
   assert.equal(imported, 0)

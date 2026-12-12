@@ -1,13 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { quickOpenKey, quickOpenScrollTop, quickOpenOutside } from '../src/quick-open-view.mjs'
+import { createQuickOpenView, quickOpenKey, quickOpenScrollTop, quickOpenOutside } from '../src/quick-open-view.mjs'
 import { createSessionQuickOpen } from '../src/quick-open.mjs'
 import { createComponentHarness, nodes } from '../../../tests/support/dialog-component.mjs'
-
-// Like the client factory, supply the fragment's React binding without a global browser.
-const source = readFileSync(new URL('../src/quick-open-view.mjs', import.meta.url), 'utf8')
-const factory = new Function('React', source.replace(/^export /gm, '') + '\nreturn createQuickOpenView')
 
 test('actual keyboard policy handles only plain list navigation, pick and dismiss', () => {
   assert.deepEqual(quickOpenKey({ key: 'ArrowUp' }), { type: 'move', direction: -1 })
@@ -63,7 +58,7 @@ function picker(t, onPick = () => {}) {
   const dialog = { open: false, showModal() { this.open = true }, close() { this.open = false },
     getBoundingClientRect: () => ({ left: 20, right: 100, top: 20, bottom: 100 }) }
   const { React, mount } = createComponentHarness()
-  const view = mount(factory(React)({ quickOpen }), { useSessions: select => select(catalog), useWorkspaces: select => select(workspaces), t: key => key }, tree => {
+  const view = mount(createQuickOpenView({ React, quickOpen }), { useSessions: select => select(catalog), useWorkspaces: select => select(workspaces), t: key => key }, tree => {
     one(tree, n => n.type === 'dialog').props.ref.current = dialog
     role(tree, 'combobox').props.ref.current = input; role(tree, 'listbox').props.ref.current = list
     nodes(tree, n => n.props.role === 'option').forEach((node, i) => node.props.ref({

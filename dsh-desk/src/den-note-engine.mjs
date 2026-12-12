@@ -23,9 +23,6 @@ export function denNoteRawOffset(project, position) {
   return position + project.offsets[lo][1]
 }
 
-// Keep source offsets and snippet scopes for every formula, but never hand an
-// arbitrarily large individual expression to the renderer.
-const DEN_NOTE_MATH_LIMIT = 3_000
 const denNoteMathTrigger = /^[ \t]*?(\$\$|\\\[)/u
 const denNoteTextToken = (kind, from, to, extra) => ({ kind, from, to, ...extra })
 function denNoteEscapedAt(text, position) {
@@ -45,10 +42,10 @@ function denNoteMathClose(line, from, delimiter, loose = false) {
 }
 
 function denNoteClosedMath(kind, source, from, to, bodyFrom, bodyTo, delta = 0) {
-  const latex = bodyTo - bodyFrom <= DEN_NOTE_MATH_LIMIT ? source.slice(bodyFrom, bodyTo) : undefined
-  if (kind === 'block' && latex !== undefined && !latex.trim()) return null
+  const latex = source.slice(bodyFrom, bodyTo)
+  if (kind === 'block' && !latex.trim()) return null
   return denNoteTextToken(kind, delta + from, delta + to, { bodyFrom: delta + bodyFrom, bodyTo: delta + bodyTo,
-    ...(latex === undefined ? {} : { latex }) })
+    latex })
 }
 
 function denNoteInline(line, base, math, protectedSpans) {
@@ -202,10 +199,6 @@ export function denNoteScan(text) {
 
 // The importer reads declarations, never evaluates JavaScript. Defaults have
 // a separate trusted catalogue; handler identifiers are not accepted here.
-const DEN_SNIPPET_SOURCE_LIMIT = 128 * 1024
-const DEN_SNIPPET_RULE_LIMIT = 512
-const DEN_SNIPPET_WINDOW = 128
-const DEN_SNIPPET_SELECTION_LIMIT = 4096
 const DEN_SNIPPET_FIELDS = new Set(['id', 'disabled', 'trigger', 'triggerAfter', 'replacement', 'options', 'flags', 'priority', 'description', 'triggerKey', 'language', 'excludedMacros', 'includedMacros', 'excludedEnvironments', 'includedPaths', 'context'])
 const DEN_SNIPPET_CONFIG_FIELDS = new Set(['defaults', 'disabled', 'variables', 'rules', 'macros', 'boundary', 'removeSnippetWhitespace', 'preferCustom'])
 const DEN_SNIPPET_EMPTY = Object.freeze([])
@@ -289,7 +282,6 @@ function denReadSnippetOptions(source, { obsidian = false, replacement, variable
     const result = []
     take('[')
     while (!accept(']')) {
-      if (result.length >= DEN_SNIPPET_RULE_LIMIT) fail('Too many items')
       result.push(value())
       if (!accept(',')) { take(']'); break }
     }
@@ -299,7 +291,6 @@ function denReadSnippetOptions(source, { obsidian = false, replacement, variable
     const fields = Object.create(null)
     take('{')
     while (!accept('}')) {
-      if (Object.keys(fields).length >= 64) fail('Too many declaration fields')
       spaces()
       const quoted = source[at] === '"' || source[at] === "'"
       const key = quoted ? readString() : /^[a-zA-Z_$][a-zA-Z0-9_$]*/u.exec(source.slice(at))?.[0]
@@ -328,36 +319,39 @@ function denReadSnippetOptions(source, { obsidian = false, replacement, variable
 }
 
 export function denReadNoteDeclarations(source, options) {
-  if (typeof source !== 'string' || source.length > DEN_SNIPPET_SOURCE_LIMIT || new TextEncoder().encode(source).length > DEN_SNIPPET_SOURCE_LIMIT) throw Error('Snippet data must be text of at most 128 KiB')
+  if (typeof source !== 'string') throw Error('Snippet data must be text')
   if (options?.variablesOnly && !source.trim()) return Object.create(null)
   return denReadSnippetOptions(source, options)
 }
 
-// Reviewable ReDoS envelope: a bounded suffix, max 8 nested unquantified
-// groups, only atom quantifiers, one variable-width atom per branch, at most
-// 256 total branch paths and 16 exact repetitions. No lookarounds, backrefs,
-// named/conditional groups, property escapes or inline flags. User text never
-// becomes regex syntax. The sticky flag avoids the engine's implicit scan.
-function denSafeSnippetRegex(pattern, flags, prefix = false) {
-  if (!pattern || pattern.length > 1024 || /[\r\n\u0000]/u.test(pattern)) throw Error('Invalid regular expression length')
+// User patterns stay in the reviewed ReDoS subset: no lookarounds, backrefs,
+// named/conditional groups, property escapes or inline flags. Only atoms can
+// be quantified, with a single variable-width atom per path. The pinned stock
+// patterns have separately reviewed syntax, used only with word-list variables.
+function denSafeSnippetRegex(pattern, flags, prefix = false, trusted = false) {
+  if (!pattern || (!trusted && pattern.length > 1024) || /[\r\n\u0000]/u.test(pattern)) throw Error('Invalid regular expression length')
   if (!/^[imsu]*$/u.test(flags) || new Set(flags).size !== flags.length) throw Error('Only i, m, s, u regex flags are supported')
+  const unicode = flags.includes('u'), sticky = flags + 'y'
   let at = 0, depth = 0, groups = 0
   const unsafe = () => { throw Error('Unsupported or potentially expensive regular expression') }
   function escaped(inClass) {
     const esc = pattern[at++]
-    const legacyIdentity = !flags.includes('u') && /^[A-Za-z]$/u.test(esc ?? '') && !'ckpP'.includes(esc)
+    const legacyIdentity = !unicode && /^[A-Za-z]$/u.test(esc ?? '') && !'ckpP'.includes(esc)
     if (!esc || (/[A-Za-z0-9]/u.test(esc) && !'dDsSwWbBfnrtvux'.includes(esc) && !legacyIdentity)) unsafe()
     if (esc === 'u' || esc === 'x') {
       const size = esc === 'u' ? 4 : 2
-      if (!new RegExp(`^[0-9a-f]{${size}}$`, 'i').test(pattern.slice(at, at + size))) unsafe()
+      const hex = pattern.slice(at, at + size)
+      if (hex.length !== size || !/^[0-9a-f]+$/iu.test(hex)) unsafe()
       at += size
+      if (unicode && !inClass && esc === 'u' && /^[dD][89a-bA-B]/u.test(hex) && /^\\u[dD][c-fC-F][0-9a-fA-F]{2}/u.test(pattern.slice(at, at + 6))) at += 6
     }
     return !inClass && 'bB'.includes(esc)
   }
   function branch() {
     let width = 0, variable = 0, paths = 1
+    const terms = []
     while (at < pattern.length && !')|'.includes(pattern[at])) {
-      const char = pattern[at++]
+      const from = at, char = pattern[at++]
       let atom = { width: 1, variable: 0, paths: 1 }, canQuantify = true
       if (char === '(') {
         if (++depth > 8) unsafe()
@@ -365,48 +359,106 @@ function denSafeSnippetRegex(pattern, flags, prefix = false) {
         else if (pattern[at] === '?' || ++groups > 8) unsafe()
         atom = alternation()
         if (pattern[at++] !== ')') unsafe()
-        depth--; canQuantify = false
-      } else if (char === '[') {
-        if (pattern[at] === '^') at++
-        const start = at
-        while (at < pattern.length && pattern[at] !== ']') { if (pattern[at++] === '\\') escaped(true) }
-        if (at === start || pattern[at++] !== ']') unsafe()
-      } else if (char === '\\') {
-        if (escaped(false)) { atom.width = 0; canQuantify = false }
-      } else if (char === '^' || char === '$') { atom.width = 0; canQuantify = false }
-      else if ('*+?]'.includes(char) || (char === '{' && /^\d/.test(pattern.slice(at)))) unsafe()
-      if (['?', '*', '+'].includes(pattern[at]) || (pattern[at] === '{' && /^\d/.test(pattern.slice(at + 1)))) {
+        depth--; canQuantify = trusted
+      } else {
+        if (char === '[') {
+          if (pattern[at] === '^') at++
+          const start = at
+          while (at < pattern.length && pattern[at] !== ']') { if (pattern[at++] === '\\') escaped(true) }
+          if (at === start || pattern[at++] !== ']') unsafe()
+        } else if (char === '\\') {
+          if (escaped(false)) { atom.width = 0; canQuantify = false }
+        } else if (char === '^' || char === '$') { atom.width = 0; canQuantify = false }
+        else if ('*+?]'.includes(char) || (char === '{' && /\d/u.test(pattern[at] ?? ''))) unsafe()
+        else if (unicode && pattern.codePointAt(from) > 0xffff) at++
+        atom.source = pattern.slice(from, at)
+      }
+      let min = 1, max = 1
+      if (['?', '*', '+'].includes(pattern[at]) || (pattern[at] === '{' && /\d/u.test(pattern[at + 1] ?? ''))) {
         if (!canQuantify) unsafe()
         const q = pattern[at++]
         if (q === '{') {
           const count = /^(\d{1,2})(?:,(\d{0,2}))?\}/u.exec(pattern.slice(at))
           if (!count) unsafe()
-          const min = Number(count[1]), max = count[2] === undefined ? min : count[2] === '' ? Infinity : Number(count[2])
+          min = Number(count[1]); max = count[2] === undefined ? min : count[2] === '' ? Infinity : Number(count[2])
           if (min > 16 || max < min || (max !== Infinity && max > 16)) unsafe()
-          atom.width = min; atom.variable = Number(min !== max); at += count[0].length
-        } else { atom.width = q === '+' ? 1 : 0; atom.variable = 1 }
+          at += count[0].length
+        } else { min = q === '+' ? 1 : 0; max = q === '?' ? 1 : Infinity }
         if (pattern[at] === '?') at++
       }
-      width += atom.width; variable += atom.variable; paths *= atom.paths
-      if (variable > 1 || paths > 256) unsafe()
+      width += atom.width * min; variable += atom.variable + Number(min !== max); paths *= atom.paths
+      if (!trusted && (variable > 1 || paths > 256)) unsafe()
+      terms.push({ atom, min, max })
     }
-    return { width, variable, paths }
+    return { width, variable, paths, terms }
   }
   function alternation() {
-    const result = branch()
+    const first = branch(), result = { width: first.width, variable: first.variable, paths: first.paths, branches: [first.terms] }
     while (pattern[at] === '|') {
       at++
       const next = branch()
       result.width = Math.min(result.width, next.width)
       result.variable = Math.max(result.variable, next.variable)
       result.paths += next.paths
-      if (result.paths > 256) unsafe()
+      if (!trusted && result.paths > 256) unsafe()
+      result.branches.push(next.terms)
     }
     return result
   }
-  if (alternation().width < 1 || at !== pattern.length) unsafe()
-  try { return new RegExp(`(?:${pattern})${prefix ? '' : '(?![\\s\\S])'}`, flags + 'y') }
-  catch { throw Error('Invalid regular expression') }
+  const syntax = alternation()
+  if (syntax.width < 1 || at !== pattern.length) unsafe()
+  try {
+    const re = new RegExp(`(?:${pattern})${prefix ? '' : '(?![\\s\\S])'}`, sticky)
+    if (prefix) return text => { re.lastIndex = 0; return re.exec(text)?.[0]?.length }
+
+    // Find viable starts by walking the pattern backwards from the cursor.
+    // The frontier contains each compiled state at most once per offset;
+    // trying native sticky matches at every start can take quadratic time on
+    // an otherwise valid /a+b/-like suffix search. A single native match at
+    // the earliest start preserves JS alternation, greediness, and captures.
+    const accept = { edges: [] }
+    const state = (...edges) => ({ edges })
+    const atoms = new Map()
+    function connect(atom, out) {
+      if (atom.branches) return state(...atom.branches.map(terms => ({ out: sequence(terms, out) })))
+      let test = atoms.get(atom.source)
+      if (!test) { test = new RegExp(`(?:${atom.source})`, sticky); atoms.set(atom.source, test) }
+      return state({ test, zero: atom.width === 0, out })
+    }
+    function sequence(terms, out) {
+      for (const { atom, min, max } of terms) {
+        if (max === Infinity) {
+          const loop = state({ out })
+          loop.edges.push({ out: connect(atom, loop) }); out = loop
+        } else for (let i = min; i < max; i++) out = state({ out }, { out: connect(atom, out) })
+        for (let i = 0; i < min; i++) out = connect(atom, out)
+      }
+      return out
+    }
+    const entry = connect(syntax, accept)
+    const splitsSurrogate = (text, n) => text.charCodeAt(n) >= 0xdc00 && text.charCodeAt(n) <= 0xdfff
+      && text.charCodeAt(n - 1) >= 0xd800 && text.charCodeAt(n - 1) <= 0xdbff
+    return text => {
+      let earliest = -1, current = new Set([entry]), pending = new Set(), spare = new Set()
+      for (let end = text.length; end >= 0 && (current.size || pending.size); end--) {
+        const previous = end - (unicode && splitsSurrogate(text, end - 1) ? 2 : 1)
+        for (const node of current) {
+          if (node === accept && !splitsSurrogate(text, end)) earliest = end
+          for (const { test, zero, out } of node.edges) {
+            if (!test) { current.add(out); continue }
+            const start = zero ? end : previous
+            if (start < 0) continue
+            test.lastIndex = start
+            if (test.test(text) && test.lastIndex === end) (zero ? current : start === end - 1 ? pending : spare).add(out)
+          }
+        }
+        current.clear(); [current, pending, spare] = [pending, spare, current]
+      }
+      if (earliest < 0) return null
+      re.lastIndex = earliest
+      return re.exec(text)
+    }
+  } catch { throw Error('Invalid regular expression') }
 }
 
 function denReadSnippetReplacement(value) {
@@ -444,11 +496,19 @@ function denReadSnippetReplacement(value) {
     plain += value[at++]
   }
   flush()
-  if (parts.filter(part => part.stop !== undefined).length > 32) throw Error('Too many tabstops')
   return parts
 }
 
-const DEN_SUITE_PREFIXES = new Set(DEN_SUITE_MACROS.flatMap(macro => Array.from({ length: Math.max(0, macro.length - 1) }, (_, i) => macro.slice(0, i + 2))))
+const DEN_SUITE_MACRO_NAMES = [...DEN_SUITE_MACROS].sort()
+function denSuiteMacroPrefix(names, prefix) {
+  let lo = 0, hi = names.length
+  while (lo < hi) {
+    const mid = lo + Math.floor((hi - lo) / 2)
+    if (names[mid] < prefix) lo = mid + 1
+    else hi = mid
+  }
+  return names[lo]?.startsWith(prefix) ?? false
+}
 const DEN_SUITE_REGEX_SOURCE = /\$\{[A-Z_][A-Z_0-9]*\}/gu
 // User variables that contain words only need no native regex privileges.
 const denSuiteVariableWords = value => typeof value === 'string' && /^(?:[A-Za-z]+(?:\|[A-Za-z]+){0,79}|\(\?:[A-Za-z]+(?:\|[A-Za-z]+){0,79}\))$/u.test(value)
@@ -459,13 +519,13 @@ const denSuiteOrder = (a, b) => b.priority - a.priority || b.triggerLength - a.t
 const denSuiteStrings = (value, hint, pattern) => {
   if (value === undefined) return DEN_SNIPPET_EMPTY
   const list = typeof value === 'string' ? [value] : value
-  if (!Array.isArray(list) || list.length > 256 || list.some(s => typeof s !== 'string' || !pattern.test(s))) throw Error('Invalid ' + hint)
+  if (!Array.isArray(list) || list.some(s => typeof s !== 'string' || !pattern.test(s))) throw Error('Invalid ' + hint)
   return Object.freeze(list.slice())
 }
 const denSuiteName = /^(?:\\?[A-Za-z]+\*?)(?::[1-9][0-9]?)?$/u
 function denSuiteMacroScope(value, hint) {
   const list = typeof value === 'string' ? [value] : value ?? []
-  if (!Array.isArray(list) || list.length > 64) throw Error('Invalid ' + hint)
+  if (!Array.isArray(list)) throw Error('Invalid ' + hint)
   return Object.freeze(list.map(entry => {
     if (typeof entry === 'string' && denSuiteName.test(entry)) {
       const [name, argument] = entry.replace(/^\\/u, '').split(':')
@@ -473,15 +533,16 @@ function denSuiteMacroScope(value, hint) {
     }
     if (entry && typeof entry === 'object' && !Array.isArray(entry) && Object.keys(entry).every(k => ['name', 'args'].includes(k)) &&
       typeof entry.name === 'string' && /^\\?[A-Za-z]+\*?$/u.test(entry.name) && Array.isArray(entry.args) &&
-      entry.args.length <= 12 && entry.args.every(n => Number.isInteger(n) && n >= 1 && n <= 99)) {
+      entry.args.every(n => Number.isInteger(n) && n >= 1 && n <= 99)) {
       return Object.freeze({ name: entry.name.replace(/^\\/u, ''), args: Object.freeze(entry.args.slice()) })
     }
     throw Error('Invalid ' + hint + ' macro scope')
   }))
 }
 function denSuitePathMatch(pattern, path) {
-  // Segment glob with bounded memoized states. No regex interpretation of paths.
-  if (typeof path !== 'string' || path.length > 512 || !pattern) return false
+  // Match path segments without recursive glob expansion or interpreting
+  // user paths as regex. A ** can absorb one more segment at each retry.
+  if (typeof path !== 'string' || !pattern) return false
   const p = pattern.split('/'), v = path.replaceAll('\\', '/').split('/')
   function segmentMatch(a, b) {
     let i = 0, j = 0, star = -1, retry = 0
@@ -494,33 +555,33 @@ function denSuitePathMatch(pattern, path) {
     while (a[j] === '*') j++
     return j === a.length
   }
-  const memo = new Map()
-  const loop = (a, b) => {
-    const id = a * (v.length + 1) + b
-    if (memo.has(id)) return memo.get(id)
-    const yes = a === p.length ? b === v.length : p[a] === '**'
-      ? loop(a + 1, b) || (b < v.length && loop(a, b + 1)) : b < v.length && segmentMatch(p[a], v[b]) && loop(a + 1, b + 1)
-    memo.set(id, yes)
-    return yes
+  let i = 0, j = 0, star = -1, retry = 0
+  while (i < v.length) {
+    if (p[j] === '**') { star = j++; retry = i }
+    else if (j < p.length && segmentMatch(p[j], v[i])) { i++; j++ }
+    else if (star >= 0) { j = star + 1; i = ++retry }
+    else return false
   }
-  return loop(0, 0)
+  while (p[j] === '**') j++
+  return j === p.length
 }
+
 function denSuiteVariables(input = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('Variables must be a record of strings')
   const merged = Object.assign(Object.create(null), DEN_SUITE_VARIABLES)
   for (const [key, value] of Object.entries(input)) {
     const name = key.startsWith('${') ? key : '${' + key + '}'
-    if (!/^\$\{[A-Z_][A-Z_0-9]{0,31}\}$/u.test(name) || typeof value !== 'string' || value.length > 512 || /[\u0000\r\n]/u.test(value)) throw Error('Invalid snippet variable: ' + key)
+    if (!/^\$\{[A-Z_][A-Z_0-9]*\}$/u.test(name) || typeof value !== 'string' || /[\u0000\r\n]/u.test(value)) throw Error('Invalid snippet variable: ' + key)
     merged[name] = value
   }
   return Object.freeze(merged)
 }
 function denSuiteReplacement(value) {
-  if (typeof value === 'string' && value.length <= 4096 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)) return denReadSnippetReplacement(value)
-  if (!Array.isArray(value) || value.length > 64) throw Error('Replacement must be bounded text or replacement nodes')
+  if (typeof value === 'string' && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)) return denReadSnippetReplacement(value)
+  if (!Array.isArray(value)) throw Error('Replacement must be text or replacement nodes')
   return value.map(node => {
     if (!node || typeof node !== 'object' || Array.isArray(node)) throw Error('Invalid replacement node')
-    const literal = s => typeof s === 'string' && s.length <= 4096 && !/[\u0000\u007f]/u.test(s)
+    const literal = s => typeof s === 'string' && !/[\u0000\u007f]/u.test(s)
     if (Object.keys(node).every(k => ['text'].includes(k)) && literal(node.text)) return { text: node.text }
     if (Object.keys(node).every(k => ['tabstop', 'text'].includes(k)) && Number.isInteger(node.tabstop) && node.tabstop >= 0 && node.tabstop < 100 && literal(node.text ?? '')) return { stop: node.tabstop, value: node.text ?? '' }
     if (Object.keys(node).every(k => ['capture', 'default'].includes(k)) && (Number.isInteger(node.capture) && node.capture >= 0 && node.capture < 100 || typeof node.capture === 'string' && /^(?:[A-Za-z_][A-Za-z_0-9]*|\$\{VISUAL(?:_ORIGINAL)?\})$/u.test(node.capture)) && literal(node.default ?? '')) return { capture: node.capture, fallback: node.default ?? '' }
@@ -531,14 +592,14 @@ function denSuiteReplacement(value) {
 function denSuiteRule(row, index, options) {
   const { stock, trustedTrigger = stock, variables, boundary, removeSnippetWhitespace, macroPrefixes, preferCustom = false } = options
   const { trigger = '', replacement, priority = 0, options: flagsText = '', description, flags = '', triggerKey = '', language = '' } = row
-  if (!Number.isSafeInteger(priority) || Math.abs(priority) > 10000) throw Error('Priority must be an integer from -10000 to 10000')
+  if (!Number.isSafeInteger(priority)) throw Error('Priority must be a safe integer')
   if (typeof flagsText !== 'string' || !/^[tmMnArvwTcCU]*$/u.test(flagsText) || new Set(flagsText).size !== flagsText.length) throw Error('Supported options: t m M n T c C A r v w U')
-  if (description !== undefined && (typeof description !== 'string' || description.length > 240)) throw Error('Invalid snippet description')
-  if (typeof flags !== 'string' || typeof triggerKey !== 'string' || (triggerKey && !/^(?:(?:Mod|Ctrl|Alt|Shift|Meta)-)*(?:[a-z0-9]|Tab|Space|Enter|Arrow(?:Right|Left|Up|Down)|F(?:[1-9]|1[0-2]))$/iu.test(triggerKey)) || typeof language !== 'string' || language.length > 48) throw Error('Invalid flags, triggerKey or language')
-  if (row.id !== undefined && (typeof row.id !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/u.test(row.id))) throw Error('Invalid snippet ID')
+  if (description !== undefined && typeof description !== 'string') throw Error('Invalid snippet description')
+  if (typeof flags !== 'string' || typeof triggerKey !== 'string' || (triggerKey && !/^(?:(?:Mod|Ctrl|Alt|Shift|Meta)-)*(?:[a-z0-9]|Tab|Space|Enter|Arrow(?:Right|Left|Up|Down)|F(?:[1-9]|1[0-2]))$/iu.test(triggerKey)) || typeof language !== 'string') throw Error('Invalid flags, triggerKey or language')
+  if (row.id !== undefined && (typeof row.id !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_-]*$/u.test(row.id))) throw Error('Invalid snippet ID')
   const regex = flagsText.includes('r') || !!trigger && typeof trigger === 'object'
   const raw = typeof trigger === 'string' ? trigger : trigger?.pattern
-  if (typeof raw !== 'string' || (!raw && !triggerKey) || raw.length > 256 || /[\r\n\u0000]/u.test(raw) || (!regex && flags)) throw Error('Invalid snippet trigger')
+  if (typeof raw !== 'string' || (!raw && !triggerKey) || /[\r\n\u0000]/u.test(raw) || (!regex && flags)) throw Error('Invalid snippet trigger')
   const expand = (input, fallback) => input.replace(DEN_SUITE_REGEX_SOURCE, name => variables[name] ?? fallback[name] ?? name)
   let pattern = expand(raw, {})
   const stockTrusted = trustedTrigger && [...raw.matchAll(DEN_SUITE_REGEX_SOURCE)].every(([name]) => variables[name] === DEN_SUITE_VARIABLES[name]
@@ -548,11 +609,11 @@ function denSuiteRule(row, index, options) {
   if (visual && (regex || (!triggerKey && Array.from(pattern).length !== 1))) throw Error('Visual snippets need a character or key binding and cannot be regex')
   if (regex && typeof trigger !== 'string' && trigger.flags && flags) throw Error('Use either a regex literal flag or the flags field')
   const regFlags = flags || trigger.flags || ''
-  // Only reviewed pinned pattern text gets native matching; overriding one of its
-  // variables sends the entire result through the strict bounded custom checker.
-  const test = regex ? (stockTrusted ? new RegExp(`(?:${pattern})(?![\\s\\S])`, regFlags + 'y') : denSafeSnippetRegex(pattern, regFlags)) : null
+  // Only reviewed pinned pattern text and plain word-list substitutions can
+  // use the stock syntax; other substitutions go through the custom checker.
+  const test = regex ? denSafeSnippetRegex(pattern, regFlags, false, stockTrusted) : null
   const after = row.triggerAfter === undefined ? undefined : typeof row.triggerAfter === 'string' ? row.triggerAfter : row.triggerAfter?.pattern
-  if (row.triggerAfter !== undefined && (typeof after !== 'string' || after.length > 256 || /[\r\n\u0000]/u.test(after) || visual
+  if (row.triggerAfter !== undefined && (typeof after !== 'string' || /[\r\n\u0000]/u.test(after) || visual
     || (typeof row.triggerAfter !== 'string' && !regex))) throw Error('Invalid triggerAfter')
   const afterPattern = after === undefined ? undefined : expand(after, {})
   const afterTest = regex && afterPattern ? denSafeSnippetRegex(afterPattern, row.triggerAfter?.flags || regFlags, true) : null
@@ -560,17 +621,17 @@ function denSuiteRule(row, index, options) {
   const ruleset = {
     index, stock, preferCustom, id: row.id, raw, priority, description, triggerLength: pattern.length,
     scopes, visual, auto: flagsText.includes('A'), word: flagsText.includes('w'), skipUndo: flagsText.includes('U'),
-    trigger: regex ? null : pattern, test: test ? (text, at) => { test.lastIndex = at; return test.exec(text) } : null,
-    triggerKey, language, afterPattern, afterTest: afterTest ? text => { afterTest.lastIndex = 0; return afterTest.exec(text)?.[0]?.length } : null,
+    trigger: regex ? null : pattern, test,
+    triggerKey, language, afterPattern, afterTest,
     excludedMacros: denSuiteMacroScope(row.excludedMacros, 'excludedMacros'),
     includedMacros: denSuiteMacroScope(row.includedMacros, 'includedMacros'),
-    excludedEnvironments: denSuiteStrings(row.excludedEnvironments, 'excludedEnvironments', /^[A-Za-z][A-Za-z0-9*_-]{0,63}$/u),
-    includedPaths: denSuiteStrings(row.includedPaths, 'includedPaths', /^[^\u0000\r\n]{1,256}$/u),
+    excludedEnvironments: denSuiteStrings(row.excludedEnvironments, 'excludedEnvironments', /^[A-Za-z][A-Za-z0-9*_-]*$/u),
+    includedPaths: denSuiteStrings(row.includedPaths, 'includedPaths', /^[^\u0000\r\n]+$/u),
     context: row.context, boundary, removeSnippetWhitespace, macroPrefixes, variables,
     parts: Object.freeze(compiledParts.map(Object.freeze)), handler: stock ? row.handler : undefined,
   }
   if (row.context !== undefined && (!row.context || typeof row.context !== 'object' || Array.isArray(row.context) || Object.keys(row.context).some(k => !['environment', 'macro', 'lineStart', 'lineEnd'].includes(k)) ||
-    Object.entries(row.context).some(([k, v]) => ['lineStart', 'lineEnd'].includes(k) ? typeof v !== 'boolean' : typeof v !== 'string' || !/^[a-zA-Z][a-zA-Z0-9*_-]{0,63}$/u.test(v)))) throw Error('Invalid scoped context predicate')
+    Object.entries(row.context).some(([k, v]) => ['lineStart', 'lineEnd'].includes(k) ? typeof v !== 'boolean' : typeof v !== 'string' || !/^[a-zA-Z][a-zA-Z0-9*_-]*$/u.test(v)))) throw Error('Invalid scoped context predicate')
   return Object.freeze(ruleset)
 }
 const denSuiteStockById = new Map(DEN_SUITE_DEFAULTS.map(row => [row.id, row]))
@@ -584,7 +645,7 @@ export function denNoteReplacementDefault(row) {
 let denSuiteStock
 export function denDefaultNoteSnippets() {
   if (!denSuiteStock) {
-    const options = { stock: true, variables: DEN_SUITE_VARIABLES, boundary: DEN_SUITE_BOUNDARY, macroPrefixes: DEN_SUITE_PREFIXES, removeSnippetWhitespace: true }
+    const options = { stock: true, variables: DEN_SUITE_VARIABLES, boundary: DEN_SUITE_BOUNDARY, macroPrefixes: DEN_SUITE_MACRO_NAMES, removeSnippetWhitespace: true }
     denSuiteStock = Object.freeze(DEN_SUITE_DEFAULTS.map((row, index) => denSuiteRule(row, index, options)).sort(denSuiteOrder))
   }
   return denSuiteStock
@@ -598,11 +659,11 @@ export function denCompileNoteSnippets(source) {
   try {
     const config = denReadNoteDeclarations(source)
     if (config.defaults !== undefined && typeof config.defaults !== 'boolean') throw Error('defaults must be a boolean')
-    const disabled = new Set(denSuiteStrings(config.disabled, 'disabled', /^[^\u0000\r\n]{1,256}$/u))
-    const macros = denSuiteStrings(config.macros, 'macros', /^\\[a-zA-Z]{1,64}$/u)
-    const macroPrefixes = macros.length ? new Set([...DEN_SUITE_PREFIXES, ...macros.flatMap(macro => Array.from({length: macro.length - 1}, (_, i) => macro.slice(0, i + 2)))]) : DEN_SUITE_PREFIXES
+    const disabled = new Set(denSuiteStrings(config.disabled, 'disabled', /^[^\u0000\r\n]+$/u))
+    const macros = denSuiteStrings(config.macros, 'macros', /^\\[a-zA-Z]+$/u)
+    const macroPrefixes = macros.length ? [...DEN_SUITE_MACRO_NAMES, ...macros].sort() : DEN_SUITE_MACRO_NAMES
     const boundary = config.boundary ?? DEN_SUITE_BOUNDARY
-    if (typeof boundary !== 'string' || boundary.length > 128 || /[\u0000]/u.test(boundary)) throw Error('Invalid word delimiters')
+    if (typeof boundary !== 'string' || /[\u0000]/u.test(boundary)) throw Error('Invalid word delimiters')
     const variables = denSuiteVariables(config.variables)
     const removeSnippetWhitespace = config.removeSnippetWhitespace ?? true
     if (typeof removeSnippetWhitespace !== 'boolean') throw Error('removeSnippetWhitespace must be a boolean')
@@ -637,7 +698,7 @@ export function denCompileNoteSnippets(source) {
     if (config.defaults !== false) {
       const defaults = !preferCustom && !config.variables && !config.macros && config.boundary === undefined && config.removeSnippetWhitespace === undefined
         ? denDefaultNoteSnippets() : DEN_SUITE_DEFAULTS.map((row, i) => denSuiteRule(row, i, { ...options, stock: true }))
-      rules.push(...defaults.filter(rule => !disabled.has(rule.id) && !disabled.has(rule.raw)))
+      for (const rule of defaults) if (!disabled.has(rule.id) && !disabled.has(rule.raw)) rules.push(rule)
     }
     return { rules: Object.freeze(rules.sort((a, b) => (preferCustom ? Number(a.stock) - Number(b.stock) : 0) || denSuiteOrder(a, b))), variables, error: null }
   } catch (error) {
@@ -661,7 +722,6 @@ function denNoteSnippetContent(rule, parts, captures, context, selected = { orig
     const value = part.stop !== undefined ? part.value : part.text ?? (part.visual ? selected.parsed : part.originalVisual ? selected.original : part.identity !== undefined
       ? denSuiteIdentity(Math.min(9, Number(denSuiteCapture(captures, part.identity, selected)) || 0)) : denSuiteCapture(captures, part.capture, selected) ?? part.fallback ?? '')
     text += value.replace(/\r\n?/g, '\n')
-    if (text.length > 8192) return null
     if (part.stop !== undefined) {
       const ranges = stops.get(part.stop) ?? []
       ranges.push({ from: start, to: text.length })
@@ -674,25 +734,37 @@ function denNoteSnippetContent(rule, parts, captures, context, selected = { orig
 }
 
 function denSuiteContextStack(text, from, to) {
-  const stack = [], braces = []
-  let pending = null
-  // Bound lookahead as well as the loop. Unclosed `[`/comments cannot search
-  // through the rest of the document for a bracket/newline outside this window.
-  text = text.slice(Math.max(from, to - 8192), to)
-  to = text.length
-  for (let at = 0; at < to;) {
-    if (text[at] === '%') { const end = text.indexOf('\n', at + 1); at = end < 0 || end > to ? to : end + 1; continue }
-    const ch = text[at]
+  // Scan from the actual math opener, or an exclusion that started on an
+  // earlier line can silently disappear. Store active frames in source order
+  // with O(1) removal even when malformed braces/environments are interleaved.
+  const braces = [], environments = new Map(), root = {}
+  let last = root, pending = null, bracket = -2
+  const push = frame => { frame.prev = last; last.next = frame; last = frame }
+  const remove = frame => {
+    frame.prev.next = frame.next
+    if (frame.next) frame.next.prev = frame.prev
+    else last = frame.prev
+  }
+  const commandAt = /[a-zA-Z]+\*?/uy, environmentAt = /\s*\{([a-zA-Z][a-zA-Z*0-9_-]*)\}/uy
+  const prefix = text.slice(0, to)
+  for (let at = Math.max(0, from); at < to;) {
+    const ch = prefix[at]
+    if (ch === '%') { const end = prefix.indexOf('\n', at + 1); at = end < 0 ? to : end + 1; continue }
     if (ch === '\\') {
-      const command = /^[a-zA-Z]+\*?/u.exec(text.slice(at + 1, Math.min(to, at + 74)))?.[0]
+      commandAt.lastIndex = at + 1
+      const command = commandAt.exec(prefix)?.[0]
       if (!command) { at += 2; pending = null; continue }
       const next = at + 1 + command.length
       if (command === 'begin' || command === 'end') {
-        const env = /^\s*\{([a-zA-Z][a-zA-Z*0-9_-]*)\}/u.exec(text.slice(next, Math.min(to, next + 90)))
+        environmentAt.lastIndex = next
+        const env = environmentAt.exec(prefix)
         if (env) {
-          if (command === 'begin') stack.push({ kind: 'environment', name: env[1] })
-          else { const open = stack.findLastIndex(frame => frame.kind === 'environment' && frame.name === env[1]); if (open !== -1) stack.splice(open, 1) }
-          pending = null; at = next + env[0].length; continue
+          const name = env[1], open = environments.get(name) ?? []
+          if (command === 'begin') {
+            const frame = { kind: 'environment', name }
+            push(frame); open.push(frame); environments.set(name, open)
+          } else if (open.length) remove(open.pop())
+          pending = null; at = environmentAt.lastIndex; continue
         }
       }
       pending = { name: command, arg: 0 }
@@ -701,19 +773,21 @@ function denSuiteContextStack(text, from, to) {
     if (ch === '{') {
       const frame = pending ? { kind: 'macro', name: pending.name, arg: pending.arg + 1 } : null
       braces.push(frame)
-      if (frame) stack.push(frame)
+      if (frame) push(frame)
       pending = null
     } else if (ch === '}') {
       const frame = braces.pop()
-      if (frame) { const i = stack.indexOf(frame); if (i !== -1) stack.splice(i, 1); pending = frame }
-      else pending = null
+      if (frame) remove(frame)
+      pending = frame ?? null
     } else if (ch === '[' && pending) {
-      const end = text.indexOf(']', at + 1)
-      if (end >= 0 && end < to) { at = end + 1; continue }
+      if (bracket !== -1 && bracket <= at) bracket = prefix.indexOf(']', at + 1)
+      if (bracket !== -1) { at = bracket + 1; continue }
       pending = null
     } else if (!/\s/u.test(ch)) pending = null
     at++
   }
+  const stack = []
+  for (let frame = root.next; frame; frame = frame.next) stack.push({ kind: frame.kind, name: frame.name, arg: frame.arg })
   return stack
 }
 // Scanner arrays are document-ordered and internally disjoint. Looking at the
@@ -769,8 +843,8 @@ function denSuiteWordBoundary(rule, text, from, to) {
 function denSuiteHandler(rule, match, text, from, to) {
   switch (rule.handler) {
     case 'identity': return denSuiteIdentity(Number(match[1]))
-    case 'knownMacro': return rule.macroPrefixes.has(match[0]) ? match[0] : null
-    case 'spaceAfterMacro': return rule.macroPrefixes.has(match[0]) ? null : match[0].slice(0, -1) + ' ' + match[0].at(-1)
+    case 'knownMacro': return denSuiteMacroPrefix(rule.macroPrefixes, match[0]) ? match[0] : null
+    case 'spaceAfterMacro': return denSuiteMacroPrefix(rule.macroPrefixes, match[0]) ? null : match[0].slice(0, -1) + ' ' + match[0].at(-1)
     case 'letterSubscript': {
       const [, slash, name, digit] = match
       if (!slash) return `${name}_{${digit}}`
@@ -798,27 +872,53 @@ function denSuiteDefaultMode(rule, mode, key) {
   if (mode === 'key') return !!rule.triggerKey && rule.triggerKey.toLowerCase() === key?.toLowerCase()
   return mode === 'auto' ? rule.auto : !rule.triggerKey && !rule.auto
 }
+// Candidate lengths for a stock trigger shadowed by a personal literal. The
+// longest matching prefix is found in one pass, and its borders give all the
+// other candidates without repeatedly slicing and comparing long strings.
+function* denSuitePartialLengths(pattern, text, minimum) {
+  const size = Math.min(pattern.length, text.length)
+  if (size < minimum) return
+  const borders = new Uint32Array(size)
+  for (let i = 1, match = 0; i < size; i++) {
+    while (match && pattern[i] !== pattern[match]) match = borders[match - 1]
+    if (pattern[i] === pattern[match]) match++
+    borders[i] = match
+  }
+  let match = 0
+  for (let i = text.length - size; i < text.length; i++) {
+    while (match && text[i] !== pattern[match]) match = borders[match - 1]
+    if (text[i] === pattern[match]) match++
+  }
+  for (; match >= minimum; match = borders[match - 1]) yield match
+}
+
 export function denNoteSnippetAt(text, cursor, scope, { rules, mode = 'manual', path, key } = {}) {
   if (Array.isArray(rules) && !rules.length) return null
   scope ??= denNoteScan(text)
   const context = denNoteSnippetContext(text, cursor, cursor, scope)
   if (!context) return null
   const { start: lineStart, end: lineEnd } = denNoteLinesAt(text, cursor)
-  const start = Math.max(context.start, lineStart - 1, cursor - DEN_SNIPPET_WINDOW)
+  const start = Math.max(context.start, lineStart - 1)
   const lookback = text.slice(start, cursor)
-  const after = text.slice(cursor, Math.min(lineEnd, cursor + DEN_SNIPPET_WINDOW))
+  const after = text.slice(cursor, lineEnd)
+  let edges
+  const lineFlags = (from, to) => {
+    if (!edges) {
+      const line = text.slice(lineStart, lineEnd)
+      const first = line.search(/\S/u)
+      edges = [lineStart + (first < 0 ? line.length : first), lineStart + line.trimEnd().length]
+    }
+    return { path, lineStart: from <= edges[0], lineEnd: to >= edges[1] }
+  }
   const activeRules = Array.isArray(rules) ? rules : denDefaultNoteSnippets()
   for (const rule of activeRules) {
     if (!denSuiteDefaultMode(rule, mode, key) || !denNoteSnippetAllowed(rule, context, { path, deferLine: true })) continue
     let match = null, from, to = cursor
     if (mode === 'key' && rule.auto) from = cursor
     else if (rule.test) {
-      for (let at = 0; at < lookback.length;) {
-        const possible = rule.test(lookback, at)
-        if (possible?.[0] && possible.index === at) { match = possible; from = start + at; break }
-        at += lookback.codePointAt(at) > 0xFFFF ? 2 : 1
-      }
-      if (from === undefined) continue
+      match = rule.test(lookback)
+      if (!match?.[0]) continue
+      from = start + match.index
     } else {
       if (!lookback.endsWith(rule.trigger)) continue
       from = cursor - rule.trigger.length
@@ -831,18 +931,16 @@ export function denNoteSnippetAt(text, cursor, scope, { rules, mode = 'manual', 
     }
     const target = denNoteSnippetContext(text, from, to, scope)
     if (target?.name !== context.name || !denSuiteWordBoundary(rule, text, from, to)
-      || !denNoteSnippetAllowed(rule, context, { path, lineStart: !text.slice(lineStart, from).trim(), lineEnd: !text.slice(to, lineEnd).trim() })) continue
+      || !denNoteSnippetAllowed(rule, context, lineFlags(from, to))) continue
     // A stock auto-trigger must not eat a personal manual trigger, or the
     // first part of a longer personal trigger, before it can be completed.
     if (rule.stock && rule.preferCustom && mode === 'auto' && activeRules.some(custom => {
       if (custom.stock || custom.visual || !denNoteSnippetAllowed(custom, context, { path, deferLine: true })) return false
       if (!custom.trigger) return !custom.auto && custom.raw === rule.raw && denSuiteWordBoundary(custom, text, from, to)
-      const available = Math.min(lookback.length, custom.trigger.length)
-      for (let length = Math.max(1, cursor - from); length <= available; length++) {
+      for (const length of denSuitePartialLengths(custom.trigger, lookback, Math.max(1, cursor - from))) {
         if (length === custom.trigger.length && custom.auto) continue // An auto match was already attempted above.
-        const at = cursor - length, partial = lookback.slice(-length)
-        if (custom.trigger.startsWith(partial) && denSuiteWordBoundary(custom, text, at, to) &&
-          denNoteSnippetAllowed(custom, context, { path, lineStart: !text.slice(lineStart, at).trim(), lineEnd: !text.slice(to, lineEnd).trim() })) return true
+        const at = cursor - length
+        if (denSuiteWordBoundary(custom, text, at, to) && denNoteSnippetAllowed(custom, context, lineFlags(at, to))) return true
       }
       return false
     })) continue
@@ -861,7 +959,7 @@ export function denNoteSnippetAt(text, cursor, scope, { rules, mode = 'manual', 
 }
 
 export function denNoteVisualSnippet(text, from, to, key, scope, rules, { path, keyBinding = false } = {}) {
-  if (from >= to || to - from > DEN_SNIPPET_SELECTION_LIMIT || Array.isArray(rules) && !rules.length) return null
+  if (from >= to || Array.isArray(rules) && !rules.length) return null
   const context = denNoteSnippetContext(text, from, to, scope ?? denNoteScan(text))
   if (!context) return null
   const rule = (Array.isArray(rules) ? rules : denDefaultNoteSnippets()).find(rule => rule.visual && (keyBinding ? rule.triggerKey && rule.triggerKey.toLowerCase() === key?.toLowerCase() : rule.trigger === key) &&
@@ -900,7 +998,7 @@ function denNoteLocalTyping(text, at, entered, scope) {
     // existing multiline span, letters/digits/space cannot open or close it.
     if (multi.from >= start || multi.to <= end && !multi.open && multi.kind !== 'openBlock'
       || !/^[\p{L}\p{N}\p{M} \u3000]$/u.test(entered)) return null
-    const origin = Math.max(0, Math.min(start - 1, at - 8192))
+    const origin = Math.max(0, Math.min(start - 1, multi.bodyFrom ?? multi.from))
     const placed = { ...multi }
     for (const key of ['from', 'to', 'bodyFrom', 'bodyTo']) if (Number.isInteger(multi[key])) {
       const offset = multi[key]

@@ -1,8 +1,11 @@
+import { randomUUID } from 'node:crypto';
+import { setImmediate as yieldToHost } from 'node:timers/promises';
 import { z } from 'zod';
+import { captureWindow, windowDialogue } from './privacy.js';
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain';
 import { validateWorkspace, createWorkspace } from './domain.js';
 import { GroupStore } from './store.js';
-import { classifyWithModel, extractDialogue, ClassificationError, abortable } from './classifier.js';
+import { classifyWithModel, ClassificationError, abortable } from './classifier.js';
 import { ClassificationQueue, UsageLedger, usageSchema, safeError } from './queue.js';
 import { GlobalSettings, globalSettingsDomainSpec, sharedSettingsSchema } from './global-settings.js';
 
@@ -18,7 +21,7 @@ const schemas = {
   globalSettings:z.object({}).strict(),
   updateGlobalSettings:z.object({expectedRevision:z.number().int().nonnegative().safe(),settings:sharedSettingsSchema,confirmed:z.literal(true)}).strict(),
   mutate:z.object({workspaceId:identifier,expectedRevision:z.number().int().nonnegative().safe(),operation:z.record(z.string(),z.unknown()),configRevision:z.number().int().nonnegative().safe().optional()}).strict(),
-  classify:z.object({workspaceId:identifier,sessionIds:z.array(identifier).min(1).max(50),confirmed:z.literal(true),maxCalls:z.number().int().min(1).max(50),includeGrouped:z.boolean().optional().default(false),configRevision:z.number().int().nonnegative().safe()}).strict(),
+  classify:z.object({workspaceId:identifier,previewId:z.string().uuid(),sessionIds:z.array(identifier).min(1).max(50),confirmed:z.literal(true),maxCalls:z.number().int().min(1).max(50),includeGrouped:z.boolean().optional().default(false),configRevision:z.number().int().nonnegative().safe()}).strict(),
   applyBatch:z.object({workspaceId:identifier,batchId:z.string().uuid(),expectedRevision:z.number().int().nonnegative().safe(),confirmed:z.literal(true)}).strict(),
   discardBatch:z.object({workspaceId:identifier,batchId:z.string().uuid()}).strict(),
 };
@@ -34,22 +37,33 @@ function busyAgent(ctx,sessionId) {
 }
 
 /** Read current authoritative membership and current surface; never the assembled LLM request. */
-export async function loadSource(ctx,workspaceId,sessionId,signal) {
+export async function loadSource(ctx,workspaceId,sessionId,signal,window = captureWindow(ctx,sessionId)) {
   signal.throwIfAborted();
   const member=()=>ctx.workspaceRegistry.get(workspaceId)?.sessionIds.includes(sessionId)===true;
   const archived=()=>ctx.workspaceRegistry.archivedSessionIds.includes(sessionId);
   if (!member()) throw new ClassificationError('session-not-in-workspace');
   if (archived()) return {eligible:false,reason:'archived'};
+  const privateSession = {eligible:false,reason:'privacy-changed'};
+  if (!window?.current()) return privateSession;
   if (busyAgent(ctx,sessionId)) return {eligible:true,busy:true};
   const surface=await abortable(ctx.sessionQuery.readSurface(sessionId),signal);
   signal.throwIfAborted();
   if (!member()) throw new ClassificationError('session-not-in-workspace');
   if (surface.session.origin==='subagent') return {eligible:false,reason:'subagent'};
-  const dialogue=extractDialogue(surface.events);
+  if (!window.current(surface.session)) return privateSession;
+  if (!surface.events.some(event=>event.seq>=window.since && event.type==='user/message' && event.data?.source?.kind==='user')) {
+    return {eligible:false,reason:'empty-session'};
+  }
+  const log=await abortable(ctx.sessionQuery.readSession(sessionId),signal);
+  signal.throwIfAborted();
+  if (!member()) throw new ClassificationError('session-not-in-workspace');
+  if (!window.current(log.session) || log.session.origin==='subagent') return privateSession;
+  const dialogue=windowDialogue(surface,log,window.since);
   if (!dialogue.some(message=>message.role==='user')) return {eligible:false,reason:'empty-session'};
   return {eligible:!archived(),busy:busyAgent(ctx,sessionId),dialogue,endSeq:surface.capturedThroughSeq??0,
     assertCurrent(){
       signal.throwIfAborted();
+      if (!window.current(surface.session)) throw new ClassificationError('privacy-changed');
       if (!member() || archived() || busyAgent(ctx,sessionId)) throw new ClassificationError('source-changed');
     }};
 }
@@ -94,6 +108,8 @@ export function makeRoute(method,dispatch) {
 /** A storage-open failure disables grouping, not the official-derived workspace browser. */
 export async function apply(ctx) {
   let domain,settingsDomain,globalSettings,store,queue,storageError;
+  // The browser gets an opaque one-use reference, never an epoch or a header.
+  const previews=new Map();
   try {
     domain=await ctx.storageDomain.open(domainSpec);
     const workspaceMembers=workspaceId=>{
@@ -108,7 +124,9 @@ export async function apply(ctx) {
     const ledger=new UsageLedger(domain.table('metadata'));
     // Validate durable metadata before exposing mutations; do not silently reset a corrupt quota record.
     await ledger.read();
-    queue=new ClassificationQueue({store,ledger,globalSettings,loadSource:(workspaceId,sessionId,signal)=>loadSource(ctx,workspaceId,sessionId,signal),
+    queue=new ClassificationQueue({store,ledger,globalSettings,
+      capturePrivacy:(id,header)=>captureWindow(ctx,id,header),
+      loadSource:(workspaceId,sessionId,signal,window)=>loadSource(ctx,workspaceId,sessionId,signal,window),
       predict:(document,sessionId,excerpt,signal,options)=>classifyWithModel(ctx.llm,document,sessionId,excerpt,signal,options)});
   } catch(error) {
     storageError=new ClassificationError('storage-unavailable');
@@ -125,23 +143,29 @@ export async function apply(ctx) {
     signal.throwIfAborted();
     const workspace=requireWorkspace(workspaceId);
     const headers=await ctx.sessionQuery.listSessions(signal);signal.throwIfAborted();
-    const available=new Set(headers.filter(item=>item.header.origin!=='subagent').map(item=>item.header.id));
+    const available=new Map(headers.filter(item=>item.header.origin!=='subagent').map(item=>[item.header.id,item.header]));
     const ids=workspace.sessionIds.filter(id=>available.has(id) && !ctx.workspaceRegistry.archivedSessionIds.includes(id) && !document.assignments[id]?.manualLock && (includeGrouped || !document.assignments[id]?.groupId))
       .sort((a,b)=>Number(Boolean(document.assignments[a]?.groupId))-Number(Boolean(document.assignments[b]?.groupId)));
     // Limit expensive surface reads; preview may be repeated for subsequent batches.
-    const output=[];
-    for(const id of ids.slice(0,200)) {
+    const grants=new Map();
+    let reads=0,privacySkipped=0,scanned=0;
+    for(const id of ids) {
+      // Skip private headers before spending the bounded surface-read budget.
+      if (++scanned%64===0) await yieldToHost(undefined,{signal});
       signal.throwIfAborted();
       if(busyAgent(ctx,id))continue;
-      const source=await loadSource(ctx,workspaceId,id,signal);
+      const window=captureWindow(ctx,id,available.get(id));
+      if (!window) {privacySkipped++;continue;}
+      reads++;
+      const source=await loadSource(ctx,workspaceId,id,signal,window);
       signal.throwIfAborted();
-      if(source.eligible && !source.busy) {source.assertCurrent?.();output.push(id);}
-      if(output.length>=50)break;
+      if(source.eligible && !source.busy) {source.assertCurrent();grants.set(id,window);}
+      else if(source.reason==='privacy-changed')privacySkipped++;
+      if(grants.size>=50 || reads>=200)break;
     }
     const latest=await store.snapshot(workspaceId);signal.throwIfAborted();
     if(latest.revision!==document.revision)throw new ClassificationError('revision-conflict');
-    const members=new Set(requireWorkspace(workspaceId).sessionIds);
-    return {document,sessionIds:output.filter(id=>members.has(id) && !ctx.workspaceRegistry.archivedSessionIds.includes(id) && !busyAgent(ctx,id))};
+    return {document,grants,privacySkipped};
   }
   const dispatch=async(method,payload,signal)=>{
     signal.throwIfAborted();requireReady();
@@ -178,8 +202,19 @@ export async function apply(ctx) {
       const result=await candidates(payload.workspaceId,signal,payload.includeGrouped);
       const usage=await queue.ledger.read();
       globalSettings.assertCurrent(config);
-      return {configRevision:config.revision,sessionIds:result.sessionIds,count:result.sessionIds.length,limit:Math.min(50,Math.max(0,result.document.settings.dailyLimit-usage.calls)),
-        notice:'默认只建议未分组对话；显式勾选后可包含已分组对话。最多50条未锁定、未归档的空闲对话；先生成建议，确认后才应用。文本将发给所选模型并消耗用量；取消保留已完成建议，可在15分钟内验证后应用。日配额按 UTC 计数。'};
+      signal.throwIfAborted();
+      const {grants,document}=result, members=new Set(requireWorkspace(payload.workspaceId).sessionIds);
+      let {privacySkipped}=result;
+      for(const [id,window] of grants) {
+        if(!members.has(id) || ctx.workspaceRegistry.archivedSessionIds.includes(id) || busyAgent(ctx,id)) grants.delete(id);
+        else if(!window.current()) {grants.delete(id);privacySkipped++;}
+      }
+      const previewId=randomUUID(), now=Date.now();
+      for (const [id,preview] of previews) if (now>=preview.expiresAt) previews.delete(id);
+      if (previews.size>=32) previews.delete(previews.keys().next().value);
+      previews.set(previewId,{...payload,grants,revision:document.revision,configRevision:config.revision,expiresAt:now+15*60*1000});
+      return {previewId,privacySkipped,configRevision:config.revision,sessionIds:[...grants.keys()],count:grants.size,limit:Math.min(50,Math.max(0,document.settings.dailyLimit-usage.calls)),
+        notice:'只发送 Desk 当前记忆区间内的可用对话摘录和分组信息。无记忆会话跳过。建议需确认后应用。'};
     }
     if(method==='classify') {
       if(globalSettings.capture({requireConfigured:true}).revision!==payload.configRevision)throw new ClassificationError('global-settings-changed');
@@ -193,7 +228,12 @@ export async function apply(ctx) {
         if(document.assignments[id]?.groupId && !payload.includeGrouped)throw new ClassificationError('include-grouped-required');
       }
       signal.throwIfAborted();
-      return queue.startBatch(payload.workspaceId,ids,{maxCalls:payload.maxCalls,includeGrouped:payload.includeGrouped,configRevision:payload.configRevision});
+      const preview=previews.get(payload.previewId);
+      if (!preview || preview.expiresAt<=Date.now() || preview.workspaceId!==payload.workspaceId ||
+          preview.includeGrouped!==payload.includeGrouped || preview.revision!==document.revision ||
+          preview.configRevision!==payload.configRevision || ids.some(id=>!preview.grants.has(id))) throw new ClassificationError('preview-expired');
+      previews.delete(payload.previewId);
+      return queue.startBatch(payload.workspaceId,ids,{grants:preview.grants,maxCalls:payload.maxCalls,includeGrouped:payload.includeGrouped,configRevision:payload.configRevision});
     }
     throw new ClassificationError('unknown-method');
   };
@@ -204,13 +244,14 @@ export async function apply(ctx) {
   if(queue) {
     ctx.on('session/event',(session,event)=>{
       if(queue.closed)return;
-      if(event.surfaceOp !== undefined || ['user/message','turn/start'].includes(event.type))queue.invalidateSession(session.id);
+      if (event.surfaceOp !== undefined || ['user/message','turn/start'].includes(event.type) ||
+          (event.type==='agent/inbox/spliced' && event.data?.inserted?.length)) queue.invalidateSession(session.id);
       if(event.type==='turn/end' && event.data?.reason?.kind==='completed' && session.header.origin!=='subagent') {
         // Observers run inside event append; never append to the Session or await model work here.
-        for(const workspace of ctx.workspaceRegistry.list()) if(workspace.sessionIds.includes(session.id))queue.enqueue(workspace.id??workspace.workspaceId,[session.id]);
+        for(const workspace of ctx.workspaceRegistry.list()) if(workspace.sessionIds.includes(session.id))queue.enqueue(workspace.id??workspace.workspaceId,[session.id],{header:session.header});
       }
     });
     ctx.on('agent/status',({agent,status})=>{if(status==='running')queue.invalidateSession(agent.id);});
   }
-  ctx.effect(()=>async()=>{await queue?.dispose();await store?.close();await globalSettings?.close();await settingsDomain?.close();await domain?.close();},'smart-groups: queue and domain lifecycle');
+  ctx.effect(()=>async()=>{previews.clear();await queue?.dispose();await store?.close();await globalSettings?.close();await settingsDomain?.close();await domain?.close();},'smart-groups: queue and domain lifecycle');
 }

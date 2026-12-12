@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildMcpServer, emptyForm, refsText } from '../src/client/form.ts'
+import { buildMcpServer, editMcpForm, emptyForm, mcpDraftStatus, McpFieldError, refsText, reloadMcpDraft } from '../src/client/form.ts'
+import type { McpList, McpServerSummary } from '../src/protocol.ts'
 import { mcpCapabilities, skillCapabilities } from '../src/client/capabilities.ts'
 import { en, zh } from '../src/client/locales.ts'
 import type { Translate } from '../src/client/locales.ts'
@@ -19,8 +20,48 @@ test('blank optional stdio cwd is omitted from the wire payload', () => {
 })
 
 test('nonblank stdio cwd is trimmed and preserved', () => {
-  const server = buildMcpServer({ ...stdioForm(), cwd: '  /Users/example/project  ' }, t)
-  assert.equal(server.cwd, '/Users/example/project')
+  const server = buildMcpServer({ ...stdioForm(), cwd: '  /example/project  ' }, t)
+  assert.equal(server.cwd, '/example/project')
+})
+
+test('advanced cwd validation rejects relative paths locally, respecting POSIX and Windows roots', () => {
+  for (const cwd of ['relative', './private-example', '../dir', 'C:relative', '~/home', '/bad\0value']) {
+    assert.throws(() => buildMcpServer({ ...stdioForm(), cwd }, t), { field: 'cwd', message: 'invalidCwd' })
+  }
+  for (const cwd of ['/usr/share', 'C:\\project', 'D:/project', '\\\\server\\share']) {
+    assert.equal(buildMcpServer({ ...stdioForm(), cwd }, t).cwd, cwd)
+  }
+  const http = buildMcpServer({ ...stdioForm(), transport: 'streamable-http', url: 'https://example.invalid', cwd: '../hidden' }, t)
+  assert.equal(Object.hasOwn(http, 'cwd'), false)
+})
+
+const original: McpServerSummary = { id: 'same', name: 'demo', transport: 'stdio', command: 'old', enabled: false,
+  source: 'managed', writable: true, status: 'stopped', toolCount: 0 }
+
+test('refresh never rebases a stale draft; only explicit confirmation replaces its fields and revision', () => {
+  const draft = { ...editMcpForm(original, 0), command: 'unsaved' }
+  const list: McpList = { revision: 1, servers: [{ ...original, id: 'other' }, { ...original, command: 'fresh', args: ['one', 'two'] }] }
+  assert.deepEqual(mcpDraftStatus(draft, { ...list, revision: 0 }), { revision: 0 })
+  assert.deepEqual(mcpDraftStatus(emptyForm(), list), { revision: 1 })
+  assert.equal(mcpDraftStatus(draft, list).revision, undefined)
+  assert.equal(mcpDraftStatus(draft, list).stale, 'draftExpired')
+  assert.equal(reloadMcpDraft(draft, list, () => false), draft)
+  const next = reloadMcpDraft(draft, list, () => true)
+  assert.equal(next.command, 'fresh')
+  assert.equal(next.args, 'one\ntwo')
+  assert.equal(next.id, 'same')
+  assert.deepEqual(mcpDraftStatus(next, list), { revision: 1 })
+  assert.equal(draft.revision, 0)
+  assert.equal(draft.command, 'unsaved')
+})
+
+test('deleted, native and non-writable entries never replace an existing draft or regain save access', () => {
+  const draft = editMcpForm(original, 1)
+  for (const servers of [[], [{ ...original, source: 'native' as const }], [{ ...original, writable: false }], [{ ...original, cleanupPending: true }]]) {
+    const list = { revision: 2, servers }
+    assert.deepEqual(mcpDraftStatus(draft, list), { stale: 'draftUnavailable' })
+    assert.equal(reloadMcpDraft(draft, list, () => assert.fail('no confirmation should be offered')), draft)
+  }
 })
 
 test('editing preserves stable identity and explicit enabled state, not list revision', () => {
@@ -59,6 +100,21 @@ test('required name, command and HTTP URL are validated', () => {
   assert.throws(() => buildMcpServer({ ...stdioForm(), name: ' ' }, t), { message: 'required' })
   assert.throws(() => buildMcpServer({ ...stdioForm(), command: ' ' }, t), { message: 'required' })
   assert.throws(() => buildMcpServer({ ...stdioForm(), transport: 'streamable-http', url: ' ' }, t), { message: 'required' })
+})
+
+test('save and test identify the first invalid visible or advanced field without echoing its value', () => {
+  const http = { ...stdioForm(), transport: 'streamable-http' as const, url: 'https://example.invalid' }
+  for (const [field, form] of [
+    ['name', emptyForm()], ['command', { ...stdioForm(), command: '' }], ['url', { ...http, url: '' }],
+    ['envRefs', { ...stdioForm(), envRefs: 'private-example' }], ['headerRefs', { ...http, headerRefs: 'private-example' }],
+  ] as const) {
+    assert.throws(() => buildMcpServer(form, k => zh[k]), error => {
+      assert.ok(error instanceof McpFieldError)
+      assert.equal(error.field, field)
+      assert.doesNotMatch(error.message, /private-example/)
+      return true
+    })
+  }
 })
 
 test('reference display text round-trips without exposing a separate secret-value field', () => {

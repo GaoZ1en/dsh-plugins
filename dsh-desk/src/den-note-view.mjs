@@ -1,7 +1,7 @@
 import { DEN_FILE_EN } from './den-file-view.mjs'
 import { createDenNoteSource, denCmSourceFormat } from './den-note-source.mjs'
 import { denNoteScan, denNoteSnippetAt, denNoteTypedSnippet, denNoteVisualSnippet } from './den-note-engine.mjs'
-import { DEN_NOTE_MATH_CSS, denPlanNoteMath, denRenderNoteMath } from './den-note-math-render.mjs'
+import { DEN_NOTE_MATH_CSS, denNoteMathEqual, denPlanNoteMath, denRenderNoteMath } from './den-note-math-render.mjs'
 import { createDenNoteMathInput, denNoteFieldStack } from './den-note-math-input.mjs'
 import { createDenNoteMarkdown, denMdMathTables } from './den-note-markdown.mjs'
 import { denPrepareNotePosition, denCaptureNotePosition, denRestoreNotePosition } from './den-note-position.mjs'
@@ -110,7 +110,7 @@ export function denNoteDecorations(assets, isCurrent = () => true) {
   const rendered = new WeakMap()
   class MathWidget extends WidgetType {
     constructor(token, latex) { super(); this.token = token; this.latex = latex ?? token.latex }
-    sameRender(other) { return other && this.latex === other.latex && this.token.latex === other.token.latex && this.token.kind === other.token.kind }
+    sameRender(other) { return other && denNoteMathEqual(this.latex, other.latex) && this.token.latex === other.token.latex && this.token.kind === other.token.kind }
     eq(other) { return this.sameRender(other) && this.token.bodyFrom === other.token.bodyFrom }
     updateDOM(node) {
       if (!this.sameRender(rendered.get(node))) return false
@@ -147,7 +147,7 @@ export function denNoteDecorations(assets, isCurrent = () => true) {
   const preview = StateField.define({
     create(state) {
       const scan = denNoteScan(state.doc.toString())
-      const planned = denPlanNoteMath(scan.math)
+      const planned = denPlanNoteMath(scan.math, { deferred: true })
       const tree = syntaxTree?.(state)
       return { scan, planned, tree, focused: false, decorations: compute(state, scan, planned, false, tree) }
     },
@@ -157,7 +157,7 @@ export function denNoteDecorations(assets, isCurrent = () => true) {
       const tree = syntaxTree?.(transaction.state)
       if (!transaction.docChanged && !transaction.selection && focused === previous.focused && tree === previous.tree) return previous
       const scan = transaction.docChanged ? denNoteScan(transaction.newDoc.toString()) : previous.scan
-      const planned = transaction.docChanged ? denPlanNoteMath(scan.math) : previous.planned
+      const planned = transaction.docChanged ? denPlanNoteMath(scan.math, { deferred: true }) : previous.planned
       return { scan, planned, tree, focused, decorations: compute(transaction.state, scan, planned, focused, tree) }
     },
     provide: field => EditorView.decorations.from(field, value => value.decorations),
@@ -350,7 +350,7 @@ export function createDenNoteView(React, { loadEditor, requestCompletion: defaul
     assets = a
     return a
   }
-  return function DenNoteView({ record, readCurrent, onState, onBlocked, snippetPath, visible = true, t, onChange, onSave, onSelection, onLimit, onOpenLink, loadEmbed, registerCommands, snippetRules, mathSettings, notePositions, maxBytes = Infinity, showStatus = true,
+  return function DenNoteView({ record, readCurrent, onState, onBlocked, snippetPath, visible = true, t, onChange, onSave, onSelection, onOpenLink, loadEmbed, registerCommands, snippetRules, mathSettings, notePositions, showStatus = true,
     requestCompletion = defaultRequest, completionReady = defaultReady, completionKey = defaultKey, onCompletionStatus }) {
     const mount = useRef(null), rawNode = useRef(null), completionStatusNode = useRef(null), completionHintNode = useRef(null), retryMount = useRef(false), adapter = useRef(null), current = useRef(null)
     const [normalization, setNormalization] = useState(null)
@@ -362,7 +362,7 @@ export function createDenNoteView(React, { loadEditor, requestCompletion: defaul
       return typeof value === 'string' && value !== key ? value : DEN_FILE_EN[key] ?? (key === 'cancel' ? 'Cancel' : key)
     }
     const label = soft('noteEditor')
-    useLayoutEffect(() => { current.current = { record, readCurrent, onState, onBlocked, snippetPath, visible, label, onSelection, onSave, onChange, onLimit, onOpenLink, loadEmbed, mathSettings, maxBytes, snippetRules,
+    useLayoutEffect(() => { current.current = { record, readCurrent, onState, onBlocked, snippetPath, visible, label, onSelection, onSave, onChange, onOpenLink, loadEmbed, mathSettings, snippetRules,
       requestCompletion, completionReady, completionKey, onCompletionStatus, completionText: soft } })
     useLayoutEffect(() => {
       setFailed(false)
@@ -370,8 +370,8 @@ export function createDenNoteView(React, { loadEditor, requestCompletion: defaul
       retryMount.current = readCurrent() !== record
       if (retryMount.current || !record.opened) return
       const source = createDenNoteSource({ snapshot: record, readCurrent, commit: (raw, expected) => current.current.onChange?.(raw, expected),
-        save: expected => current.current.onSave?.(expected), limit: () => current.current.maxBytes,
-        onBlocked: () => current.current.onBlocked?.(), onLimit: () => current.current.onLimit?.() })
+        save: expected => current.current.onSave?.(expected),
+        onBlocked: () => current.current.onBlocked?.() })
       if (!source) return
       let view, unregister
       try {

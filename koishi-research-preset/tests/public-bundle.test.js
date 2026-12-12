@@ -7,12 +7,20 @@ const read = name => readFile(file(name), 'utf8');
 const patch = await read('cordis.patch.yml');
 const marker = '    - id: preset-koishi-manuscript\n';
 const boundary = patch.indexOf(marker);
-const research = patch.slice(0, boundary);
+const start = patch.indexOf('    - id: preset-koishi-research\n');
+const reviewer = patch.slice(0, start);
+const research = patch.slice(start, boundary);
 const manuscript = patch.slice(boundary);
 const pkg = JSON.parse(await read('package.json'));
 
 test('public presets share active capabilities but keep separate identity and evidence', () => {
-  assert.equal((patch.match(/^    - id: preset-/gm) ?? []).length, 2);
+  assert.equal((patch.match(/^    - id: preset-/gm) ?? []).length, 3);
+  assert.match(reviewer, /enabled: false/);
+  assert.doesNotMatch(reviewer, /provider:|model:|reviewer:|sessionOverrides:|research-tools|skill-filesystem/);
+  assert.match(research, /researchCompletionReview: true/);
+  assert.match(research, /dsh-research-preset\/review-goal-tool/);
+  assert.doesNotMatch(manuscript, /completion-review|review-goal-tool/);
+  assert.match(manuscript, /@deepseek-ai\/dsh-tool-goal/);
   assert.match(research, /id: koishi-research\n        name: research/);
   assert.match(manuscript, /id: koishi-manuscript\n        name: manuscript/);
   assert.match(research, /'research-results'\)/);
@@ -46,13 +54,28 @@ test('public skill catalog contains four generic skills and no private prompt as
 
 test('manifest ships only public runtime resources and has no lifecycle install hooks', async () => {
   assert.equal(pkg.name, '@koishi/dsh-research-preset');
-  assert.equal(pkg.version, '0.4.9-public.1');
+  assert.equal(pkg.version, '0.6.2-public.1');
   assert.equal(pkg.license, 'MIT');
-  assert.equal(pkg.engines.dsh, '0.2.2-rc.1 || 0.2.2-rc.3 || 0.2.2-rc.5');
+  assert.equal(pkg.engines.dsh, '0.2.2-rc.5');
   assert.equal(pkg.exports['./icon'], './icon.png');
   assert.equal(pkg.exports['./locale/*.json'], './locale/*.json');
   assert.ok(pkg.files.includes('tool-allowlist.js') && pkg.files.includes('manuscript/summary-policy.js'));
   assert.ok(!pkg.files.some(path => /tests|persona|VERIFICATION|writing-skills/.test(path)));
   for (const hook of ['preinstall', 'install', 'postinstall', 'prepare', 'prepack']) assert.equal(pkg.scripts[hook], undefined);
   for (const lang of ['en', 'zh']) assert.ok(JSON.parse(await read(`locale/${lang}.json`)).meta.description.length > 20);
+  for (const key of ['review-goal-tool', 'completion-review', 'review-settings', 'reviewer']) {
+    assert.equal(pkg.exports[`./${key}`], `./${key}.js`);
+    assert.equal(pkg.exports[`./${key}/icon`], './icon.png');
+    assert.equal(pkg.exports[`./${key}/locale/*.json`], `./locale/${key}/*.json`);
+    for (const lang of ['en', 'zh']) {
+      const { meta } = JSON.parse(await read(`locale/${key}/${lang}.json`));
+      assert.ok(meta.title.trim() && meta.description.trim());
+    }
+  }
+  assert.ok(pkg.files.includes('prompts/research-reviewer.md'));
+  for (const helper of ['completion-review', 'review-input', 'review-goal-tool', 'review-settings', 'reviewer']) {
+    assert.ok(pkg.files.includes(`${helper}.js`));
+    const code = await read(`${helper}.js`);
+    assert.doesNotMatch(code, /node:child_process|DSH_PROFILE_DIR|review-compute|review-repair|node:fs\/promises/);
+  }
 });

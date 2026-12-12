@@ -1,26 +1,6 @@
-// Keep the official Rightbar instance (including document/terminal tab owners)
-// mounted in its original slot. Only docked geometry changes while Den is main.
-const DEN_TOOLS_STYLE = `
-@supports (left:anchor(--den-content left)) and (anchor-name:--den-content) {
-  :has(> [data-rightbar-col]) > :has(.kden[data-den-tools]) {grid-column:2 / -1}
-  :has(> [data-rightbar-col]):has(.kden[data-den-tools]) > [data-side=rightbar] {display:none}
-  :has(> [data-rightbar-col]):has(.kden[data-den-tools]) > [data-rightbar-col] {background:transparent;pointer-events:none}
-  .kden[data-den-tools] .kden-strip {anchor-name:--den-strip}
-  .kden[data-den-tools] [data-den-tools-owner] .kden-board-body {anchor-name:--den-content}
-  :has(> [data-rightbar-col]):has(.kden[data-den-tools]) > [data-rightbar-col] [data-sidebar-right-panel] {
-    position:fixed;position-anchor:--den-content;left:max(anchor(--den-content left, 100vw), anchor(--den-strip left, 100vw));
-    right:max(anchor(--den-content right, 0px), anchor(--den-strip right, 0px));
-    top:anchor(--den-content top, 100vh); bottom:anchor(--den-content bottom, 0px);
-    width:auto!important;max-width:none!important;--dsh-dockkit-dock-layer:12;
-  }
-  :has(> [data-rightbar-col]):has(.kden[data-den-tools]) > [data-rightbar-col] [data-sidebar-right-panel] [data-dockkit-host='dock'] {
-    --dsh-dockkit-strip-inline-start:10px;
-  }
-  .kden[data-den-tools] [data-den-tools-owner] .kden-conversation-layer[inert] {
-    visibility:hidden;pointer-events:none;
-  }
-}
-`
+import { denActive } from './den-controller.mjs'
+
+export { denCanEditBlankSession, denSessionPhase } from './den-session-policy.mjs'
 
 // Badges and blank composers share one read. Only a valid roster (including
 // an empty one) is cached; failures wait for the next caller, never a timer.
@@ -54,30 +34,73 @@ export function denNativeSessionMenu(board, summary, visible, label) {
   return { target: { kind: 'sessionHeader', value: { sessionId: board.sessionId } }, label, size: 'sm' }
 }
 
-function denBoundSession(pane, boundId, session) {
-  return Boolean(boundId && pane?.sessionId === boundId && session?.sessionId === boundId
-    && !pane.summary?.removed && !session.removed && session.openState !== 'error')
-}
-
-// Layout is independent of the active Desk board. Keep the one native docked
-// composer mounted; the separate pre-first-turn controls have their own gate.
-export function denSessionPhase(pane, boundId, session, hasActiveTargets) {
-  if (!denBoundSession(pane, boundId, session)) return 'unavailable'
-  if (hasActiveTargets || session.running || (!session.blank && !session.awaitingFirstTurn) || session.promptAttempted) return 'active'
-  return pane.summary?.blank !== true && session.openState === 'loading' ? 'settling' : 'active'
-}
-
-export function denCanEditBlankSession(pane, boundId, session, hasActiveTargets) {
-  return denBoundSession(pane, boundId, session) && pane.summary?.blank === true && !pane.archived
-    && session.blank === true && !session.subagent && !session.running && !session.promptAttempted
-    && !session.awaitingFirstTurn && !session.pendingSubmissions?.length && !hasActiveTargets
-}
-
 // The native ellipsis owns its target; neither its trigger (including its
 // SVG) nor a portaled menu should select another Desk pane on the way there.
 export function denShouldFocusPane(event) {
   return event.currentTarget.contains(event.target) && !event.target?.closest?.('[data-context-menu-trigger]')
 }
+
+// Tools is an optional, per-Session capability. Never substitute the shell's
+// global selection when this Session or its native host isn't ready yet.
+export function denToolsExpansion(hosting, sessionId) {
+  if (!sessionId || typeof hosting?.expanded !== 'function' || typeof hosting.setExpanded !== 'function') return null
+  const signal = hosting.expanded(sessionId)
+  return typeof signal?.getSnapshot === 'function' && typeof signal.subscribe === 'function' ? signal : null
+}
+
+// A queued click can outlive the provider or the board it was rendered for.
+// The capture handlers focus the owning board before any tab action runs.
+export function denSetBoardTools(store, source, hosting, boardId, sessionId, open) {
+  if (!hosting || source?.getSnapshot() !== hosting || !sessionId) return false
+  const { board } = denActive(store.getSnapshot())
+  if (board?.kind !== 'session' || board.id !== boardId || board.sessionId !== sessionId || !store.sessionConfirmed(sessionId)) return false
+  const expanded = denToolsExpansion(hosting, sessionId)?.getSnapshot()
+  if (typeof expanded !== 'boolean') return false
+  if (expanded !== open) hosting.setExpanded(sessionId, open)
+  return true
+}
+
+// Claim every Session board, not only the visible one. A background Desk must
+// never send its open surface back to the application's outer right column.
+export function createDenToolsPlacement(store) {
+  let previous
+  return {
+    subscribe: listener => store.subscribe(listener),
+    getSnapshot() {
+      const state = store.getSnapshot()
+      const { board } = denActive(state)
+      const active = board?.kind === 'session' && store.sessionConfirmed(board.sessionId) ? board.sessionId : undefined
+      const sessions = state.desks.flatMap(desk => desk.boards.flatMap(item => item.kind === 'session' ? [item.sessionId] : []))
+      if (previous && previous.active === active && previous.sessions.length === sessions.length && sessions.every((id, i) => previous.sessions[i] === id)) return previous
+      previous = { sessions, active, ownsMain: true }
+      return previous
+    },
+  }
+}
+
+// Keep the official Rightbar instance (including document/terminal tab owners)
+// mounted in its original slot. Only docked geometry changes while Den is main.
+export const DEN_TOOLS_STYLE = `
+@supports (left:anchor(--den-content left)) and (anchor-name:--den-content) {
+  :has(> [data-rightbar-col]) > :has(.kden[data-den-tools]) {grid-column:2 / -1}
+  :has(> [data-rightbar-col]):has(.kden[data-den-tools]) > [data-side=rightbar] {display:none}
+  :has(> [data-rightbar-col]):has(.kden[data-den-tools]) > [data-rightbar-col] {background:transparent;pointer-events:none}
+  .kden[data-den-tools] .kden-strip {anchor-name:--den-strip}
+  .kden[data-den-tools] [data-den-tools-owner] .kden-board-body {anchor-name:--den-content}
+  :has(> [data-rightbar-col]):has(.kden[data-den-tools]) > [data-rightbar-col] [data-sidebar-right-panel] {
+    position:fixed;position-anchor:--den-content;left:max(anchor(--den-content left, 100vw), anchor(--den-strip left, 100vw));
+    right:max(anchor(--den-content right, 0px), anchor(--den-strip right, 0px));
+    top:anchor(--den-content top, 100vh); bottom:anchor(--den-content bottom, 0px);
+    width:auto!important;max-width:none!important;--dsh-dockkit-dock-layer:12;
+  }
+  :has(> [data-rightbar-col]):has(.kden[data-den-tools]) > [data-rightbar-col] [data-sidebar-right-panel] [data-dockkit-host='dock'] {
+    --dsh-dockkit-strip-inline-start:10px;
+  }
+  .kden[data-den-tools] [data-den-tools-owner] .kden-conversation-layer[inert] {
+    visibility:hidden;pointer-events:none;
+  }
+}
+`
 
 export function denInlineToolsOwner(board, visible, mainId, mountedId, panel) {
   return visible && board?.kind === 'session' && board.sessionId && board.sessionId === mainId

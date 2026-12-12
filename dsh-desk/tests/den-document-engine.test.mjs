@@ -29,6 +29,30 @@ function clock(options) {
   return { runtime, polls, saves, state: b => runtime.view(b).getSnapshot() }
 }
 
+test('changing the autosave preference only re-arms a pending draft and respects conflicts', async () => {
+  const timers = new Map(), file = disk(), b = sheet()
+  const { runtime, state } = clock({ setTimeoutFn(fn, ms) { timers.set(fn, ms); return fn }, clearTimeoutFn(fn) { timers.delete(fn) } })
+  try {
+    await runtime.bind(b, file.grant())
+    runtime.edit(b.id, 'draft')
+    const [first] = timers.keys()
+    assert.equal(timers.get(first), 850)
+    runtime.setAutosaveDelay(850)
+    assert.ok(timers.has(first))
+    runtime.setAutosaveDelay(1500)
+    assert.deepEqual([...timers.values()], [1500])
+    first(); await tick(); assert.equal(file.saves, 0)
+    file.external('different')
+    assert.equal(await runtime.save(b.id), false)
+    assert.equal(state(b).conflict, true)
+    runtime.setAutosaveDelay(400)
+    assert.equal(timers.size, 0)
+    assert.equal(file.saves, 1) // the rejected conditional write, no new attempt
+    assert.equal(file.text, 'different')
+    assert.equal(state(b).text, 'draft')
+  } finally { await runtime.dispose() }
+})
+
 test('a checked editor draft belongs to the exact live Sheet snapshot', async () => {
   const { runtime, state } = clock(), b = sheet(), file = disk()
   try {

@@ -8,7 +8,7 @@ const sageRun = overrides => ({
   stdout: '', stdoutTruncated: false, stdoutSha256: 'stdout-hash',
   stderr: '', stderrTruncated: false, stderrSha256: 'stderr-hash',
   warnings: [], warningsTruncated: false,
-  sageVersion: 'SageMath version 10.9', elapsedMs: 12, transportStderr: [], codeSha256: 'code-hash',
+  sageVersion: 'SageMath version test', elapsedMs: 12, transportStderr: [], codeSha256: 'code-hash',
   ...overrides,
 });
 const sageCheck = (label, status, overrides) => ({
@@ -19,7 +19,7 @@ const sageCheck = (label, status, overrides) => ({
 const sageVerify = (checks, overrides) => ({
   mode: 'verify', ok: true, allPassed: checks.every(check => check.status === 'passed'),
   setupError: null, checks, stdout: '', stdoutTruncated: false, stderr: '', stderrTruncated: false,
-  warnings: [], warningsTruncated: false, sageVersion: 'SageMath version 10.9', elapsedMs: 12,
+  warnings: [], warningsTruncated: false, sageVersion: 'SageMath version test', elapsedMs: 12,
   transportStderr: [], codeSha256: 'code-hash', ...overrides,
 });
 const xactRun = overrides => ({
@@ -119,12 +119,13 @@ test('Sage setup errors, warnings, stderr and transport diagnostics are not hidd
   assert.match(result.text, /Checks: 0/);
 });
 
-test('normal xAct run retains profile and package context', () => {
+test('normal xAct run retains profile inline and package context in the readable archive', () => {
   const result = format('xact_run', xactRun({ profile: 'cps', messages: ['HoldForm[General::stop]'] }));
   assert.match(result.text, /xAct run; ok=true/);
   assert.match(result.text, /profile: cps/);
   assert.match(result.text, /result: \{1, 2, 3\}/);
-  assert.match(result.text, /loadedPackages\[1\]: xAct`xTensor`/);
+  assert.doesNotMatch(result.text, /loadedPackages/);
+  assert.match(readableArtifact('xact_run', canonical(xactRun())), /loadedPackages\[1\]: xAct`xTensor`/);
   assert.match(result.text, /messages\[1\]: HoldForm\[General::stop\]/);
 });
 
@@ -138,8 +139,11 @@ test('xAct residual statuses retain their distinct meanings and normalization co
   const result = format('xact_verify_residuals', xactVerify(checks, { pipeline: 'canonical_contract', pipelineSteps: ['ToCanonical', 'ContractMetric'], assumptions: 'x > 0 && y < 0' }));
   assert.equal(result.omitted, 0);
   for (const check of checks) assert.ok(result.text.includes(`${check.label}: ${check.status}`));
-  for (const text of ['profile: core', 'pipeline: canonical_contract', 'ContractMetric', 'assumptions: x > 0 && y < 0', 'canonicalResidual: x - y', 'finalResidual: x - y', 'Global`UnknownHead', 'HoldForm[ToCanonical::noident]']) assert.ok(result.text.includes(text));
-  assert.match(result.text, /not mathematical truth judgments/);
+  for (const text of ['profile: core', 'pipeline: canonical_contract', 'ContractMetric', 'assumptions: x > 0 && y < 0', 'finalResidual: x - y', 'Global`UnknownHead', 'HoldForm[ToCanonical::noident]']) assert.ok(result.text.includes(text));
+  assert.doesNotMatch(result.text, /canonicalResidual: x - y/);
+  const archived = readableArtifact('xact_verify_residuals', canonical(xactVerify(checks)));
+  assert.match(archived, /canonicalResidual: x - y/);
+  assert.match(archived, /not mathematical truth judgments/);
   assert.doesNotMatch(result.text, /identity: (?:passed|true)|normal form: (?:failed|false)|proven/);
 });
 
@@ -204,13 +208,13 @@ test('metadata removal affects display only, not false values, zero, or message 
     result: 'sha256 and SageMath version are meaningful inside result strings',
     warnings: [{ category: 'Warning', message: 'hash 123 and version 1', sha256: 'warning-hash', truncated: false }],
     error: { message: 'keep message', messageSha256: 'message-hash' },
-    wolframVersion: '14.3', versions: { repeated: 'v1' }, emptyObject: {}, emptyArray: [], elapsedMs: 0, customFalse: false,
+    wolframVersion: 'synthetic', versions: { repeated: 'v1' }, emptyObject: {}, emptyArray: [], elapsedMs: 0, customFalse: false,
   });
   const input = canonical(payload);
   const before = structuredClone(input);
   const result = formatMathResult('sage_run', input);
   for (const text of ['result-hash', 'code-hash', 'warning-hash', 'message-hash', 'sageVersion', 'wolframVersion', 'versions:', 'emptyObject', 'emptyArray', 'warningsTruncated: false']) assert.ok(!result.text.includes(text), text);
-  for (const text of [payload.result, 'hash 123 and version 1', 'keep message', 'elapsedMs: 0', 'customFalse: false']) assert.ok(result.text.includes(text), text);
+  for (const text of [payload.result, 'hash 123 and version 1', 'keep message', 'customFalse: false']) assert.ok(result.text.includes(text), text);
   assert.deepEqual(input, before);
 });
 
@@ -229,7 +233,7 @@ test('supplemental text accompanying structuredContent is preserved', () => {
     { type: 'text', text: 'Important supplemental diagnostic\nmore detail' },
   ] };
   const result = formatMathResult('xact_run', input);
-  assert.match(result.text, /MCP text\[2\]: Important supplemental diagnostic\n  more detail/);
+  assert.match(result.text, /Diagnostic\[2\]: Important supplemental diagnostic\n  more detail/);
 });
 
 test('conflicting structured and textual payloads pass through', () => {

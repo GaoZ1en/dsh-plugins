@@ -225,7 +225,7 @@ test('a paste larger than both Host limits drains in exact scalar-safe order wit
   assert.equal(chunks.map(command => command.data).join(''), paste)
 })
 
-test('an over-cap or unencodable enqueue does not disturb earlier input or disconnect; output gaps do', async t => {
+test('an unencodable enqueue does not disturb earlier input or disconnect; output gaps do', async t => {
   const { runtime, attachments, calls } = useRuntime(t, fakeRemote({ environments: { ...environment, maxInputBytes: 3 } }))
   const view = runtime.view(saved)
   view.mount(async () => {}); await turn()
@@ -233,8 +233,7 @@ test('an over-cap or unencodable enqueue does not disturb earlier input or disco
   attachment.feed.push(snapshot('tty-a')); await turn()
   assert.equal(view.write('abc', true), true)
   assert.equal(view.write('x🥝y', true), false)
-  assert.equal(view.write('x'.repeat(16 * 1024 * 1024 + 1), true), false)
-  assert.equal(view.getSnapshot().issue, 'inputFull')
+  assert.equal(view.getSnapshot().issue, 'inputRejected')
   assert.equal(view.getSnapshot().writable, true)
   assert.equal(attachment.signal.aborted, false)
   assert.equal(view.write('def', true), true)

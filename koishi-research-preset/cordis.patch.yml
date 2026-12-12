@@ -1,4 +1,20 @@
 - insert:
+    - id: koishi-research-public-review-settings
+      name: '@koishi/dsh-research-preset/review-settings'
+      config:
+        enabled: false
+    - id: preset-koishi-research-reviewer
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: koishi-research-reviewer
+        name: research reviewer
+        description: Internal text reviewer. Start from a research Goal, not a standalone session.
+        order: 900
+        plugins:
+          - id: tool-executor-native
+            name: '@deepseek-ai/dsh-tool-executor-native'
+          - id: reviewer
+            name: '@koishi/dsh-research-preset/reviewer'
     - id: preset-koishi-research
       name: '@deepseek-ai/dsh-agent-preset'
       config:
@@ -104,8 +120,16 @@
                     name: '@deepseek-ai/dsh-command-compact'
           - id: command-goal
             name: '@deepseek-ai/dsh-command-goal'
-          - id: tool-goal
-            name: '@deepseek-ai/dsh-tool-goal'
+          - id: research-review
+            name: cordis:group
+            group: true
+            isolate:
+              researchCompletionReview: true
+            config:
+              - id: completion-review
+                name: '@koishi/dsh-research-preset/completion-review'
+              - id: tool-goal
+                name: '@koishi/dsh-research-preset/review-goal-tool'
           - id: planning
             name: cordis:group
             group: true

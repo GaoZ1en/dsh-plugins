@@ -22,13 +22,31 @@ export function quickOpenOutside(x, y, rect) {
   return x < rect.left || x > rect.right || y < rect.top || y > rect.bottom
 }
 
-/** Build fragment: React is supplied by the enclosing client factory's React binding.
- * Slot props follow createTabBar/createNewPage: selector hooks and the locale-bound t.
- * The controller owns filtering, metadata reads, and synchronous close-before-navigation.
- */
-export function createQuickOpenView(actions) {
+// Limit mounted rows, not which matching rows can be selected.
+const QUICK_RESULT_PAGE_SIZE = 80
+export function quickResultPage(count, page = 0) {
+  const pages = Math.max(1, Math.ceil(count / QUICK_RESULT_PAGE_SIZE))
+  const index = Math.min(pages - 1, Math.max(0, page))
+  const first = index * QUICK_RESULT_PAGE_SIZE
+  return { index, pages, first, end: Math.min(first + QUICK_RESULT_PAGE_SIZE, count) }
+}
+
+export function quickResultPageForItem(count, itemIndex) {
+  return quickResultPage(count, Math.floor(itemIndex / QUICK_RESULT_PAGE_SIZE))
+}
+
+export function quickResultPager(h, t, { index, pages }, onPage, { listId, className, buttonClass, disabled = false }) {
+  if (pages <= 1) return null
+  const go = (label, arrow, next) => h('button', { type: 'button', className: buttonClass,
+    'aria-label': t(label), title: t(label), 'aria-controls': listId,
+    disabled: disabled || next < 0 || next >= pages, onClick: () => onPage(next) }, arrow)
+  return h('div', { className }, go('resultPreviousPage', '‹', index - 1),
+    h('span', { 'aria-live': 'polite' }, `${index + 1} / ${pages}`), go('resultNextPage', '›', index + 1))
+}
+
+/** The host supplies React; the controller owns filtering and navigation. */
+export function createQuickOpenView({ quickOpen, React }) {
   const { createElement: h, Fragment, useId, useRef, useLayoutEffect, useSyncExternalStore } = React
-  const quickOpen = actions.quickOpen
   const css = `
 .dsh-tab-quick { box-sizing: border-box; position: fixed; pointer-events: auto; inset: 15vh 0 auto; margin: 0 auto;
   width: min(640px, calc(100vw - 32px)); max-width: none; max-height: min(64vh, 560px);
@@ -65,6 +83,10 @@ export function createQuickOpenView(actions) {
 .dsh-tab-quick__status { margin: 0; padding: 22px 16px; color: var(--dsw-alias-label-secondary);
   font-size: 12px; line-height: 20px; text-align: center; }
 .dsh-tab-quick__status--error { color: var(--dsw-alias-state-error-primary); }
+.dsh-tab-quick__pages { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 6px;
+  padding: 4px 8px; border-top: 1px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.dsh-tab-quick__pages button:disabled { opacity: .48; cursor: default; background: none; }
 @media (max-height: 500px) { .dsh-tab-quick { top: 8vh; max-height: 84vh; }
   .dsh-tab-quick__list { max-height: calc(84vh - 58px); } }
 `
@@ -85,6 +107,12 @@ export function createQuickOpenView(actions) {
     const backdropDown = useRef(false)
     const listId = 'dsh-tab-quick-' + useId()
     const selectedIndex = items.findIndex((item) => item.id === selectedId)
+    const page = quickResultPageForItem(items.length, selectedIndex)
+    const goToPage = next => {
+      if (next < 0 || next >= page.pages) return
+      quickOpen.select(items[quickResultPage(items.length, next).first].id)
+      inputRef.current?.focus({ preventScroll: true })
+    }
 
     // Native modal ownership provides top-layer placement, focus trapping and restoration.
     useLayoutEffect(() => {
@@ -163,9 +191,9 @@ export function createQuickOpenView(actions) {
             onClick: () => quickOpen.close() }, icon('m6 6 8 8M14 6l-8 8', 14))),
         h('div', { ref: listRef, id: listId, className: 'dsh-tab-quick__list', role: 'listbox',
           'aria-label': t('quick.title'), 'aria-busy': loading },
-          items.map((item, index) => h('div', {
-            key: item.id, id: listId + '-' + index, className: 'dsh-tab-quick__option', role: 'option',
-            'aria-selected': item.id === selectedId,
+          items.slice(page.first, page.end).map((item, index) => h('div', {
+            key: item.id, id: listId + '-' + (page.first + index), className: 'dsh-tab-quick__option', role: 'option',
+            'aria-selected': item.id === selectedId, 'aria-posinset': page.first + index + 1, 'aria-setsize': items.length,
             ref: (row) => { if (row) rowsRef.current.set(item.id, row); else rowsRef.current.delete(item.id) },
             onPointerDown: (event) => {
               if (event.button !== 0) return
@@ -181,6 +209,7 @@ export function createQuickOpenView(actions) {
               h('span', { className: 'dsh-tab-quick__workspace', title: item.workspace }, item.workspace)),
             item.current ? h('span', { className: 'dsh-tab-quick__current', role: 'img', 'aria-label': t('quick.current') },
               icon('m5.5 10 3 3 6-6', 14)) : null))),
+        quickResultPager(h, t, page, goToPage, { listId, className: 'dsh-tab-quick__pages', buttonClass: 'dsh-tab-quick__close' }),
         status ? h('p', { className: 'dsh-tab-quick__status' + (error ? ' dsh-tab-quick__status--error' : ''),
           role: error ? 'alert' : 'status', 'aria-live': error ? 'assertive' : 'polite' }, t(status)) : null))
   }

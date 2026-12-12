@@ -1,7 +1,6 @@
 export const WEB_STORAGE_KEY = 'koishi.web.pins.v1'
 export const WEB_PREFERENCES_KEY = 'koishi.web.preferences.v1'
 export const WEB_RESUME_KEY = 'koishi.web.resume.v1'
-const WEB_RESUME_MAX = 512
 const WEB_CARRIER_ID = /^web:[A-Za-z0-9:._-]{1,256}$/u
 export const SEARCH_ENGINES = Object.freeze({ google: 'https://www.google.com/search', bing: 'https://www.bing.com/search', duckduckgo: 'https://duckduckgo.com/' })
 export const DEFAULT_WEB_PREFERENCES = Object.freeze({ toolbarAutoHide: false, searchEngine: 'google' })
@@ -9,7 +8,7 @@ export const DEFAULT_WEB_PREFERENCES = Object.freeze({ toolbarAutoHide: false, s
 export function normalizeWebUrl(value, forbiddenOrigins = []) {
   if (typeof value !== 'string') throw new Error('invalidUrl')
   let input = value.trim()
-  if (!input || input.length > 8192) throw new Error('invalidUrl')
+  if (!input) throw new Error('invalidUrl')
   if (!/^[a-z][a-z\d+.-]*:/i.test(input) || /^[^\s/:?#]+:\d+(?:[/?#]|$)/.test(input)) input = 'https://' + input
   let url
   try { url = new URL(input) } catch { throw new Error('invalidUrl') }
@@ -19,17 +18,21 @@ export function normalizeWebUrl(value, forbiddenOrigins = []) {
 }
 
 export function normalizeWebFavicon(value, pageUrl, forbiddenOrigins = []) {
-  if (typeof value !== 'string' || !value.trim() || value.length > 8192) return null
+  if (typeof value !== 'string' || !value.trim()) return null
   try { return normalizeWebUrl(new URL(value, pageUrl).href, forbiddenOrigins) } catch { return null }
 }
 
 export function resolveWebInput(value, engine = 'google', forbiddenOrigins = []) {
-  if (typeof value !== 'string' || !value.trim() || value.trim().length > 8192) throw new Error('invalidUrl')
-  if (!Object.hasOwn(SEARCH_ENGINES, engine)) throw new Error('invalidSearchEngine')
+  if (typeof value !== 'string') throw new Error('invalidUrl')
   const input = value.trim()
+  if (!input) throw new Error('invalidUrl')
+  if (!Object.hasOwn(SEARCH_ENGINES, engine)) throw new Error('invalidSearchEngine')
   const searchOperator = /^(?:site|filetype|intitle|inurl|before|after):/i.test(input)
   const scheme = /^[a-z][a-z\d+.-]*:/i.test(input)
-  const host = /^(?:localhost|\[[\da-f:.]+\]|[^\s/?#:@]+\.[^\s/?#:@]+)(?::\d+)?(?:[/?#]|$)/i.test(input)
+  const authority = /^([^\s/?#:@]+)(?::\d+)?(?:[/?#]|$)/u.exec(input)?.[1]
+  const dot = authority?.indexOf('.', 1) ?? -1
+  const host = (dot > 0 && dot < authority.length - 1) || authority?.toLowerCase() === 'localhost'
+    || /^\[[\da-f:.]+\](?::\d+)?(?:[/?#]|$)/i.test(input)
   const hostPort = /^[^\s/:?#]+:\d+(?:[/?#]|$)/.test(input)
   const credentials = /^[^\s/?#]+@/.test(input)
   if (!searchOperator && (scheme || host || hostPort || credentials || input.startsWith('//'))) {
@@ -72,7 +75,10 @@ export function loadPinnedConfig(storage, forbiddenOrigins = []) {
 // Persist one return address, not history. Inspect explicitly named auth
 // endpoints and credential fields, but never reserialize the query/hash or
 // infer secrets from the length/shape of an ordinary URL value.
-const WEB_AUTH_PATH = /(?:^|\/)(?:auth(?:entication)?|oauth[12]?|oidc|saml2?|sso|cas)(?:\/[^/;]+)*\/(?:callback|redirect|return|authorize|acs|token|logout)(?:[/.;]|$)|(?:^|\/)(?:callback|oauth[-_]callback|auth[-_]callback|signin[-_]oidc|saml[-_]acs)(?:[/.;]|$)|^\/(?:login|log-in|logout|log-out|sign-in|signin|signout|sign-out|password-reset|reset-password|magic-link)(?:[/.;]|$)/iu
+const WEB_AUTH_CONTEXT = /^(?:auth(?:entication)?|oauth[12]?|oidc|saml2?|sso|cas)$/iu
+const WEB_AUTH_RETURN = /^(?:callback|redirect|return|authorize|acs|token|logout)(?:[.;]|$)/iu
+const WEB_AUTH_CALLBACK = /^(?:callback|oauth[-_]callback|auth[-_]callback|signin[-_]oidc|saml[-_]acs)(?:[.;]|$)/iu
+const WEB_LOGIN_PATH = /^\/(?:login|log-in|logout|log-out|sign-in|signin|signout|sign-out|password-reset|reset-password|magic-link)(?:[/.;]|$)/iu
 const WEB_CREDENTIAL_FIELDS = new Set([
   'access_token', 'refresh_token', 'id_token', 'token', 'oauth_token', 'oauth_token_secret', 'oauth_verifier',
   'authorization_code', 'code_verifier', 'samlrequest', 'samlresponse',
@@ -81,15 +87,31 @@ const WEB_CREDENTIAL_FIELDS = new Set([
   'x-goog-signature', 'x-goog-credential', 'x-goog-security-token',
 ])
 
-// Decode only for classification. Preserve a literal percent or a malformed
-// escape in an otherwise valid browser address, and inspect nested encodings.
+// Decode only for classification; preserve raw addresses, including malformed
+// escapes. If nesting exceeds the inspection budget, do not persist the URL.
 function webInspectUrlPart(value) {
   for (let depth = 0; depth < 4; depth++) {
     const next = value.replace(/%[\da-f]{2}/giu, escape => String.fromCharCode(Number.parseInt(escape.slice(1), 16)))
-    if (next === value) break
+    if (next === value) return value
     value = next
   }
-  return value
+  return /%[\da-f]{2}/iu.test(value) ? null : value
+}
+
+function webAuthPath(path) {
+  if (WEB_LOGIN_PATH.test(path)) return true
+  // A single pass avoids backtracking through a long chain of auth-like paths.
+  let context = false
+  let start = 0
+  while (start < path.length) {
+    let end = path.indexOf('/', start)
+    if (end < 0) end = path.length
+    const segment = path.slice(start, end)
+    if (WEB_AUTH_CALLBACK.test(segment) || (context && WEB_AUTH_RETURN.test(segment))) return true
+    context = WEB_AUTH_CONTEXT.test(segment) || (context && segment.length > 0 && !segment.includes(';'))
+    start = end + 1
+  }
+  return false
 }
 
 export function resumableWebUrl(value, forbiddenOrigins = []) {
@@ -98,32 +120,48 @@ export function resumableWebUrl(value, forbiddenOrigins = []) {
     const url = new URL(normalizeWebUrl(value, forbiddenOrigins))
     const path = webInspectUrlPart(url.pathname)
     const fragment = webInspectUrlPart(url.hash.slice(1))
-    const fragmentPath = fragment.split('?')[0]
+    if (path === null || fragment === null || webAuthPath(path)) return null
+    const question = fragment.indexOf('?')
+    const fragmentPath = question < 0 ? fragment : fragment.slice(0, question)
+    if (webAuthPath(fragmentPath.replace(/^!/u, ''))) return null
+    let exchangeContext = false, exchangeValue = false
+    const inspectField = key => {
+      const field = webInspectUrlPart(key)?.toLowerCase()
+      if (field === undefined || WEB_CREDENTIAL_FIELDS.has(field)) return false
+      if (field === 'redirect_uri' || field === 'response_type' || field === 'grant_type' || field === 'code_challenge' || field === 'client_id') exchangeContext = true
+      if (field === 'code' || field === 'state' || field === 'relaystate') exchangeValue = true
+      return !(exchangeContext && exchangeValue)
+    }
+    for (const key of url.searchParams.keys()) if (!inspectField(key)) return null
     // Fragment routers may carry either `#field=value`, `#/route?field=value`,
     // or their percent-encoded equivalents. An ordinary anchor is left intact.
-    const fragmentFields = fragment.includes('?') ? fragment.slice(fragment.indexOf('?') + 1) : fragment
-    const fields = new Set([...url.searchParams.keys(), ...fragmentFields.split('&')
-      .filter(part => part.includes('=')).map(part => part.split('=')[0])]
-      .map(key => webInspectUrlPart(key).toLowerCase()))
-    const exchangeContext = ['redirect_uri', 'response_type', 'grant_type', 'code_challenge', 'client_id'].some(key => fields.has(key))
-    if (WEB_AUTH_PATH.test(path) || WEB_AUTH_PATH.test(fragmentPath.replace(/^!/u, ''))
-      || [...fields].some(key => WEB_CREDENTIAL_FIELDS.has(key))
-      || (exchangeContext && ['code', 'state', 'relaystate'].some(key => fields.has(key)))) return null
+    let start = question + 1, equals = -1
+    for (let i = start; i <= fragment.length; i++) {
+      if (i === fragment.length || fragment[i] === '&') {
+        if (equals >= 0 && !inspectField(fragment.slice(start, equals))) return null
+        start = i + 1; equals = -1
+      } else if (equals < 0 && fragment[i] === '=') equals = i
+    }
     return url.href
   } catch { return null }
 }
 
 function createWebResumeLedger(storage, forbiddenOrigins) {
+  let cached
+  const remember = (raw, ledger) => { cached = { raw, ledger, forbidden: [...forbiddenOrigins] } }
   function read() {
     const raw = storage?.getItem(WEB_RESUME_KEY)
+    if (cached && raw === cached.raw && forbiddenOrigins.length === cached.forbidden.length
+      && cached.forbidden.every((origin, i) => origin === forbiddenOrigins[i])) return cached.ledger
+    cached = undefined
     if (raw == null) return { pages: new Map(), dirty: false }
-    if (typeof raw !== 'string' || raw.length > 5_000_000) return null
+    if (typeof raw !== 'string') return null
     const parsed = JSON.parse(raw)
     // Unknown formats are left alone instead of being overwritten on upgrade.
     if (parsed?.version !== 1 || !Array.isArray(parsed.pages)) return null
     const pages = new Map()
-    let dirty = parsed.pages.length > WEB_RESUME_MAX
-    for (const pair of parsed.pages.slice(-WEB_RESUME_MAX)) {
+    let dirty = false
+    for (const pair of parsed.pages) {
       if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || !WEB_CARRIER_ID.test(pair[0])) { dirty = true; continue }
       const [id, value] = pair
       if (pages.delete(id)) dirty = true // The last record is authoritative, even if unsafe.
@@ -131,10 +169,14 @@ function createWebResumeLedger(storage, forbiddenOrigins) {
       if (url === null || url !== value) dirty = true
       if (url) pages.set(id, url)
     }
-    return { pages, dirty }
+    const ledger = { pages, dirty }
+    if (!dirty) remember(raw, ledger)
+    return ledger
   }
   function save(pages) {
-    storage?.setItem(WEB_RESUME_KEY, JSON.stringify({ version: 1, pages: [...pages].slice(-WEB_RESUME_MAX) }))
+    const raw = JSON.stringify({ version: 1, pages: [...pages] })
+    storage?.setItem(WEB_RESUME_KEY, raw)
+    remember(raw, { pages, dirty: false })
   }
   function mutate(id, url) {
     if (typeof id !== 'string' || !WEB_CARRIER_ID.test(id)) return
@@ -143,9 +185,10 @@ function createWebResumeLedger(storage, forbiddenOrigins) {
       if (!current) return
       const { pages, dirty } = current
       if (!dirty && (url ? pages.get(id) === url : !pages.has(id))) return
-      pages.delete(id)
-      if (url) pages.set(id, url)
-      save(pages)
+      const next = new Map(pages)
+      next.delete(id)
+      if (url) next.set(id, url)
+      save(next)
     } catch { /* An unavailable ledger must not block browser navigation. */ }
   }
   try {
@@ -275,7 +318,13 @@ export function createWebWorkspace(options) {
         r.url = nextUrl
       } catch { /* about:blank and protected intermediates are not exposed as addresses. */ }
     }
-    if (Array.isArray(change.favicons)) r.favicon = change.favicons.slice(0, 16).map(value => normalizeWebFavicon(value, r.url, forbidden)).find(Boolean) ?? null
+    if (Array.isArray(change.favicons)) {
+      r.favicon = null
+      for (const value of change.favicons) {
+        const favicon = normalizeWebFavicon(value, r.url, forbidden)
+        if (favicon) { r.favicon = favicon; break }
+      }
+    }
     if (typeof change.title === 'string' && !r.pinned && change.title.trim()) r.title = change.title.trim().slice(0, 240)
     for (const key of ['loading', 'canGoBack', 'canGoForward']) if (typeof change[key] === 'boolean') r[key] = change[key]
     if (change.error === 'rendererStopped') r.replaceCarrier = true
@@ -382,6 +431,7 @@ export function createWebWorkspace(options) {
     },
     inputUrl: userTarget,
     activate,
+    resetPreferences() { setPreferences(DEFAULT_WEB_PREFERENCES) },
     setToolbarAutoHide(value) {
       if (typeof value !== 'boolean') fail('invalidPreference')
       setPreferences({ toolbarAutoHide: value })

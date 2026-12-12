@@ -1,10 +1,11 @@
 import { denFileMeta } from './den-file-model.mjs'
 import { denConvertRecoveredPaths } from './den-document-engine.mjs'
+import { DESK_DEFAULTS } from './preferences.mjs'
 
 // Client-side layout; local document paths reopen through Desktop I/O. Session,
 // workspace, and terminal references still use their separate Host controls.
 export const DEN_STORAGE_KEY = 'koishi.web.desks.v1'
-export const DEN_DEFAULT_BOARD_WIDTH = 0.5
+export const DEN_DEFAULT_BOARD_WIDTH = DESK_DEFAULTS.boardWidth / 100
 const DEN_DEFAULT_DESK_ID = 'den:desk'
 const DEN_LEGACY_SESSIONS = 'dsh.tab.view.v2'
 const DEN_LEGACY_OLDER_SESSIONS = 'dsh.tab.openSessions.v1'

@@ -24,13 +24,19 @@ export function createDenNoteCompletionClient(win, { timeoutMs = 62_000 } = {}) 
   } catch {}
   const common = { mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store' }
   const failure = code => Object.assign(Error('Note completion is unavailable'), { code })
-  let disposed = false
-  const active = new AbortController()
+  let disposed = false, active = new AbortController()
   return {
-    ready: () => !!endpoint && !disposed,
-    dispose() { disposed = true; active.abort() },
+    ready: () => !!endpoint && !!active,
+    key: () => active,
+    setEnabled(enabled) {
+      if (disposed || enabled === !!active) return
+      const previous = active
+      active = enabled ? new AbortController() : null
+      previous?.abort()
+    },
+    dispose() { disposed = true; active?.abort(); active = null },
     async request(prefix, callerSignal, syntax = 'prose') {
-      if (!endpoint || disposed) throw failure('notConfigured')
+      if (!endpoint || !active) throw failure('notConfigured')
       if (typeof prefix !== 'string' || !prefix.trim() || prefix.length > 2000 || !prefix.isWellFormed()) throw failure('invalidContext')
       if (!SYNTAX.has(syntax)) throw failure('invalidContext')
       const signals = [active.signal, AbortSignal.timeout(timeoutMs)]

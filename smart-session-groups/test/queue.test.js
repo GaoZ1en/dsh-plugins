@@ -15,7 +15,7 @@ async function fixture(options={}){
   const d=await store.snapshot('w');await store.mutate('w',d.revision,{type:'settings',patch:{provider:'p',model:'m',enabled:true}});
   let dialogue=[{role:'user',text:'quantum gravity'}];let busy=false;
   const ledger=new UsageLedger(metadata,()=>now);
-  const queue=new ClassificationQueue({store,ledger,now:()=>now,debounceMs:30,setTimer:()=>({unref(){}}),clearTimer:()=>{},
+  const queue=new ClassificationQueue({store,ledger,capturePrivacy:()=>({current:()=>true}),now:()=>now,debounceMs:30,setTimer:()=>({unref(){}}),clearTimer:()=>{},
     loadSource:async()=>{reads++;return {eligible:true,busy,dialogue,endSeq:9,assertCurrent(){if(busy)throw Object.assign(Error('busy'),{code:'source-changed'});}};},
     predict:async(...args)=>{calls++;if(options.predict)return options.predict(...args);return {result:{targetGroupId:null,newGroups:[],confidence:0.2,reason:'uncertain'},usage:{inputTokens:10,outputTokens:3,reported:true}};}});
   return {queue,store,ledger,documents,metadata,members,get calls(){return calls;},get reads(){return reads;},setBusy:v=>busy=v,

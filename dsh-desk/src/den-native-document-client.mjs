@@ -1,4 +1,4 @@
-import { DEN_NOTE_LIMIT, denFileByteLimit, denDocumentId, denFileMeta, denLocalFilePath } from './den-file-model.mjs'
+import { denDocumentId, denFileMeta, denLocalFilePath } from './den-file-model.mjs'
 
 const DEN_DOCUMENT_CHUNK = 512 * 1024
 const denDocumentVersion = value => typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(value)
@@ -43,7 +43,7 @@ export function denNativeDocumentClient(env = globalThis) {
         if (meta?.name !== name || meta.type !== type || meta.path !== path) throw denDocumentClientError('fileMismatch')
         const { size, version } = meta
         if (!denDocumentVersion(version)) throw denDocumentClientError('fileReadFailed')
-        if (!Number.isSafeInteger(size) || size < 0 || size > denFileByteLimit(type)) throw denDocumentClientError('fileSize')
+        if (!Number.isSafeInteger(size) || size < 0) throw denDocumentClientError('fileReadFailed')
         return { name, size, lastModified: version,
           async arrayBuffer() {
             checkRead()
@@ -65,7 +65,6 @@ export function denNativeDocumentClient(env = globalThis) {
         async saveVersion(version, text) {
           lifetime.signal.throwIfAborted()
           if (!denDocumentVersion(version) || typeof text !== 'string') throw denDocumentClientError('fileWriteDenied')
-          if (text.length > DEN_NOTE_LIMIT || new TextEncoder().encode(text).byteLength > DEN_NOTE_LIMIT) throw denDocumentClientError('fileSize')
           const saved = await call('save', { path, version, text })
           if (!denDocumentVersion(saved?.version)) throw denDocumentClientError('fileWriteDenied')
           return saved.version
@@ -79,7 +78,7 @@ export function denNativeDocumentClient(env = globalThis) {
     ...(typeof bridge.legacyPaths === 'function' && typeof bridge.clearLegacyPaths === 'function' ? {
       async legacyPaths() {
         const rows = await bridge.legacyPaths()
-        if (!Array.isArray(rows) || rows.length > 256) throw denDocumentClientError('fileReadFailed')
+        if (!Array.isArray(rows)) throw denDocumentClientError('fileReadFailed')
         const paths = new Map()
         for (const row of rows) {
           if (!denDocumentId(row?.id) || !denLocalFilePath(row?.path) || paths.has(row.id)) throw denDocumentClientError('fileReadFailed')

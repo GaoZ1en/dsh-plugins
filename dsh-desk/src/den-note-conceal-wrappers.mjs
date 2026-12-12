@@ -1,6 +1,5 @@
 // Wrapper projections own only their TeX scaffolding wherever possible. Source
 // offsets (including marks on still-editable arguments) are UTF-16 coordinates.
-const MAX_WRAPPER_SOURCE = 256
 const FONT = new Map([
   ['\\mathrm', 'roman'], ['\\mathbf', 'bold-roman'], ['\\boldsymbol', 'bold'],
   ['\\mathcal', 'calligraphic'], ['\\mathbb', 'double-struck'],
@@ -25,14 +24,15 @@ const COLORS = new Set(`aliceblue antiquewhite aqua aquamarine azure beige bisqu
   palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple
   red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray
   slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen`.split(/\s+/u))
-const CONTROL = /^\\(?:[A-Za-z]+|[^\r\n])/u
+const COLOR_MAX_LENGTH = Math.max(7, ...Array.from(COLORS, color => color.length))
+const CONTROL = /\\(?:[A-Za-z]+|[^\r\n])/uy
 const UNSAFE_SINGLE = /[\s\p{C}\p{M}{}\\%^_&$#~]/u
 const TEXT_SPECIAL = /[\p{Cc}{}\\%^_&$#~]/u
 const ACCENT_BASE = /^[\p{L}\p{N}\p{S}]\p{M}*$/u
 const visible = text => /[^\s\p{C}]/u.test(text)
 
 export function denConcealSafeColor(raw) {
-  if (typeof raw !== 'string' || raw.length > 32) return undefined
+  if (typeof raw !== 'string' || raw.length > COLOR_MAX_LENGTH) return undefined
   if (/^[0-9a-f]{6}$/iu.test(raw) && /\d/u.test(raw)) return '#' + raw.toLowerCase()
   if (!/^(?:[A-Za-z]+|#(?:[0-9a-f]{3}|[0-9a-f]{6}))$/iu.test(raw) || /\s/u.test(raw)) return undefined
   const color = raw.toLowerCase()
@@ -40,42 +40,16 @@ export function denConcealSafeColor(raw) {
 }
 
 function controlAt(source, from, limit) {
-  const raw = CONTROL.exec(source.slice(from, limit))?.[0]
-  if (!raw || (from + raw.length === limit && /^\\[A-Za-z]+$/u.test(raw) && /[A-Za-z]/u.test(source[limit] ?? ''))) return undefined
-  return raw
+  CONTROL.lastIndex = from
+  const raw = CONTROL.exec(source)?.[0]
+  return raw && from + raw.length <= limit ? raw : undefined
 }
 
-function groupArgument(source, open, limit, groupAt) {
-  const fast = groupAt?.get(open)?.from
-  // The editor's structural parser also pairs parentheses, unlike TeX groups.
-  // Only trust its shortcut on bodies with no syntax that needs re-lexing.
-  if (open < fast && fast < limit && source[fast] === '}' && !/[{}\\%\r\n]/u.test(source.slice(open + 1, fast))) {
-    return { from: open + 1, to: fast, end: fast + 1 }
-  }
-  let depth = 1
-  for (let at = open + 1; at < limit;) {
-    const c = source[at]
-    if (c === '%' || c === '\r' || c === '\n') return undefined
-    if (c === '\\') {
-      const raw = controlAt(source, at, limit)
-      // A verbatim delimiter can be a brace; decline rather than interpreting
-      // its payload as the wrapper's syntax.
-      if (!raw || raw === '\\verb') return undefined
-      at += raw.length
-      continue
-    }
-    if (c === '{') depth++
-    else if (c === '}' && --depth === 0) return { from: open + 1, to: at, end: at + 1 }
-    at++
-  }
-  return undefined
-}
-
-function argument(source, after, limit, { groupAt, gap, glyphFor }, braced = false) {
+function argument(source, after, limit, { groupArgument, gap, glyphFor }, braced = false) {
   let at = after
   while (at < limit && (source[at] === ' ' || source[at] === '\t')) at++
   if (at === limit || !gap(after, at)) return undefined
-  if (source[at] === '{') return groupArgument(source, at, limit, groupAt)
+  if (source[at] === '{') return groupArgument(at)
   if (braced) return undefined
   if (source[at] === '\\') {
     const raw = controlAt(source, at, limit)
@@ -106,13 +80,12 @@ export function denConcealWrappers(source, ctx, options) {
     if (!allowProtected && blocked(from, token.to)) continue
 
     const after = token.to + Number(value === '\\operatorname' && source[token.to] === '*')
-    const limit = Math.min(end, from + MAX_WRAPPER_SOURCE)
-    let body = argument(source, after, limit, options, colored), color
+    let body = argument(source, after, end, options, colored), color
     if (!body) continue
     if (colored) {
       color = denConcealSafeColor(source.slice(body.from, body.to))
       if (!color) continue
-      body = argument(source, body.end, limit, options, true)
+      body = argument(source, body.end, end, options, true)
       if (!body) continue
     }
     const raw = source.slice(body.from, body.to)

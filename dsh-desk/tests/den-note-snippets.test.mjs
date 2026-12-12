@@ -78,7 +78,6 @@ test('refuses executable snippets and problematic regex atom/group combinations'
     assert.deepEqual(result.rules, [])
   }
   assert.deepEqual(compile('\n/* empty */ export default {defaults:false,rules:[]}'), [])
-  assert.ok(denCompileNoteSnippets(' '.repeat(131073)).error)
 })
 
 test('text snippets leave YAML, code, wiki destinations and math untouched', () => {

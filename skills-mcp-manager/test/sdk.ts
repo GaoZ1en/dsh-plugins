@@ -1,8 +1,16 @@
-/** Exact rc.1 SDK test composition: the registry no longer owns execution. */
+/** Both development and Desktop SDKs require a separate native executor. */
 import assert from 'node:assert/strict'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolExecutionInput, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import * as nativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+
+/** Never launch the GUI binary for the disposable MCP server. */
+export function fixtureNode(): string {
+  if (!process.versions.electron) return process.execPath
+  const node = process.env.MANAGER_TEST_NODE
+  assert.ok(node && node.startsWith('/') && node !== process.execPath, 'Provide the absolute Node.js path for the stdio fixture')
+  return node
+}
 
 export async function installExecutor(ctx: Context): Promise<void> {
   await ctx.plugin(nativeExecutor)

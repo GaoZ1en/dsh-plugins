@@ -10,6 +10,26 @@ const fixture = (fetch, baseURI = 'http://127.0.0.1:59435/desk/') => ({
 const generation = '00000000-0000-4000-8000-000000000003'
 const ready = () => new Response(null, { status: 204, headers: { 'X-Koishi-Note-Completion': generation } })
 
+test('disabling completion aborts preflight and revokes old suggestions without sending a draft', async () => {
+  const sent = []
+  const client = createDenNoteCompletionClient(fixture(async (_, req) => {
+    sent.push(req.method)
+    return req.method === 'GET' ? ready() : new Response('text')
+  }))
+  const key = client.key()
+  const pending = client.request('prefix')
+  client.setEnabled(false)
+  await assert.rejects(pending, { name: 'AbortError' })
+  await assert.rejects(client.request('draft'), { code: 'notConfigured' })
+  assert.equal(client.ready(), false)
+  assert.deepEqual(sent, ['GET'])
+  client.setEnabled(true)
+  assert.notEqual(client.key(), key)
+  assert.equal(await client.request('draft'), 'text')
+  client.dispose(); client.setEnabled(true)
+  assert.equal(client.ready(), false)
+})
+
 test('the only request payload is the explicit prefix; transport is authenticated, mount-relative and nonredirecting', async () => {
   const calls = [], env = fixture(async (url, options) => { calls.push([url, options]); return calls.length === 1 ? ready() : new Response(' therefore $x=1$.') })
   const client = createDenNoteCompletionClient(env)

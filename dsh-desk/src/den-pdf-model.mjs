@@ -1,6 +1,4 @@
-import { DEN_PDF_LIMIT } from './den-file-model.mjs'
-
-export const DEN_PDF_MAX_BYTES = DEN_PDF_LIMIT
+export const DEN_PDF_ASSET_BASE = '/koishi-desk-assets/pdf-6.5.438/'
 export const DEN_PDF_MIN_ZOOM = 0.5
 export const DEN_PDF_MAX_ZOOM = 3
 
@@ -13,14 +11,14 @@ export function denPdfPage(value, count = Number.MAX_SAFE_INTEGER) {
 }
 
 export function denPdfPageInput(text, count) {
-  if (typeof text !== 'string' || !/^\d{1,8}$/u.test(text.trim())) return null
+  if (typeof text !== 'string' || !/^\d+$/u.test(text.trim())) return null
   const value = Number(text)
   return Number.isSafeInteger(value) && value > 0 && value <= count ? value : null
 }
 
 export function denPdfBytes(source) {
   const value = source instanceof Uint8Array ? source : source instanceof ArrayBuffer ? new Uint8Array(source) : null
-  if (!value?.byteLength || value.byteLength > DEN_PDF_MAX_BYTES) return null
+  if (!value?.byteLength) return null
   // PDF.js transfers the buffer to its worker. The source belongs to the file
   // board and must remain usable for retry, refresh and other views.
   return new Uint8Array(value)
@@ -30,10 +28,14 @@ class DenPdfOfflineBinaryFactory {
   fetch() { return Promise.reject(new Error('PDF optional external resources are disabled')) }
 }
 
-export function denPdfDocumentOptions(data, worker) {
-  return { data, worker, enableXfa: false, isEvalSupported: false, useWasm: false, useWorkerFetch: false,
+export function denPdfDocumentOptions(data, worker, workerUrl) {
+  // Even with WASM disabled, PDF.js uses wasmUrl for its pinned JS fallback.
+  // Resolve from the validated worker's application origin, not from the PDF.
+  return { data, worker, wasmUrl: new URL(DEN_PDF_ASSET_BASE, workerUrl).href,
+    enableXfa: false, isEvalSupported: false, useWasm: false, useWorkerFetch: false,
     enableHWA: false, disableWorkerRendering: true, disableAutoFetch: true, disableStream: true, disableRange: true,
-    BinaryDataFactory: DenPdfOfflineBinaryFactory, maxImageSize: 24_000_000, canvasMaxAreaInBytes: 64_000_000 }
+    // PDF.js may downsample large images; do not silently omit them with maxImageSize.
+    BinaryDataFactory: DenPdfOfflineBinaryFactory, canvasMaxAreaInBytes: 64_000_000 }
 }
 
 /** The only executed URL is the pinned engine worker, never a document URL. */
@@ -44,7 +46,7 @@ export function denPdfWorkerUrl(source, base) {
   const web = ['https:', 'http:'].includes(origin.protocol) && url.protocol === origin.protocol && url.origin === origin.origin
   const desktop = origin.protocol === 'dsh-app:' && origin.host === 'app'
     && url.protocol === 'dsh-app:' && url.host === 'app'
-    && url.pathname === '/koishi-desk-assets/pdf-6.5.438/pdf.worker.min.mjs' && !url.search
+    && url.pathname === DEN_PDF_ASSET_BASE + 'pdf.worker.min.mjs' && !url.search
   if ((!web && !desktop) || url.username || url.password || url.hash) {
     throw new Error('PDF worker must be a same-origin application asset')
   }
@@ -72,9 +74,20 @@ export function denPdfFeedback(presented, error, requested, visible) {
   }
 }
 
+const denPdfDimensions = (width, height) => Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0
+// Leave headroom for scroll chrome below Chromium's layout coordinate limit.
+const DEN_PDF_LAYOUT_AXIS = 2 ** 24
+
+export function denPdfViewportScale(width, height, viewWidth, zoom) {
+  if (!denPdfDimensions(width, height) || !denPdfDimensions(viewWidth, zoom)) return 0
+  const scale = Math.min(viewWidth * zoom / width, DEN_PDF_LAYOUT_AXIS / Math.max(width, height))
+  return Number.isFinite(scale) ? scale : 0
+}
+
 export function denPdfPixelRatio(width, height, dpr) {
-  if (![width, height].every(n => Number.isFinite(n) && n > 0 && n <= 16000)) return 0
-  return Math.min(Number.isFinite(dpr) && dpr > 0 ? dpr : 1, 2, 8192 / width, 8192 / height, Math.sqrt(12_000_000 / width / height))
+  if (!denPdfDimensions(width, height)) return 0
+  const areaRatio = Math.sqrt(12_000_000) / Math.sqrt(width) / Math.sqrt(height)
+  return Math.min(Number.isFinite(dpr) && dpr > 0 ? dpr : 1, 2, 8192 / width, 8192 / height, areaRatio)
 }
 
 function denPdfNormalized(value) {

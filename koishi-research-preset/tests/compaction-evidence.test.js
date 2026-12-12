@@ -109,9 +109,9 @@ async function rejectsWithoutWrites(entries, messages, pattern = /match|empty|am
 }
 
 test('JSONL v1 reconstructs exact Chinese/English formula text and long edit old/new arguments', async () => {
-  const body = 'a'.repeat(199) + '😀' + '\r\n中文 English: δL=E·δφ+dθ; Ω_Σ=∫_Σω，n²=−1.\\alpha\t' + '量子🧮gravity'.repeat(130) + '\u0000\u2028\u2029';
+  const body = 'a'.repeat(199) + '😀' + '\r\n中文 English: x−y=Δ; Ω=Σ_i x_i, a²+b²=c².\\alpha\t' + '颜色🧮label'.repeat(130) + '\u0000\u2028\u2029';
   const oldString = 'old_string 原式 R_{ab} − ½Rg_{ab}=8πGT_{ab}\n'.repeat(60);
-  const newString = 'new_string: E=mc² 😀\nδQ_ξ−ι_ξθ；边界 Γ，(+---)\n'.repeat(85);
+  const newString = 'new_string: a+b=c 😀\nα+β=γ；标签 Γ，(+−+)\n'.repeat(85);
   const args = JSON.stringify({ file_path: '/研究路径/公式.tex', old_string: oldString, new_string: newString, replace_all: false });
   const assistant = { role: 'assistant', id: 'assistant-edit', content: [{ type: 'tool-call', id: 'call-edit', name: 'edit', arguments: args }] };
   const { rows, calls, result, refs } = await archived([[80, text(body)], [12, assistant]]);
@@ -132,10 +132,10 @@ test('JSONL v1 reconstructs exact Chinese/English formula text and long edit old
   assert.equal(calls[1].suggestedName, 'research-context-index.txt');
   assert.ok(!result.footer.includes(body));
   assert.ok(!result.footer.includes(oldString));
-  assert.ok(result.footer.includes(`历史事件索引: ${refs[1].locator}`));
-  assert.ok(result.footer.includes(`历史分段原文: ${refs[0].locator}`));
-  assert.ok(result.footer.includes('sessionId: session-evidence-test'));
-  assert.match(result.footer, /先用 read.*索引.*read.*limit:10/);
+  assert.equal(result.footer, `历史事件索引: ${refs[1].locator}`);
+  assert.ok(calls[1].content.includes(refs[0].locator));
+  assert.ok(calls[1].content.includes('sessionId: session-evidence-test'));
+  assert.match(calls[1].content, /read.*索引.*read.*limit:10/);
 });
 
 test('all surrogate boundaries, empty strings and unpaired original UTF-16 units survive unchanged', async () => {
@@ -284,7 +284,7 @@ test('attachment allowlist preserves references and typed dimensions, never bina
   assertSchema(rows);
 });
 
-test('index provides exact JSONL line ranges and bounds long locator lines; footer keeps full paths', async () => {
+test('index provides exact JSONL line ranges and bounds long locator lines; footer keeps only the exact index locator', async () => {
   const path = '/actual/' + '长路径😀'.repeat(75) + '/readable.jsonl';
   const indexPath = '/actual/' + '索引'.repeat(110) + '/index.txt';
   const messages = [text('first '.repeat(100)), text('second '.repeat(110), 'assistant')];
@@ -300,8 +300,7 @@ test('index provides exact JSONL line ranges and bounds long locator lines; foot
     assert.ok(rows[Number(end)]?.eventSeq !== Number(seq));
   }
   assert.equal([...index.matchAll(/\| jsonlLines: /g)].length, 2);
-  assert.ok(result.footer.includes(`历史事件索引: ${indexPath}\n`));
-  assert.ok(result.footer.includes(`历史分段原文: ${path}\n`));
+  assert.equal(result.footer, `历史事件索引: ${indexPath}`);
 });
 
 test('old checkpoint references remain literal body text and never trigger recursive reads', async () => {
@@ -323,17 +322,9 @@ test('input, projected messages, persistent events and surface are immutable', a
   assert.deepEqual({ input, events: f.events, surface: f.session.surface, message }, baseline);
 });
 
-test('footer offers raw event read only when the actual input tools contain it, with no search dependency', async () => {
-  const entries = [[1, text('evidence')]];
-  for (const tools of [undefined, [], [{ name: 'session_event_search' }], [{ name: 'other', description: 'session_event_read' }]]) {
-    const { result } = await archived(entries, undefined, { tools });
-    assert.ok(!result.footer.includes('session_event_read'));
-    assert.ok(!result.footer.includes('session_event_search'));
-  }
-  const { result } = await archived(entries, undefined, { tools: [{ name: 'session_event_read' }] });
-  assert.match(result.footer, /如仍有 session_event_read 工具/);
-  assert.match(result.footer, /session_id.*seq/);
-  assert.match(result.footer, /工具不可用时使用上述阅读副本，不改变检索开关/);
+test('a history tool does not add session metadata or historical commands to the footer', async () => {
+  const { result } = await archived([[1, text('evidence')]], undefined, { tools: [{ name: 'session_event_read' }] });
+  assert.equal(result.footer, `历史事件索引: ${result.indexRef.locator}`);
 });
 
 test('already aborted signal prevents projection and every save', async () => {
@@ -387,7 +378,7 @@ test('storage failure on either save propagates exactly; cancellation after fail
 });
 
 test('both real nonempty distinct locators are mandatory; suggested names are never used as references', async () => {
-  for (const bad of [undefined, null, '', '  \n ', 7]) {
+  for (const bad of [undefined, null, '', '  \n ', 'path\nextra', 'path\rtext', 7]) {
     for (const target of [0, 1]) {
       const locators = ['/actual/view.jsonl', '/actual/index.txt']; locators[target] = bad;
       const f = fixture([[1, text('a')]]); const s = storage({ locators });

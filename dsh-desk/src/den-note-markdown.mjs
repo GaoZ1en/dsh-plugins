@@ -1,15 +1,12 @@
-import { DEN_RASTER_LIMIT } from './den-file-model.mjs'
-import { DEN_NOTE_RASTER_TOO_LARGE, denNoteRelativeParts } from './den-note-links.mjs'
+import { denNoteRelativeParts } from './den-note-links.mjs'
+import { denNoteMathEqual } from './den-note-math-render.mjs'
 // Structural projection of the pinned CodeMirror Markdown tree. All edits go
 // through CodeMirror transactions; decorations never become the document.
-const DEN_MD_TABLE_LIMIT = 28_000
-const DEN_MD_ROW_LIMIT = 180
-const DEN_MD_CELL_LIMIT = 1600
 const DEN_MD_HEADING = /^(?:ATX|Setext)Heading([1-6])$/u
-const DEN_MD_KEY = /^\s*([\p{L}_][\p{L}\p{N}_. -]{0,79}|"[^"\r\n]+"|'[^'\r\n]+')\s*:\s*(.*)$/u
-const DEN_MD_CALLOUT = /^\[!([\w-]{1,36})\]([+-])?(?:[ \t]+|$)/u
+const DEN_MD_KEY = /^\s*([\p{L}_][\p{L}\p{N}_. -]*(?<! )|"[^"\r\n]+"|'[^'\r\n]+')\s*:\s*(.*)$/u
+const DEN_MD_CALLOUT = /^\[!([\w-]+)\]([+-])?(?:[ \t]+|$)/u
 const DEN_MD_CALLOUT_ICON = Object.freeze({ note: '◆', info: 'ℹ', abstract: '≡', summary: '≡', tip: '✧', hint: '✧', important: '✧', success: '✓', question: '?', warning: '!', caution: '!', danger: '!', failure: '×', bug: '×', example: '▤', quote: '❝' })
-const DEN_MD_TEXT = Object.freeze({ properties: 'Properties', task: 'Task', checked: 'Completed task', table: 'Table', imageTooLarge: 'Image exceeds 2 MiB' })
+const DEN_MD_TEXT = Object.freeze({ properties: 'Properties', task: 'Task', checked: 'Completed task', table: 'Table' })
 
 const denMdChildren = node => {
   const result = []
@@ -25,24 +22,33 @@ const denMdUnescape = text => text.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{
 const DEN_MD_RASTER = /\.(?:png|jpe?g|webp|gif|avif)$/iu
 const DEN_MD_RASTER_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'])
 
+const denMdInlineInputs = new WeakMap()
+const denMdBlockId = /\^([\p{L}\p{N}_-]+)(?=[ \t]*(?:\n|$))/uy
+const denMdFootnote = /\[\^([\p{L}\p{N}_-]+)\]/uy
+const denMdWiki = /(!?)\[\[([^\[\]|\r\n]+?)(?:\|([^\[\]\r\n]+))?\]\]/uy
 function denMdInlineSpecial(cx, next, pos) {
   if (next !== 33 && next !== 37 && next !== 61 && next !== 91 && next !== 94) return -1
-  if (next === 94) {
-    if (pos > cx.offset && !/^\s$/u.test(cx.slice(pos - 1, pos))) return -1
-    const tail = cx.slice(pos, Math.min(cx.end, pos + 128))
-    const match = /^\^([\p{L}\p{N}_-]{1,80})(?=[ \t]*(?:\n|$))/u.exec(tail)
-    return match ? cx.addElement(cx.elt('DeskBlockId', pos, pos + match[0].length)) : -1
-  }
   const check = cx.char(pos + 1)
   if (next === 33 && (check !== 91 || cx.char(pos + 2) !== 91)) return -1
   if (next === 37 && check !== 37 || next === 61 && check !== 61 || next === 91 && check !== 91 && check !== 94) return -1
-  const raw = cx.slice(pos, Math.min(cx.end, pos + 2048))
+  let input = denMdInlineInputs.get(cx)
+  if (!input) {
+    input = { text: cx.slice(cx.offset, cx.end), closes: new Map() }
+    denMdInlineInputs.set(cx, input)
+  }
+  const at = pos - cx.offset
+  const parse = re => { re.lastIndex = at; return re.exec(input.text) }
+  if (next === 94) {
+    if (at > 0 && !/\s/u.test(input.text[at - 1])) return -1
+    const match = parse(denMdBlockId)
+    return match ? cx.addElement(cx.elt('DeskBlockId', pos, pos + match[0].length)) : -1
+  }
   if (next === 91 && check === 94) {
-    const match = /^\[\^([\p{L}\p{N}_-]{1,80})\]/u.exec(raw)
+    const match = parse(denMdFootnote)
     return match ? cx.addElement(cx.elt('DeskFootnote', pos, pos + match[0].length)) : -1
   }
   if (next === 91 || next === 33) {
-    const match = /^(!?)\[\[([^\[\]|\r\n]+?)(?:\|([^\[\]\r\n]+))?\]\]/u.exec(raw)
+    const match = parse(denMdWiki)
     if (!match || !match[2].trim()) return -1
     const start = pos + match[1].length + 2
     const body = [cx.elt('DeskWikiTarget', start, start + match[2].length)]
@@ -50,10 +56,24 @@ function denMdInlineSpecial(cx, next, pos) {
     return cx.addElement(cx.elt(match[1] ? 'DeskEmbed' : 'DeskWiki', pos, pos + match[0].length, body))
   }
   const delimiter = next === 37 ? '%%' : '=='
-  let end = raw.indexOf(delimiter, 2)
-  while (end > 0 && raw[end - 1] === '\\') end = raw.indexOf(delimiter, end + 2)
-  if (end < 0 || (delimiter === '==' && (end === 2 || raw.slice(2, end).includes('\n')))) return -1
-  return cx.addElement(cx.elt(delimiter === '%%' ? 'DeskComment' : 'DeskHighlight', pos, pos + end + 2))
+  // Inline parsing visits candidates in order. Reuse the nearest closer (or
+  // EOF), so many unmatched/escaped markers do not rescan the same paragraph.
+  function after(mark, from) {
+    let end = input.closes.get(mark)
+    if (end === undefined || end !== -1 && end < from) {
+      end = input.text.indexOf(mark, from)
+      if (mark !== '\n') while (end >= 0 && input.text[end - 1] === '\\') end = input.text.indexOf(mark, end + 2)
+      input.closes.set(mark, end)
+    }
+    return end
+  }
+  const end = after(delimiter, at + 2)
+  if (end < 0) return -1
+  if (delimiter === '==') {
+    const newline = after('\n', at + 2)
+    if (end === at + 2 || newline >= 0 && newline < end) return -1
+  }
+  return cx.addElement(cx.elt(delimiter === '%%' ? 'DeskComment' : 'DeskHighlight', pos, cx.offset + end + 2))
 }
 
 export const DEN_NOTE_MARKDOWN_LANGUAGE = Object.freeze({
@@ -62,7 +82,7 @@ export const DEN_NOTE_MARKDOWN_LANGUAGE = Object.freeze({
 })
 
 export function denMdSafeLink(target, label, embed = false, wiki = false) {
-  if (typeof target !== 'string' || !target || target.length > 1536) return null
+  if (typeof target !== 'string' || !target) return null
   const clean = denMdUnescape(target.trim())
   if (!clean || /[\u0000-\u001f\u007f]/u.test(clean)) return null
   if (clean.startsWith('#')) return { kind: 'anchor', target: clean.slice(1), label }
@@ -81,7 +101,7 @@ export function denMdSafeLink(target, label, embed = false, wiki = false) {
 
 export function denMdEmbedInfo(link, alias) {
   if (link?.kind !== 'embed' || !DEN_MD_RASTER.test(link.target.split('#', 1)[0])) return null
-  const dimensions = typeof alias === 'string' && /^(\d{1,4})(?:x(\d{1,4}))?$/u.exec(alias)
+  const dimensions = typeof alias === 'string' && /^(\d+)(?:x(\d+))?$/u.exec(alias)
   const label = dimensions ? link.target.split(/[\/#]/u).filter(Boolean).at(-1) : link.label
   return { target: link.target, label, width: dimensions ? Math.min(1200, Math.max(24, Number(dimensions[1]))) : undefined,
     height: dimensions?.[2] ? Math.min(1200, Math.max(24, Number(dimensions[2]))) : undefined }
@@ -90,14 +110,13 @@ export function denMdEmbedInfo(link, alias) {
 function denMdProperties(doc) {
   if (doc.lines < 2 || !/^\uFEFF?---[ \t]*$/u.test(doc.line(1).text)) return null
   const values = []
-  for (let number = 2; number <= Math.min(doc.lines, 220); number++) {
+  for (let number = 2; number <= doc.lines; number++) {
     const line = doc.line(number)
-    if (line.to > 18_000) return null
     if (/^(?:---|\.\.\.)[ \t]*$/u.test(line.text)) {
       return { from: 0, to: line.to, values }
     }
     const entry = DEN_MD_KEY.exec(line.text)
-    if (entry) values.push({ name: entry[1], value: entry[2] })
+    if (entry) values.push({ name: entry[1].trimEnd(), value: entry[2] })
   }
   return null
 }
@@ -108,7 +127,7 @@ function denMdCellParts(doc, cell, tokens = [], mathText) {
   const literal = (from, to) => {
     if (from >= to) return []
     const parts = []
-    for (const token of tokens) {
+    for (let i = denMdFirstIntersection(tokens, from), token; (token = tokens[i]) && token.from < to; i++) {
       if (token.from < from || token.to > to) continue
       if (token.from > from) parts.push({ text: doc.sliceString(from, token.from) })
       parts.push({ math: token, latex: mathText?.(token) ?? token.latex, text: doc.sliceString(token.from, token.to) })
@@ -143,35 +162,35 @@ function denMdCellParts(doc, cell, tokens = [], mathText) {
       if (child.from < from || child.to > to) continue
       // Markdown is not authoritative inside math. Its punctuation nodes may
       // overlap a LaTeX token (e.g. a*b*c) and must not split the formula.
-      const overlap = tokens.filter(token => token.from < child.to && child.from < token.to)
-      if (overlap.length) {
+      const overlap = denMdFirstIntersection(tokens, child.from), first = tokens[overlap]
+      if (first?.from < child.to) {
         const trim = { Emphasis: 1, StrongEmphasis: 2, Strikethrough: 2, DeskHighlight: 2 }[child.name]
         const marks = child.name === 'Link' || child.name === 'Image' ? denMdChildren(child).filter(node => node.name === 'LinkMark') : []
         const body = trim ? [child.from + trim, child.to - trim] : marks.length >= 2 ? [marks[0].to, marks[1].from] : null
-        if (!body || overlap.some(token => token.from < body[0] || token.to > body[1])) continue
+        if (!body || first.from < body[0] || tokens[denMdFirstIntersection(tokens, child.to) - 1]?.to > body[1]
+          || tokens[denMdFirstIntersection(tokens, child.to)]?.from < child.to) continue
       }
-      parts.push(...literal(from, child.from), ...leaf(child, depth))
+      for (const part of literal(from, child.from)) parts.push(part)
+      for (const part of leaf(child, depth)) parts.push(part)
       from = child.to
     }
-    parts.push(...literal(from, to))
+    for (const part of literal(from, to)) parts.push(part)
     return parts
   }
   return collect(cell, cell.from, cell.to, 0)
 }
 
 function denMdTable(doc, node) {
-  if (node.parent?.name !== 'Document' || node.from !== doc.lineAt(node.from).from || node.to - node.from > DEN_MD_TABLE_LIMIT) return null
+  if (node.parent?.name !== 'Document' || node.from !== doc.lineAt(node.from).from) return null
   const children = denMdChildren(node)
   const rows = children.filter(child => child.name === 'TableHeader' || child.name === 'TableRow')
   const delim = children.find(child => child.name === 'TableDelimiter')
-  if (!rows.length || rows.length > DEN_MD_ROW_LIMIT || !delim) return null
+  if (!rows.length || !delim) return null
   const align = denMdText(doc, delim).trim().replace(/^\||\|$/gu, '').split('|').map(raw => {
     const cell = raw.trim()
     return cell.startsWith(':') && cell.endsWith(':') ? 'center' : cell.endsWith(':') ? 'end' : 'start'
   })
   const cells = rows.map(row => denMdChildren(row).filter(child => child.name === 'TableCell'))
-  // Preserve oversized sources rather than projecting a silently clipped table.
-  if (cells.some(row => row.length > 64 || row.some(cell => cell.to - cell.from > DEN_MD_CELL_LIMIT))) return null
   return { type: 'table', from: node.from, to: doc.lineAt(node.to).to, rows: cells, align }
 }
 
@@ -334,7 +353,7 @@ export function denMdStructure(state, tree) {
     if (name === 'LinkReference') {
       const label = denMdText(doc, denMdNode(node, 'LinkLabel')).slice(1, -1)
       const url = denMdText(doc, denMdNode(node, 'URL'))
-      const identifier = /^\^([\p{L}\p{N}_-]{1,80})$/u.exec(label)
+      const identifier = /^\^([\p{L}\p{N}_-]+)$/u.exec(label)
       if (identifier) {
         const separator = denMdNode(node, 'LinkMark')
         if (separator) recordFootnote(node, identifier[1], true, separator.to)
@@ -456,7 +475,7 @@ export function denMdProject(model, { ranges = [], focused = false, mathRanges =
       const numbers = []
       const preparedText = token => { const latex = mathText?.(token) ?? token.latex; numbers.push(latex); return latex }
       const rows = block.rows.map(row => row.map(cell => ({ from: cell.from, parts: denMdCellParts(doc, cell, ownership?.cells.get(cell.from), preparedText) })))
-      widget = { ...block, rows, sourceBlock: block, mathSignature: JSON.stringify(numbers) }
+      widget = { ...block, rows, sourceBlock: block, mathSignature: numbers }
     }
     blocked.push(block)
     result.push({ kind: 'replace', block: true, from: block.from, to: block.to, widget })
@@ -595,7 +614,6 @@ const DEN_MD_THEME = {
   '.kden-md-link[data-den-md-link]': { cursor: 'text' },
   '.kden-md-embed-label::before,.kden-md-image-pending::before': { content: '"↳ "', color: 'var(--dsw-alias-label-secondary)' },
   '.kden-md-image': { display: 'inline-block', verticalAlign: 'middle', maxWidth: '100%', cursor: 'text' },
-  '.kden-md-image-oversize': { color: 'var(--dsw-alias-state-error-primary)', overflowWrap: 'anywhere' },
   '.kden-md-image img': { display: 'block', maxWidth: '100%', height: 'auto', objectFit: 'contain', maxHeight: 'min(60dvh, 750px)', borderRadius: '5px' },
   '.kden-md-footnote': { fontSize: '.72em', verticalAlign: 'super', lineHeight: '0', cursor: 'text' },
   '.kden-md-footnote-def': { color: 'var(--dsw-alias-label-secondary)', marginInlineEnd: '.4em', fontVariantNumeric: 'tabular-nums' },
@@ -622,7 +640,7 @@ export function createDenNoteMarkdown(assets, { getMathRanges = () => [], getMat
     eq(other) {
       if (other.model === this.model) return true
       const a = this.model, b = other.model
-      if (a.type === 'table' && b.type === 'table') return a.sourceBlock === b.sourceBlock && a.mathSignature === b.mathSignature
+      if (a.type === 'table' && b.type === 'table') return a.sourceBlock === b.sourceBlock && a.mathSignature.length === b.mathSignature.length && a.mathSignature.every((formula, i) => denNoteMathEqual(formula, b.mathSignature[i]))
       return a.type === b.type && a.from === b.from && a.to === b.to && a.text === b.text && a.checked === b.checked && a.kind === b.kind
         && a.hasTitle === b.hasTitle && a.target === b.target && a.label === b.label && a.width === b.width && a.height === b.height && a.type !== 'table' && a.type !== 'properties'
     }
@@ -680,13 +698,7 @@ export function createDenNoteMarkdown(assets, { getMathRanges = () => [], getMat
           // provider. The original Markdown target is never an element src.
           Promise.resolve().then(() => loading.abort.signal.aborted ? null : loadEmbed({ target: model.target }, loading.abort.signal)).then(blob => {
             if (loading.abort.signal.aborted || !blob) return
-            if (blob === DEN_NOTE_RASTER_TOO_LARGE || (DEN_MD_RASTER_MIME.has(blob.type) && blob.size > DEN_RASTER_LIMIT)) {
-              fallback.classList.add('kden-md-image-oversize')
-              fallback.setAttribute('role', 'status')
-              fallback.textContent += ` · ${label('imageTooLarge')}`
-              return
-            }
-            if (!DEN_MD_RASTER_MIME.has(blob.type) || !(blob.size > 0 && blob.size <= DEN_RASTER_LIMIT)) return
+            if (!DEN_MD_RASTER_MIME.has(blob.type) || !(blob.size > 0)) return
             const image = document.createElement('img')
             image.alt = model.label || model.target
             image.decoding = 'async'

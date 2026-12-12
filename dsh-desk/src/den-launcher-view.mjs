@@ -1,15 +1,18 @@
+import { quickResultPage, quickResultPageForItem, quickResultPager } from '../modules/tabs/src/quick-open-view.mjs'
 import { denActive } from './den-controller.mjs'
 import { denLauncherRows } from './den-launcher-model.mjs'
-import { createDenSignalHook } from './den-ui.mjs'
+import { createDenSignalHook } from './ui/signal.mjs'
 
-const DEN_LAUNCHER_TEXT = {
+export const DEN_LAUNCHER_TEXT = {
   zh: {
+    resultPreviousPage: '上一页', resultNextPage: '下一页',
     launcherFind: '搜索会话', launcherNew: '新建栏', launcherRecent: '最近会话', launcherMatches: '会话',
     launcherOpenWeb: '打开网页', launcherOpenWebHere: '在此栏打开网页', launcherOpenWebNewBoard: '在新栏打开网页', launcherOpenAddress: '打开此网址', launcherSearchWeb: '搜索网页', launcherOpenFile: '打开文件', launcherOpenFileHere: '在此栏打开文件', launcherOpenFileNewBoard: '在新栏打开文件',
     launcherTerminal: '启动终端', launcherTerminalTarget: '终端所在会话', launcherBack: '返回', launcherEmpty: '没有匹配的项目',
     launcherNoWorkspace: '没有可用工作区', launcherNoTerminal: '没有可用会话', launcherInvalidAddress: '该网址不可用',
   },
   en: {
+    resultPreviousPage: 'Previous page', resultNextPage: 'Next page',
     launcherFind: 'Find sessions', launcherNew: 'New board', launcherRecent: 'Recent sessions', launcherMatches: 'Sessions',
     launcherOpenWeb: 'Open a web page', launcherOpenWebHere: 'Open web page in this board', launcherOpenWebNewBoard: 'Open web page in a new board', launcherOpenAddress: 'Open this address', launcherSearchWeb: 'Search the web', launcherOpenFile: 'Open a file', launcherOpenFileHere: 'Open file in this board', launcherOpenFileNewBoard: 'Open file in a new board',
     launcherTerminal: 'Start terminal', launcherTerminalTarget: 'Terminal session', launcherBack: 'Back', launcherEmpty: 'No matches',
@@ -41,6 +44,7 @@ const DEN_LAUNCHER_STYLE = `
 .kden-launcher-option kbd{flex:none;width:13px;margin-inline-start:2px;background:none;color:var(--dsw-alias-label-secondary);font:inherit}
 .kden-launcher-status{padding:12px 15px;color:var(--dsw-alias-label-secondary);font-size:12px}
 .kden-launcher-status[role=alert]{color:var(--dsw-alias-state-error-primary)}
+.kden-launcher-pages{display:flex;flex:none;align-items:center;justify-content:flex-end;gap:6px;padding:4px 8px;border-top:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary);font-size:12px;font-variant-numeric:tabular-nums}
 `
 
 export function denLauncherKey(event) {
@@ -71,23 +75,25 @@ export function createDenLauncherView(React, { actions, sessionList, workspaceLi
   const icon = (kind, size = 15) => h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4,
     strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: paths[kind] ?? paths.search }))
 
-  function TerminalOption({ access, reportAccess, ...props }) {
-    // The Host still authorizes terminal/create. This mirrors native access
-    // before either keyboard or pointer dispatch may run it.
+  function TerminalOption({ useAccess, reportAccess, visible, ...props }) {
+    // Keep a keyed live access check for each candidate, whether or not its
+    // option is on the current page. The Host still authorizes terminal/create.
     const id = props.row.value
-    const allowed = access(id, 'terminal/create') === true
-    useLayoutEffect(() => { reportAccess(id, allowed) }, [allowed, id, reportAccess])
+    const allowed = useAccess(id, 'terminal/create') === true
+    useLayoutEffect(() => { reportAccess?.(id, allowed) }, [allowed, id, reportAccess])
+    useLayoutEffect(() => () => { reportAccess?.(id, false) }, [id, reportAccess])
+    if (!visible) return null
     // If the suggested local target is denied, keep the explicit picker.
     const row = !allowed && props.row.id === 'action:terminal'
       ? { ...props.row, kind: 'action', next: 'terminal', detail: undefined } : props.row
     return h(Option, { ...props, row, allowed: allowed || Boolean(row.next) })
   }
 
-  function Option({ row, selected, busy, domId, element, pick, select, allowed = true }) {
+  function Option({ row, selected, busy, domId, element, pick, select, position, setSize, allowed = true }) {
     const disabled = Boolean(row.disabled || !allowed)
     const kind = row.kind === 'action' ? row.next : row.kind
     return h('button', { ref: element, id: domId, type: 'button', role: 'option', className: 'kden-launcher-option', tabIndex: -1,
-      disabled: disabled || busy, 'aria-selected': selected && !disabled, 'data-row-id': row.id,
+      disabled: disabled || busy, 'aria-selected': selected && !disabled, 'aria-posinset': position, 'aria-setsize': setSize, 'data-row-id': row.id,
       onMouseDown: event => event.preventDefault(), onPointerEnter: () => { if (!disabled && !busy) select(row.id) },
       onClick: () => { if (!disabled && !busy) void pick(row) },
     }, icon(kind), h('span', { className: 'kden-launcher-name', title: row.title }, row.title),
@@ -103,10 +109,15 @@ export function createDenLauncherView(React, { actions, sessionList, workspaceLi
     const baseMode = detail.mode === 'web' || detail.mode === 'file' ? detail.mode : 'home'
     const [mode, setMode] = useState(baseMode)
     const [query, setQuery] = useState('')
+    const [pageIndex, setPageIndex] = useState(0)
     const [highlight, setHighlight] = useState(null)
-    const [terminalAccess, setTerminalAccess] = useState(() => new Map())
-    const reportAccess = useCallback((id, value) => setTerminalAccess(previous => previous.get(id) === value
-      ? previous : new Map(previous).set(id, value)), [])
+    const [terminalAccess, setTerminalAccess] = useState(() => new Set())
+    const reportAccess = useCallback((id, allowed) => setTerminalAccess(previous => {
+      if (previous.has(id) === allowed) return previous
+      const next = new Set(previous)
+      if (allowed) next.add(id); else next.delete(id)
+      return next
+    }), [])
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState(false)
     const busyRef = useRef(false)
@@ -117,15 +128,23 @@ export function createDenLauncherView(React, { actions, sessionList, workspaceLi
     const input = useRef(null)
     const list = useRef(null)
     const labelId = useId(), listId = useId()
-    const rows = useMemo(() => denLauncherRows({ desk, catalog, workspaces, workspaceOrder: order.ids, query, mode, t, indexes, fileBoardId: detail.fileBoardId, webBoardId: detail.webBoardId,
+    const candidates = useMemo(() => denLauncherRows({ desk, catalog, workspaces, workspaceOrder: order.ids, query, mode, t, indexes, fileBoardId: detail.fileBoardId, webBoardId: detail.webBoardId,
       resolveWeb, terminalAvailable: terminalAvailable && typeof useSessionAccess === 'function', fileAvailable: typeof openFilePicker === 'function', snippetsAvailable: typeof openSnippetSettings === 'function' }),
     [desk, catalog, workspaces, order, query, mode, t, useSessionAccess, detail.fileBoardId, detail.webBoardId])
-    const selectable = row => !row.disabled && (row.kind !== 'terminal' || row.id === 'action:terminal' || terminalAccess.get(row.value) === true)
+    const matches = mode === 'terminal' ? candidates.filter(row => terminalAccess.has(row.value)) : candidates
+    const page = quickResultPage(matches.length, pageIndex)
+    const rows = matches.slice(page.first, page.end)
+    const selectable = row => !row.disabled
     const selected = rows.find(row => row.id === highlight && selectable(row))?.id ?? rows.find(selectable)?.id
     const selectedIndex = rows.findIndex(row => row.id === selected)
     const label = t(mode === 'file' ? 'launcherOpenFile' : mode === 'home' ? 'launcherFind' : mode === 'workspace' ? 'workspace' : mode === 'web' ? 'address' : 'launcherTerminalTarget')
     const select = id => setHighlight(id)
-    const switchMode = next => { setMode(next); setQuery(''); setHighlight(null); setError(false); input.current?.focus({ preventScroll: true }) }
+    const resetResults = () => { setPageIndex(0); setHighlight(null); setError(false) }
+    const switchMode = next => { setMode(next); setQuery(''); resetResults(); input.current?.focus({ preventScroll: true }) }
+    const goToPage = next => {
+      if (busyRef.current || actions.modal.getSnapshot() !== detail || next < 0 || next >= page.pages) return
+      setPageIndex(next); setHighlight(null); input.current?.focus({ preventScroll: true })
+    }
     const dismiss = () => {
       chooser.current?.abort()
       if (actions.modal.getSnapshot() === detail) actions.dismiss()
@@ -141,12 +160,16 @@ export function createDenLauncherView(React, { actions, sessionList, workspaceLi
       }
     }, [])
     useLayoutEffect(() => {
+      if (pageIndex !== page.index) setPageIndex(page.index)
+      if (list.current) list.current.scrollTop = 0
+    }, [page.index, pageIndex, mode, query])
+    useLayoutEffect(() => {
       const box = list.current, option = nodes.current.get(selected)
       if (!box || !option) return
       const parent = box.getBoundingClientRect(), item = option.getBoundingClientRect()
       if (item.top < parent.top) box.scrollTop += item.top - parent.top
       if (item.bottom > parent.bottom) box.scrollTop += item.bottom - parent.bottom
-    }, [selected, mode])
+    }, [selected, mode, page.index, query])
 
     const pick = async row => {
       if (busyRef.current || row.disabled || actions.modal.getSnapshot() !== detail) return
@@ -181,11 +204,31 @@ export function createDenLauncherView(React, { actions, sessionList, workspaceLi
       if (!key) return
       event.preventDefault()
       if (busyRef.current) return
-      const ids = rows.filter(row => nodes.current.get(row.id)?.disabled === false).map(row => row.id)
-      if (key === 'pick') { if (ids.includes(selected)) nodes.current.get(selected)?.click(); return }
-      select(denLauncherStep(ids, selected, key))
+      if (key === 'pick') {
+        const option = nodes.current.get(selected)
+        if (option?.disabled === false) option.click()
+        return
+      }
+      const next = denLauncherStep(matches.filter(selectable).map(row => row.id), selected, key)
+      const nextIndex = matches.findIndex(row => row.id === next)
+      setPageIndex(quickResultPageForItem(matches.length, nextIndex).index)
+      select(next)
     }
     const recents = mode === 'home' && !query.trim()
+    const optionProps = (row, index) => ({ row, selected: selected === row.id, busy, domId: listId + '-' + (page.first + index),
+      position: page.first + index + 1, setSize: matches.length,
+      element: node => { if (node) nodes.current.set(row.id, node); else nodes.current.delete(row.id) },
+      pick, select,
+    })
+    const positions = new Map(rows.map((row, index) => [row.id, index]))
+    const options = mode === 'terminal' ? candidates.map(row => {
+      const index = positions.get(row.id)
+      return h(TerminalOption, { key: row.id, row, useAccess: useSessionAccess ?? neverAllow, reportAccess, visible: index !== undefined,
+        ...(index === undefined ? {} : optionProps(row, index)) })
+    }) : rows.map((row, index) => h(React.Fragment, { key: row.id },
+      recents && row.kind === 'session' && rows[index - 1]?.kind !== 'session' ? h('div', { role: 'presentation', className: 'kden-launcher-group' }, t('launcherRecent')) : null,
+      row.kind === 'terminal' ? h(TerminalOption, { ...optionProps(row, index), visible: true, useAccess: useSessionAccess ?? neverAllow })
+        : h(Option, optionProps(row, index))))
     const alert = error ? t('failed') : null
     const noRows = rows.length || (mode === 'web' && !query.trim()) ? null : t(catalog.phase !== 'ready' && mode === 'home' ? 'loading'
       : mode === 'workspace' && !query.trim() ? 'launcherNoWorkspace' : mode === 'terminal' && !query.trim() ? 'launcherNoTerminal'
@@ -198,18 +241,13 @@ export function createDenLauncherView(React, { actions, sessionList, workspaceLi
       mode === baseMode ? icon(mode === 'home' ? 'search' : mode, 17) : h('button', { type: 'button', className: 'kden-btn', title: t('launcherBack'), 'aria-label': t('launcherBack'), disabled: busy, onClick: back }, icon('back')),
       h('label', { id: labelId, htmlFor: labelId + '-input' }, label),
       h('input', { ref: input, id: labelId + '-input', type: 'text', role: 'combobox', 'aria-autocomplete': 'list', 'aria-controls': listId,
-        'aria-expanded': true, 'aria-activedescendant': selectedIndex >= 0 ? listId + '-' + selectedIndex : undefined,
-        value: query, maxLength: 8192, readOnly: busy, autoComplete: 'off', spellCheck: false, autoCorrect: 'off', autoCapitalize: 'off',
-        onChange: event => { setQuery(event.target.value); setHighlight(null); setError(false) }, onKeyDown,
+        'aria-expanded': true, 'aria-activedescendant': selectedIndex >= 0 ? listId + '-' + (page.first + selectedIndex) : undefined,
+        value: query, readOnly: busy, autoComplete: 'off', spellCheck: false, autoCorrect: 'off', autoCapitalize: 'off',
+        onChange: event => { setQuery(event.target.value); resetResults() }, onKeyDown,
       }),
       h('button', { type: 'button', className: 'kden-btn', title: t('cancel'), 'aria-label': t('cancel'), onClick: dismiss }, icon('close'))),
-    h('div', { ref: list, id: listId, className: 'kden-launcher-results', role: 'listbox', 'aria-labelledby': labelId, 'aria-busy': busy },
-      rows.map((row, index) => h(React.Fragment, { key: row.id },
-        recents && row.kind === 'session' && rows[index - 1]?.kind !== 'session' ? h('div', { role: 'presentation', className: 'kden-launcher-group' }, t('launcherRecent')) : null,
-        h(row.kind === 'terminal' ? TerminalOption : Option, { row, selected: selected === row.id, busy, domId: listId + '-' + index,
-          element: node => { if (node) nodes.current.set(row.id, node); else nodes.current.delete(row.id) },
-          pick, select, access: useSessionAccess ?? neverAllow, reportAccess,
-        })))),
+    h('div', { ref: list, id: listId, className: 'kden-launcher-results', role: 'listbox', 'aria-labelledby': labelId, 'aria-busy': busy }, options),
+    quickResultPager(h, t, page, goToPage, { listId, className: 'kden-launcher-pages', buttonClass: 'kden-btn', disabled: busy }),
     busy || alert || noRows ? h('div', { className: 'kden-launcher-status', role: alert ? 'alert' : 'status' }, alert || (busy ? t('loading') : noRows)) : null)
   }
 }

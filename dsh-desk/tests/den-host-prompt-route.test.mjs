@@ -41,7 +41,7 @@ test('Host mounts library from profileContext.dir without relying on the environ
     applyDesk({ inject(keys, callback) { assert.deepEqual(keys, ['webServer']); callback(scope) } })
   }
   activate(null)
-  assert.deepEqual(webRoutes, ['pdf.min.mjs', 'pdf.worker.min.mjs'].map(name => DEN_PDF_ASSET_BASE + name))
+  assert.deepEqual(webRoutes, ['pdf.min.mjs', 'pdf.worker.min.mjs', 'jbig2_nowasm_fallback.js'].map(name => DEN_PDF_ASSET_BASE + name))
   assert.equal(fetchRoutes.length, 0)
   activate({}); assert.equal(fetchRoutes.length, 0) // a shell path never replaces missing boot facts
   activate({ dir: f.profileDir }); assert.deepEqual(fetchRoutes.map(r => r.path), [DEN_PROMPT_ROUTE, DEN_PROMPT_ROUTE+'/mutate'])
