@@ -1,3 +1,22 @@
+// On macOS the main process consumes every editable binding before the region
+// is known. Only explicit user assignments belong in that global key map.
+// Receive the page default from DSH after local input handlers have run.
+function observePagePin(shortcuts, command, binding) {
+  return shortcuts.observeFixedInput(input => {
+    if (input.type !== 'keydown') return
+    const { gesture: g, context } = input
+    if (g.code !== binding.code || !g.control || g.alt || g.meta || g.shift || g.secondCode || g.repeat || g.composing || g.defaultPrevented) return
+    const config = shortcuts.config.getSnapshot()
+    if (config.status !== 'ready' || Object.hasOwn(config.document.profiles['desktop:macos'] ?? {}, command.id)) return
+    const result = command.resolve(context)
+    if (result.status !== 'handled') return
+    const { conflicts, issue } = shortcuts.describeBinding(binding)
+    if (issue !== null || conflicts.length) return
+    input.consume()
+    result.run()
+  })
+}
+
 // Register Desktop bindings with DSH, not a competing window key listener.
 export function installDenShortcuts(shortcuts, { actions, t, isObscured, width, report }) {
   const onlyPage = ['page']
@@ -15,16 +34,21 @@ export function installDenShortcuts(shortcuts, { actions, t, isObscured, width, 
   let failed = false
   for (const [id, code, modifiers, label, regions, run] of table) {
     try {
-      offs.push(shortcuts.register({ id: 'koishi.den.' + id, label: () => label, aliases: [],
-        defaults: { 'desktop:macos': { code, modifiers } }, regions, modals: [],
-        resolve: ({ modal, region }) => {
-          // Desktop registry priority bypasses descriptor.regions, so protect
-          // local text/PTY shortcuts again at resolution time.
+      const pin = id === 'board.pin', binding = { code, modifiers }
+      const command = { id: 'koishi.den.' + id, label: () => label, aliases: [],
+        defaults: pin ? {} : { 'desktop:macos': binding }, regions, modals: [],
+        resolve: ({ modal, region, source, target }) => {
           if (!regions.includes(region)) return { status: 'pass' }
+          if (pin && (source === 'iframe' || source === 'webview' || target?.isContentEditable ||
+            target?.closest?.('webview, iframe, [contenteditable="plaintext-only"], [role="textbox"]'))) return { status: 'pass' }
           if (!actions.inMain() || isObscured() || modal !== null) return { status: 'blocked', reason: 'unavailable' }
           return { status: 'handled', run }
         },
-      }))
+      }
+      offs.push(shortcuts.register(command))
+      if (pin && shortcuts.runtime === 'desktop' && shortcuts.platform === 'macos') {
+        offs.push(observePagePin(shortcuts, command, binding))
+      }
     } catch { failed = true }
   }
   report(failed ? 'shortcutsFailed' : null)

@@ -1,9 +1,10 @@
 # Third-party notices
 
-Desk’s own code is MIT-licensed. The generated Client includes components with their own notices and, in some cases, different license terms.
+New original contributions are under [MITNC-1.0](LICENSE). Previous MIT material and the components below retain their own terms, including when bundled into the generated Client.
 
 | Component | License and provenance |
 | --- | --- |
+| HYG v4.1 by David Nash / Astronexus | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); [source, attribution and changes](src/appearance/HYG-NOTICE.txt). The [adapted catalog](src/appearance/hyg.mjs) can be regenerated from the upstream CSV with `python3 scripts/pack-sky.py /path/to/hygdata_v41.csv`. |
 | [dsh-dots](https://github.com/Tests4gptplay/dsh-dots), on which Desk’s web integration is based | MIT; the Tests4gptplay contributors’ copyright is preserved in [LICENSE](<LICENSE>). |
 | [dsh-tab](https://github.com/imchangchang/dsh-tab), from which search, ordering, and shortcut helpers were adapted | MIT; see [tabs LICENSE](<modules/tabs/LICENSE>). |
 | pinyin-pro 3.29.5 | MIT; [license](<modules/tabs/src/vendor/pinyin-pro-3.29.5/LICENSE>) and [provenance](<modules/tabs/src/vendor/pinyin-pro-3.29.5/PROVENANCE.md>). |

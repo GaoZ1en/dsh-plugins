@@ -38,7 +38,7 @@ for (const pending of ['acquire', 'release']) test(`pending web ${pending} canno
   const host = { append(guest) { attached.add(guest); guest.dispatchEvent(new Event('dom-ready')) } }
   const env = { document: { createElement: () => new class extends EventTarget {
     setAttribute() {} remove() { attached.delete(this) } async loadURL() {}
-  }() }, dshDesktop: { browser: {
+  }() }, dshDesktop: { protocolVersion: 1, browser: {
     acquire() { acquisitions++; return pending === 'acquire' ? new Promise(resolve => { acquire = resolve }) : lease },
     release(id) { releases.push(id); return new Promise((_, reject) => { rejectRelease = reject }) },
     onOpenRequested(_id, fn) { popup = fn; subscribed = true; return () => { subscribed = false } },

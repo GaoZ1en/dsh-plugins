@@ -1,0 +1,9 @@
+- insert:
+    - id: koishi-chat-science
+      name: '@koishi/dsh-chat-science'
+      config:
+        python: false
+        mathematica: false
+        images: false
+        readNotes: false
+        writeNotes: false

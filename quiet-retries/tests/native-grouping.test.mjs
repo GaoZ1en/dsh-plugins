@@ -1,4 +1,4 @@
-// From this plugin directory: ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test tests/native-grouping.test.mjs
+// From workspace root: node --test quiet-retries/tests/native-grouping.test.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -87,7 +87,9 @@ test('native process roots: hiding only the renderer splits; suppressing the ret
   assert.equal(changes, 1);
   f.rebuild();
   assert.deepEqual(f.structure(), combined);
-  assert.ok(!f.engine.snapshot('chat').nodes.values().some(node => node.kind === 'model-retry'));
+  const hidden = f.engine.snapshot('chat').nodes.values().find(node => node.kind === 'model-retry');
+  assert.equal(hidden.visibility, 'hidden');
+  assert.equal(hidden.data.current.retryState, 'started');
   dispose(); assert.equal(changes, 2); f.rebuild();
   assert.deepEqual(f.structure(), split);
   const node = f.engine.snapshot('chat').nodes.values().find(node => node.kind === 'model-retry');
@@ -102,4 +104,22 @@ test('native assistant reset still receives llm/retry; real prose and terminal e
   assert.deepEqual(f.structure(), combined);
   f.prose(); f.tool('c'); f.error();
   assert.deepEqual(f.structure(), [...combined, 'visible reply', ['tool-call:c'], 'turn-error:terminal failure', 'turn-tail']);
+});
+
+test('negative control: exclusively claiming llm/retry leaves the failed stream in Chat', t => {
+  const f = fixture();
+  // A seemingly safer registration is not equivalent: exclusive applies across
+  // the whole Chat target, including the native assistant-step state machine.
+  const stop = f.events.register({
+    target: 'chat', kind: 'exclusive-probe',
+    match: { 'llm/retry': () => ({ id: 'probe', role: 'start', exclusive: true }) },
+    start: () => null, update: () => null, buildViewNode: () => null,
+  });
+  t.after(stop);
+  f.rebuild();
+  f.text('discarded partial'); f.schedule();
+  assert.ok(f.structure().includes('discarded partial'));
+  stop(); f.rebuild();
+  assert.ok(!f.structure().includes('discarded partial'));
+  assert.ok(f.structure().includes('model-retry'));
 });

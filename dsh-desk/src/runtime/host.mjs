@@ -18,6 +18,10 @@ export function createDeskHost(ctx, win) {
   const terminal = ctx.get('remote.terminal')
   const workspaceFiles = ctx.get('remote.workspaceFiles')
   const nativeDocument = denNativeDocumentClient(win)
+  const boundInput = id => {
+    const binding = sessions.binding(id)
+    return binding && ctx.get('conversation')?.input.for(binding.ctx)
+  }
   return {
     win, storage, layout, shortcuts, uiWorkspace, sessionList: sessions.list, workspaceList: workspaces.list,
     forbiddenOrigins, createCarrier: (host, handlers) => createWebCarrier(host, handlers, win),
@@ -33,12 +37,18 @@ export function createDeskHost(ctx, win) {
     createDirectory: (path, name) => uiWorkspace.createDirectory(path, name),
     toggleSidebar: () => layout.toggleSidebar(),
     developerViews: ctx.get('configForms')?.developerTools?.enabled,
-    retain: id => sessions.retain(id, { source: 'koishiDenBoard' }),
+    // A connection alone no longer computes the Conversation in 0.3. Keep
+    // each board live independently of mainView (which belongs to navigation).
+    retain: id => sessions.retain(id, { source: 'koishiDenBoard', facets: { conversation: true } }),
     listPresets: () => ctx.get('remote.agentPresets')?.list(),
     readBoundSession: id => sessions.binding(id)?.session.getSnapshot(),
-    readBoundInput(id) {
-      const binding = sessions.binding(id)
-      return binding && ctx.get('conversation')?.input.for(binding.ctx).state.getSnapshot()
+    readBoundInput: id => boundInput(id)?.state.getSnapshot(),
+    focusBoundInput(id) {
+      try {
+        const input = boundInput(id)
+        // Use the Session's own edit guard and restore its Lexical selection.
+        if (input?.canInsertReferences()) input.focus()
+      } catch { /* The Session scope may have been released since the commit. */ }
     },
     createWorkspaceSession: input => sessions.create(input),
     selectSessionPreset: (id, preset) => ctx.get('remote.agentPresets')?.select(id, preset),

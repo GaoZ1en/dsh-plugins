@@ -11,7 +11,7 @@ window.__ModuleLoader__.load({
  */
 const SOURCE = '[data-text-interaction-source]';
 const MATH = '.katex-display, .katex';
-const EXCLUDED = 'button, [role="button"], [data-text-interaction-exclude], [data-code-block-banner], [data-decoration], script, style, [hidden], [inert], .sr-only';
+const EXCLUDED = 'button:not(code > button[type="button"][title][aria-label]), code > button > *, [role="button"], [data-text-interaction-exclude], [data-code-block-banner], [data-decoration], script, style, [hidden], [inert], .sr-only';
 const UNSUPPORTED = 'img, svg, canvas, video, audio, iframe, input, textarea, select, [contenteditable]:not([contenteditable="false"]), .katex-error, [data-slot="conversation.chat.reasoning.body"], [data-variant="think"], [data-chat-group-part="reasoning"]';
 const BLOCK = new Set(['P', 'DIV', 'SECTION', 'ARTICLE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'TABLE', 'HR']);
 
@@ -28,11 +28,13 @@ function mathRoot(node) {
   return inner?.closest('.katex-display') ?? inner;
 }
 function texSource(node) {
-  const annotation = node.querySelector('annotation[encoding="application/x-tex"]');
-  if (!annotation || annotation.textContent === '') throw new Error('Selected formula has no TeX source');
-  return annotation.textContent;
+  const annotations = node.querySelectorAll('annotation[encoding="application/x-tex"]');
+  if (annotations.length !== 1 || !annotations[0].textContent?.trim()) throw new Error('Ambiguous or missing TeX source');
+  return annotations[0].textContent;
 }
 function skip(node) {
+  // RC.1 inline file mentions are authored code, not toolbar actions. Only
+  // take the text directly inside the button, omitting the themed link icon.
   if (node.matches(EXCLUDED) || node.getAttribute('aria-hidden') === 'true' && !node.matches('.katex-html')) return true;
   const style = node.ownerDocument.defaultView?.getComputedStyle(node);
   return style?.display === 'none' || style?.visibility === 'hidden' || style?.visibility === 'collapse';
@@ -107,8 +109,11 @@ function languageOf(pre) {
   const code = pre.querySelector('code');
   for (const cls of code?.classList ?? []) if (cls.startsWith('language-')) return cls.slice(9).replace(/[\r\n`]/g, '');
   const banner = pre.closest('.md-code-block')?.querySelector('[data-code-block-banner]');
-  const label = banner?.firstElementChild?.textContent?.trim() ?? '';
-  return /^[A-Za-z0-9_+#.\-]+$/u.test(label) ? label : '';
+  // RC.1 CodeToolbar puts a title next to the language in the heading;
+  // CodeBanner instead has just an info string. Never copy title or actions.
+  const heading = banner?.firstElementChild;
+  const label = (heading?.firstElementChild ?? heading)?.textContent?.trim() ?? '';
+  return !/^code$/iu.test(label) && /^[A-Za-z0-9_+#.\-]+$/u.test(label) ? label : '';
 }
 function longestTicks(text) {
   let longest = 0;
@@ -295,9 +300,11 @@ function selectionToMarkdown(selection) {
  */
 function createCopyHandler(document) {
   return function onCopy(event) {
-    if (event.defaultPrevented || !event.clipboardData) return false;
-    const target = event.target;
-    if (target?.closest?.('input, textarea, select, button, [contenteditable]:not([contenteditable="false"])')) return false;
+    if (event.defaultPrevented || event.cancelable === false || !event.clipboardData) return false;
+    // RC.1 wraps code and reply actions in toolbars. A copy initiated from a
+    // toolbar must never consume a stale assistant selection, even on an icon.
+    const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
+    if (target?.closest?.('input, textarea, select, button, [role="button"], [data-code-block-banner], [data-text-interaction-exclude], [contenteditable]:not([contenteditable="false"])')) return false;
     try {
       const markdown = selectionToMarkdown(document.getSelection());
       if (markdown === null || markdown === '') return false;

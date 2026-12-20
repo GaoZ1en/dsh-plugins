@@ -9,16 +9,11 @@ export const APPROVED_TOOLS = Object.freeze([
   'job_list', 'job_output', 'job_kill',
   'web_search', 'web_fetch', 'present', 'skill',
   'working_directory', 'load_workspace_dependencies',
-  // Bounded sustained work, planning, and inherited child composition.
-  'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode',
-  'subagent', 'subagent_fork', 'list_agents', 'send_message', 'interrupt_agent',
-  // Optional history remains available only when its provider is enabled.
-  'session_search', 'session_trace', 'session_event_read',
-  'session_event_search', 'session_event_trace',
-  // Optional: Desk owns availability, scope and revocation on each step.
-  'desk_memory_search', 'desk_memory_add',
-  // Existing mathematical backends and their resource discovery/read tools.
-  'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource',
+  // Native Goals and independent delegation.
+  'create_goal', 'get_goal', 'update_goal', 'subagent',
+  // Optional history search and direct reads.
+  'session_search', 'session_event_read', 'session_event_search',
+  // Existing mathematical backends.
   'mcp__mathematica__evaluate_mathematica',
   'mcp__sage__sage_run', 'mcp__sage__sage_verify_checks',
   'mcp__xact__xact_run', 'mcp__xact__xact_verify_residuals',

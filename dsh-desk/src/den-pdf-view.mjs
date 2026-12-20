@@ -1,4 +1,5 @@
-import { denPdfBytes, denPdfDocumentOptions, denPdfFeedback, denPdfFitWidth, denPdfOutline, denPdfOutlinePage, denPdfPage, denPdfPageInput, denPdfPixelRatio, denPdfSameFrame, denPdfSearch, denPdfSelectedText, denPdfViewportScale, denPdfWorkerUrl, denPdfZoom } from './den-pdf-model.mjs'
+import { denPdfSource, denPdfDocumentOptions, denPdfFeedback, denPdfFitWidth, denPdfOutline, denPdfOutlinePage, denPdfPage, denPdfPageInput, denPdfSearch, denPdfWorkerUrl, denPdfZoom } from './den-pdf-model.mjs'
+import { createDenPdfScroll } from './den-pdf-scroll.mjs'
 
 export const DEN_PDF_I18N = {
   zh: { pdfPrevious: '上一页', pdfNext: '下一页', pdfPage: '页码', pdfZoomOut: '缩小', pdfZoomIn: '放大', pdfFit: '适合宽度',
@@ -25,13 +26,14 @@ const DEN_PDF_STYLE = `
 .kden-pdf-btn:focus-visible,.kden-pdf-input:focus-visible,.kden-pdf-scroll:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}
 .kden-pdf-pageform{display:flex;align-items:center;gap:4px;margin-inline:3px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
 .kden-pdf-input{min-height:22px;box-sizing:border-box;padding:2px 4px;min-width:0;border:1px solid var(--dsw-alias-border-l2);border-radius:5px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit}
-.kden-pdf-pageform input{width:4ch;text-align:center}.kden-pdf-find input{flex:1}
+.kden-pdf-pageform input{text-align:center;box-sizing:content-box}.kden-pdf-find input{flex:1}
 .kden-pdf-results{flex:0 0 auto;max-height:min(32%,200px);overflow:auto;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);font-size:12px}
 .kden-pdf-item{display:block;text-align:start;width:100%;padding-inline-start:calc(8px + min(7,var(--kden-pdf-depth,0)) * 9px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kden-pdf-status{padding:7px;color:var(--dsw-alias-label-secondary);font-size:12px}.kden-pdf-status[role=alert]{color:var(--dsw-alias-state-error-primary)}
-.kden-pdf-scroll{flex:1;min-width:0;min-height:0;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;scrollbar-gutter:stable;padding:8px}
-.kden-pdf-pages{width:max-content;min-width:100%}
-.kden-pdf-surface{position:relative;margin-inline:auto;background:Canvas;color-scheme:only light;isolation:isolate}
+.kden-pdf-scroll{flex:1;min-width:0;min-height:0;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;scrollbar-gutter:stable;padding:8px;contain:strict}
+.kden-pdf-pages{position:relative;margin-inline:auto;contain:layout style paint}
+.kden-pdf-surface{position:absolute;left:0;contain:strict;background:Canvas;color-scheme:only light;isolation:isolate}
+.kden-pdf-scroll>.kden-pdf-status{position:sticky;top:0;height:0;box-sizing:content-box;padding-block:0;z-index:1}
 .kden-pdf-surface canvas{display:block;width:100%;height:100%;pointer-events:none}
 .kden-pdf-text{position:absolute;inset:0;overflow:clip;text-align:initial;line-height:1;letter-spacing:normal;word-spacing:normal;text-size-adjust:none;forced-color-adjust:none;transform-origin:0 0;user-select:text;--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor) * var(--min-font-size));--min-font-size-inv:calc(1 / var(--min-font-size))}
 .kden-pdf-text :is(span,br){position:absolute;color:transparent;white-space:pre;cursor:text;transform-origin:0 0;user-select:text}
@@ -43,14 +45,15 @@ export function createDenPdfView(React, loadPdfEngine) {
   const { createElement: h, useEffect, useLayoutEffect, useRef, useState } = React
   const button = (label, glyph, onClick, props = {}) => h('button', { type: 'button', className: 'kden-pdf-btn', title: label, 'aria-label': label, onClick, ...props }, glyph)
 
-  function PdfDocument({ record, visible = true, t, onPosition, onSelection, onReload }) {
+  // A record view survives cold eviction but is released when the sheet closes.
+  const anchors = new WeakMap()
+  function PdfDocument({ record, slot, visible = true, t, onPosition, onSelection, onReload }) {
     const [opened, setOpened] = useState(null)
     const [activated, setActivated] = useState(visible)
     const [failure, setFailure] = useState(null)
     const [retry, setRetry] = useState(0)
-    const [position, setPosition] = useState(() => ({ page: denPdfPage(record.page), zoom: denPdfZoom(record.zoom) }))
-    const [pageField, setPageField] = useState(() => String(denPdfPage(record.page)))
-    const [viewWidth, setViewWidth] = useState(0)
+    const [position, setPosition] = useState(() => ({ page: denPdfPage(anchors.get(slot)?.page ?? record.page), zoom: denPdfZoom(record.zoom) }))
+    const [pageField, setPageField] = useState(() => String(position.page))
     const [presented, setPresented] = useState(null)
     const [pageFailure, setPageFailure] = useState(null)
     const [panel, setPanel] = useState(null)
@@ -59,19 +62,30 @@ export function createDenPdfView(React, loadPdfEngine) {
     const [search, setSearch] = useState(null)
     const [snippet, setSnippet] = useState('')
     const scroller = useRef(null), pageHost = useRef(null), searchAbort = useRef(null)
-    const frameRef = useRef(null), positionRef = useRef(position), generation = useRef(0)
+    const reader = useRef(null), positionRef = useRef(position), generation = useRef(0)
+    const pendingPosition = useRef(null)
     const positionListener = useRef(onPosition); positionListener.current = onPosition
     const bytes = record.bytes
     const translate = key => t?.(key) ?? DEN_PDF_I18N.en[key] ?? key
-    const acceptPosition = (page, zoom, count) => {
+    const savePosition = () => {
+      const next = pendingPosition.current
+      pendingPosition.current = null
+      if (next) positionListener.current?.(next)
+    }
+    const acceptPosition = (page, zoom, count, scrolling = false) => {
       const next = { page: denPdfPage(page, count), zoom: denPdfZoom(zoom) }
+      if (positionRef.current.page === next.page && positionRef.current.zoom === next.zoom) {
+        if (!scrolling) savePosition()
+        return
+      }
       setPageField(String(next.page))
-      if (positionRef.current.page === next.page && positionRef.current.zoom === next.zoom) return
       positionRef.current = next
       setPosition(next)
-      positionListener.current?.(next)
+      pendingPosition.current = scrolling ? next : null
+      if (!scrolling) positionListener.current?.(next)
     }
 
+    useLayoutEffect(() => () => { pendingPosition.current = null }, [bytes, slot])
     useEffect(() => { if (visible) setActivated(true) }, [visible])
 
     // Creating an actual Worker ourselves avoids PDF.js's fake-worker fallback;
@@ -80,10 +94,11 @@ export function createDenPdfView(React, loadPdfEngine) {
       if (!bytes || !activated) return
       setFailure(null)
       const current = ++generation.current
-      let rawWorker, worker, task, active = true, cleaned = false
+      let rawWorker, worker, task, source, active = true, cleaned = false
       const cleanup = () => {
         if (cleaned) return
         cleaned = true
+        source?.range?.abort()
         // Let the task retire fonts, canvases and its message handlers first.
         // A dead/hung Worker may never answer, so cap its cleanup handshake.
         rawWorker?.removeEventListener('error', fail)
@@ -106,8 +121,6 @@ export function createDenPdfView(React, loadPdfEngine) {
         cleanup()
       }
       void (async () => {
-        const data = denPdfBytes(bytes)
-        if (!data) throw Error('Invalid PDF bytes')
         const engine = await loadPdfEngine?.()
         if (!active) return
         const win = scroller.current?.ownerDocument.defaultView
@@ -116,10 +129,11 @@ export function createDenPdfView(React, loadPdfEngine) {
         rawWorker = new win.Worker(url, { type: 'module', name: 'DSH Desk PDF' })
         rawWorker.addEventListener('error', fail, { once: true })
         worker = engine.PDFWorker.create({ port: rawWorker })
-        task = engine.getDocument(denPdfDocumentOptions(data, worker, url))
+        source = denPdfSource(engine, bytes, fail)
+        task = engine.getDocument({ ...denPdfDocumentOptions(undefined, worker, url), ...source })
         const document = await task.promise
         if (!active) return
-        if (!Number.isSafeInteger(document.numPages) || document.numPages < 1) throw Error('Empty PDF')
+        if (!Number.isSafeInteger(document.numPages) || document.numPages < 1 || document.numPages > 0x7fffffff) throw Error('Invalid PDF page count')
         const previous = positionRef.current
         acceptPosition(previous.page, previous.zoom, document.numPages)
         setOpened({ bytes, engine, document, generation: current })
@@ -131,96 +145,62 @@ export function createDenPdfView(React, loadPdfEngine) {
     const doc = loaded?.document ?? null
     const page = denPdfPage(position.page, doc?.numPages)
     const zoom = position.zoom
-    const go = number => { if (doc) acceptPosition(number, zoom, doc.numPages) }
+    const go = number => {
+      if (!doc) return
+      const target = denPdfPage(number, doc.numPages)
+      reader.current?.jump(target)
+      setPageField(String(target))
+      acceptPosition(target, zoom, doc.numPages)
+    }
     const setZoom = value => { if (doc) acceptPosition(page, value, doc.numPages) }
 
     useLayoutEffect(() => {
-      if (!visible) return
-      const node = scroller.current
-      if (!node) return
+      if (!loaded) return
+      const instance = createDenPdfScroll({ host: pageHost.current, scroll: scroller.current, loaded,
+        initial: anchors.get(slot) ?? positionRef.current, label: translate('pdfPage'),
+        onPage: number => acceptPosition(number, positionRef.current.zoom, doc.numPages, true),
+        onSettled: savePosition,
+        onPaint: () => setPresented({ generation: loaded.generation, count: doc.numPages }),
+        onError: failed => setPageFailure(failed ? loaded.generation : null) })
+      reader.current = instance
+      return () => {
+        if (slot && instance.initialized()) anchors.set(slot, instance.anchor())
+        instance.dispose()
+        reader.current = null
+      }
+    }, [loaded, slot])
+
+    useLayoutEffect(() => {
+      const instance = reader.current, node = scroller.current
+      if (!instance || !node) return
+      if (!visible) {
+        instance.pause()
+        // Do not put a bookmark write on the click path, or lose the last
+        // page when switching away before the scrolling timer expires.
+        if (!pendingPosition.current) return
+        const timer = setTimeout(savePosition, 180)
+        return () => clearTimeout(timer)
+      }
       const win = node.ownerDocument.defaultView
       const update = () => {
         const width = denPdfFitWidth(node.clientWidth)
-        if (width) setViewWidth(previous => previous === width ? previous : width)
+        if (width) instance.show(width, zoom)
       }
       const observer = typeof win?.ResizeObserver === 'function' ? new win.ResizeObserver(update) : null
       observer?.observe(node)
       update()
       return () => observer?.disconnect()
-    }, [visible])
-
-    useLayoutEffect(() => {
-      if (!visible || !doc || !viewWidth) return
-      const host = pageHost.current, scroll = scroller.current
-      if (!host || !scroll) return
-      const next = { docGeneration: loaded.generation, page, zoom, viewWidth, count: doc.numPages }
-      if (frameRef.current?.textSettled && denPdfSameFrame(frameRef.current, next)) return
-      setPageFailure(null)
-      let active = true, renderTask, textTask
-      const owner = host.ownerDocument
-      const out = async () => {
-        const proxy = await doc.getPage(page)
-        if (!active || generation.current !== next.docGeneration) return
-        const base = proxy.getViewport({ scale: 1 })
-        const factor = denPdfViewportScale(base.width, base.height, viewWidth, zoom)
-        if (!factor) throw Error('Invalid PDF page dimensions')
-        const viewport = proxy.getViewport({ scale: factor })
-        const { width, height } = viewport
-        const ratio = denPdfPixelRatio(width, height, owner.defaultView?.devicePixelRatio)
-        if (!ratio) throw Error('Invalid PDF page dimensions')
-        // PDF.js paints into a detached canvas. Until this render resolves,
-        // the scroller holds the previous fully painted page and text layer.
-        const sheet = owner.createElement('div')
-        sheet.className = 'kden-pdf-surface'
-        sheet.style.width = `${width}px`
-        sheet.style.height = `${height}px`
-        sheet.style.setProperty('--scale-factor', `${factor}`)
-        sheet.style.setProperty('--total-scale-factor', `${factor * (proxy.userUnit || 1)}`)
-        const target = owner.createElement('canvas')
-        target.setAttribute('aria-hidden', 'true')
-        target.width = Math.max(1, Math.floor(width * ratio))
-        target.height = Math.max(1, Math.floor(height * ratio))
-        const text = owner.createElement('div')
-        text.className = 'kden-pdf-text'
-        text.setAttribute('aria-label', `${translate('pdfPage')} ${page}`)
-        sheet.append(target, text)
-        renderTask = proxy.render({ canvas: target, viewport, transform: [ratio, 0, 0, ratio, 0, 0], annotationMode: 0 })
-        await renderTask.promise
-        if (!active || generation.current !== next.docGeneration || pageHost.current !== host) return
-        const previous = frameRef.current
-        host.replaceChildren(sheet)
-        if (previous && previous.page !== page) { scroll.scrollTop = 0; scroll.scrollLeft = 0 }
-        const frame = { ...next, text, textSettled: false }
-        frameRef.current = frame
-        setPresented(next)
-        setSnippet('')
-        // Bad or absent text is independent from page pixels. Keep displaying
-        // the page if the optional selectable text layer cannot be prepared.
-        try {
-          textTask = new loaded.engine.TextLayer({ textContentSource: proxy.streamTextContent(), container: text, viewport })
-          await textTask.render()
-        } catch { /* No selectable text; page pixels remain usable. */ }
-        finally { if (active && frameRef.current === frame) frame.textSettled = true }
-      }
-      void out().catch(() => {
-        if (active && generation.current === next.docGeneration) setPageFailure(next)
-      })
-      return () => {
-        active = false
-        try { renderTask?.cancel() } catch {}
-        try { textTask?.cancel() } catch {}
-      }
-    }, [loaded, page, zoom, viewWidth, visible])
+    }, [loaded, visible, zoom, slot])
 
     useEffect(() => {
       if (!visible || !onSelection) return
       const owner = pageHost.current?.ownerDocument
       if (!owner) return
-      const choose = () => setSnippet(denPdfSelectedText(owner.getSelection(), frameRef.current?.text))
+      const choose = () => setSnippet(reader.current?.selection()?.text ?? '')
       choose()
       owner.addEventListener('selectionchange', choose)
       return () => owner.removeEventListener('selectionchange', choose)
-    }, [visible, Boolean(onSelection)])
+    }, [visible, Boolean(onSelection), loaded, zoom])
 
     useEffect(() => {
       setOutline(null); setOutlineCount(100); setSearch(null)
@@ -232,7 +212,12 @@ export function createDenPdfView(React, loadPdfEngine) {
       void doc.getOutline().then(items => { if (active) setOutline(denPdfOutline(items)) }, () => { if (active) setOutline(false) })
       return () => { active = false }
     }, [doc, panel, visible])
-    useEffect(() => { if (!visible || panel !== 'search') searchAbort.current?.abort() }, [panel, visible])
+    useEffect(() => {
+      if (!visible || panel !== 'search') {
+        searchAbort.current?.abort()
+        setSearch(previous => previous?.pending ? null : previous)
+      }
+    }, [panel, visible])
 
     const submitSearch = event => {
       event.preventDefault()
@@ -250,10 +235,10 @@ export function createDenPdfView(React, loadPdfEngine) {
       const epoch = loaded?.generation
       void denPdfOutlinePage(doc, destination).then(number => { if (number !== null && epoch === generation.current) go(number) }, () => {})
     }
-    const wanted = loaded && { docGeneration: loaded.generation, page, zoom, viewWidth }
+    const painted = loaded && presented?.generation === loaded.generation ? presented : null
     const error = failure?.bytes === bytes ? failure.code
-      : denPdfSameFrame(pageFailure, wanted) ? 'pdfPageUnavailable' : record.error
-    const feedback = denPdfFeedback(presented, error, bytes || record.loading, visible)
+      : loaded && pageFailure === loaded.generation ? 'pdfPageUnavailable' : record.error
+    const feedback = denPdfFeedback(painted, error, bytes || record.loading, visible)
     const sending = typeof onSelection === 'function'
     const divider = () => h('span', { className: 'kden-pdf-tools-divider', 'aria-hidden': true })
     const icon = path => h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor',
@@ -266,6 +251,7 @@ export function createDenPdfView(React, loadPdfEngine) {
         const value = denPdfPageInput(pageField, doc?.numPages ?? 0)
         if (value !== null) go(value); else setPageField(String(page))
       } }, h('input', { className: 'kden-pdf-input', value: pageField, disabled: !doc, 'aria-label': translate('pdfPage'),
+        style: { width: `${Math.max(3, String(doc?.numPages ?? '').length)}ch` },
         onChange: event => setPageField(event.target.value), inputMode: 'numeric', onBlur: () => setPageField(String(page)) }), h('span', null, `/ ${doc?.numPages ?? presented?.count ?? '–'}`)),
       button(translate('pdfNext'), '›', () => go(page + 1), { disabled: !doc || page >= doc.numPages }),
       divider(),
@@ -278,20 +264,16 @@ export function createDenPdfView(React, loadPdfEngine) {
       typeof onReload === 'function' ? button(translate('pdfReload'), '↻', () => {
         // Explicit reload also retires a stuck open or render when rereading
         // returns the same bytes. Only the same visible generation may retry.
-        const needsRetry = !doc || !denPdfSameFrame(presented, wanted) || failure?.bytes === bytes || denPdfSameFrame(pageFailure, wanted)
+        const needsRetry = !painted || !!error
         const at = generation.current
         void Promise.resolve(onReload()).then(ok => {
           if (ok && needsRetry && generation.current === at) setRetry(value => value + 1)
         }).catch(() => {})
       }, { disabled: record.loading }) : null,
       sending ? button(translate('pdfSendSelection'), '↪', () => {
-        const frame = frameRef.current
-        if (!visible || !denPdfSameFrame(frame, wanted)) return
-        const text = denPdfSelectedText(frame.text.ownerDocument.getSelection(), frame.text)
-        if (text) onSelection({ text, page: frame.page, name: record.name,
-          live: () => frameRef.current === frame && generation.current === frame.docGeneration
-            && positionRef.current.page === frame.page && positionRef.current.zoom === frame.zoom })
-      }, { disabled: !snippet || !visible || !denPdfSameFrame(presented, wanted), onMouseDown: event => event.preventDefault() }) : null,
+        const quote = reader.current?.selection()
+        if (visible && quote) onSelection({ ...quote, name: record.name })
+      }, { disabled: !snippet || !visible || !painted, onMouseDown: event => event.preventDefault() }) : null,
       feedback.toolbar ? h('span', { className: 'kden-pdf-status kden-pdf-feedback', role: 'alert' }, translate(feedback.toolbar)) : null)
     const status = (text, role = 'status') => h('div', { className: 'kden-pdf-status', role }, text)
     const searching = panel === 'search' && doc ? h(React.Fragment, null,

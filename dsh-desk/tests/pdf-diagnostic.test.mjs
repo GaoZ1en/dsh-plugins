@@ -13,7 +13,7 @@ async function carrier(t, initialUrl = '', loadURL = async () => {}) {
   }
   const guest = new Guest()
   const web = createWebCarrier({ append() { guest.emit('dom-ready') } }, { initialUrl, onState: change => changes.push(change) }, {
-    document: { createElement: () => guest }, dshDesktop: { browser: {
+    document: { createElement: () => guest }, dshDesktop: { protocolVersion: 1, browser: {
       async acquire(scope) { assert.equal(scope, 'dsh-dots:personal-browser'); return { lease: 'fixture', partition: 'persist:test' } },
       async release() {},
     } },

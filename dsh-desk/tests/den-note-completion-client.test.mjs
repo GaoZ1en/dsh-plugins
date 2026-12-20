@@ -1,34 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createDenNoteCompletionClient } from '../src/den-note-completion-client.mjs'
-import { runAtLoopback as withLocalDeskRequest } from './support/loopback.mjs'
+import { fixtureCookie, withLocalDeskRequest } from './den-host-local-origin-fixture.mjs'
 import { mountDenNoteCompletion } from '../src/den-host-note-completion.mjs'
 
 const fixture = (fetch, baseURI = 'http://127.0.0.1:59435/desk/') => ({
   document: { baseURI }, location: new URL('http://127.0.0.1:59435/desk/'), fetch,
 })
-const generation = '00000000-0000-4000-8000-000000000003'
+const generation = '0dd25a2e-d4ae-40e0-a688-23ac8ec28afa'
 const ready = () => new Response(null, { status: 204, headers: { 'X-Koishi-Note-Completion': generation } })
-
-test('disabling completion aborts preflight and revokes old suggestions without sending a draft', async () => {
-  const sent = []
-  const client = createDenNoteCompletionClient(fixture(async (_, req) => {
-    sent.push(req.method)
-    return req.method === 'GET' ? ready() : new Response('text')
-  }))
-  const key = client.key()
-  const pending = client.request('prefix')
-  client.setEnabled(false)
-  await assert.rejects(pending, { name: 'AbortError' })
-  await assert.rejects(client.request('draft'), { code: 'notConfigured' })
-  assert.equal(client.ready(), false)
-  assert.deepEqual(sent, ['GET'])
-  client.setEnabled(true)
-  assert.notEqual(client.key(), key)
-  assert.equal(await client.request('draft'), 'text')
-  client.dispose(); client.setEnabled(true)
-  assert.equal(client.ready(), false)
-})
 
 test('the only request payload is the explicit prefix; transport is authenticated, mount-relative and nonredirecting', async () => {
   const calls = [], env = fixture(async (url, options) => { calls.push([url, options]); return calls.length === 1 ? ready() : new Response(' therefore $x=1$.') })
@@ -70,6 +50,26 @@ test('abort at preflight and bundle disposal prevent payload or publication', as
   await assert.rejects(client.request('prefix'), { name:'AbortError' }); assert.equal(client.ready(),false)
 })
 
+test('disabling completion aborts pending preflight and revokes old suggestions without a new send', async () => {
+  const sent = []
+  const client = createDenNoteCompletionClient(fixture(async (_, req) => {
+    sent.push(req.method)
+    return req.method === 'GET' ? ready() : new Response('text')
+  }))
+  const key = client.key()
+  const pending = client.request('prefix')
+  client.setEnabled(false)
+  await assert.rejects(pending, { name: 'AbortError' })
+  await assert.rejects(client.request('draft'), { code: 'notConfigured' })
+  assert.equal(client.ready(), false)
+  assert.deepEqual(sent, ['GET'])
+  client.setEnabled(true)
+  assert.notEqual(client.key(), key)
+  assert.equal(await client.request('draft'), 'text')
+  client.dispose(); client.setEnabled(true)
+  assert.equal(client.ready(), false)
+})
+
 test('a readiness response must bind the POST to its model generation', async () => {
   let sends = 0
   const client = createDenNoteCompletionClient(fixture(async () => { sends++; return new Response(null, { status: 204 }) }))
@@ -77,11 +77,10 @@ test('a readiness response must bind the POST to its model generation', async ()
   assert.equal(sends,1)
 })
 
-test('only bounded plain text and intentional empty results reach the editor', async () => {
-  for (const [reply, code] of [[new Response('<b>invalid</b>', { headers:{'content-type':'text/html'} }), 'unavailable'], [new Response('a'.repeat(4097)), 'invalidReply']]) {
-    const client = createDenNoteCompletionClient(fixture(async (_,req) => req.method === 'GET' ? ready() : reply))
-    await assert.rejects(client.request('prefix'), { code })
-  }
+test('only plain text and intentional empty results reach the editor', async () => {
+  const reply = new Response('<b>invalid</b>', { headers:{'content-type':'text/html'} })
+  const client = createDenNoteCompletionClient(fixture(async (_,req) => req.method === 'GET' ? ready() : reply))
+  await assert.rejects(client.request('prefix'), { code: 'unavailable' })
   assert.equal(await createDenNoteCompletionClient(fixture(async () => ready())).request('prefix'),'')
 })
 
@@ -103,7 +102,7 @@ test('Desktop adapter and Host exchange a single request on the exact fixed mode
   const peer = { principal: { kind:'owner' }, signal: new AbortController().signal }
   const origin = 'http://127.0.0.1:59435'
   const dispose = mountDenNoteCompletion({
-    connection: { browserPeer:peer, allowsRemoteAuthorities:false, admit:()=>({peer}),
+    connection: { browserPeer:{ ...peer }, allowsRemoteAuthorities:false, admit:()=>({peer}),
       fetch: { register(r) { routes.set(r.path,r); return ()=>routes.delete(r.path) } } },
     webServer: { getOrigin: ()=>origin },
     llm: { listProviders:()=>[{id:'test-provider'}], async prepareCall(controls, _signal, configure) {
@@ -118,7 +117,7 @@ test('Desktop adapter and Host exchange a single request on the exact fixed mode
     assert.equal(app.host,'app'); assert.equal(app.protocol,'dsh-app:')
     const route = routes.get(app.pathname)
     return withLocalDeskRequest(new Request('http://dsh.internal'+app.pathname,{ ...req,
-      headers:{ ...req.headers, host: new URL(origin).host } }), route.fetch)
+      headers:{ ...req.headers, cookie:fixtureCookie, host: new URL(origin).host } }), route.fetch)
   }})
   assert.equal(await client.request('合成笔记。'),'结论。')
   assert.equal(calls.length,1); assert.equal(calls[0].provider,'test-provider'); assert.equal(calls[0].model,'test-model')

@@ -1,6 +1,6 @@
 # Markdown 复制增强 / Markdown copy
 
-为 DeepSeek Harness (DSH) 提供助手正文选区复制。插件只在用户复制时读取当前选区，不改消息、会话记录或原生按钮；浏览器运行代码不加载第三方依赖，不发送网络请求。`0.1.1` 声明兼容 DSH `0.2.2-rc.1`、`0.2.2-rc.3` 和 `0.2.2-rc.5`，验证范围见 [验证记录](VERIFICATION.md)。
+公开版 `0.1.2-rc.1.public.1` 仅适配 DeepSeek Harness `0.3.0-rc.1`，无需 Desk。只在用户复制时读取当前选区，不改消息、会话记录或原生按钮；不加载第三方运行库，不发送网络请求。
 
 ## 使用
 
@@ -28,7 +28,7 @@
 
 ## 开发与测试
 
-使用 Node 24 或其他满足 `engines.node` 的版本，在此目录运行：
+使用满足 `engines.node` 的 Node（如 24.22.3 或 26.13.1），在此目录运行：
 
 ```sh
 pnpm install --frozen-lockfile --ignore-scripts
@@ -36,7 +36,7 @@ pnpm run check
 npm pack --dry-run --ignore-scripts
 ```
 
-`pnpm pack` 可以创建本地安装包；运行 `node scripts/check-package.mjs <tgz-path>` 检查实际内容。运行时没有 npm 依赖；JSDOM 与 KaTeX 仅用于测试。测试覆盖真实 KaTeX 输出、Range 选区、复制事件、模块工厂与监听清理。检查 DSH 静态前端标记的可选测试需要本机 DSH 文件，不测试 GUI 或系统剪贴板；详见 [验证记录](VERIFICATION.md)。
+`npm pack --ignore-scripts` 可以创建本地安装包；运行 `node scripts/check-package.mjs <tgz-path>` 检查实际内容。JSDOM 与 KaTeX 仅用于测试。默认检查选区、复制事件、模块工厂与监听清理；可通过 `DSH_SDK_ROOT` 启用原生复制兼容性检查，详见 [验证记录](VERIFICATION.md)。
 
 ## English summary
 
@@ -44,4 +44,4 @@ Copy selections inside a single completed assistant prose region as Markdown. Ka
 
 ## License
 
-MIT. The conversion approach references Asianfleet's `dsh-message-copy-enhance` 0.2.1; copyright and attribution are retained in THIRD_PARTY_NOTICES.md and LICENSE.
+See [LICENSE](LICENSE) for the terms applicable to new and previously published contributions. Asianfleet's `dsh-message-copy-enhance` 0.2.1 remains under MIT; see [third-party notices](THIRD_PARTY_NOTICES.md).

@@ -22,7 +22,7 @@ async function fixture(t,options={}) {
   const store=new GroupStore(documents,{workspaceMembers:()=>state.members,workspaceMembersNow:()=>state.members,now:()=>now});
   await store.mutate('w',0,{type:'settings',patch:{provider:'p',model:'m',enabled:true}});
   const ledger=new UsageLedger(metadata,()=>now);
-  const queue=new ClassificationQueue({store,ledger,capturePrivacy:()=>({current:()=>true}),now:()=>now,setTimer:()=>({unref(){}}),clearTimer(){},...options,
+  const queue=new ClassificationQueue({store,ledger,captureSource:()=>({current:()=>true}),now:()=>now,setTimer:()=>({unref(){}}),clearTimer(){},...options,
     async loadSource(workspaceId,sessionId,signal) {
       if(state.loadHook)await state.loadHook(workspaceId,sessionId,signal);
       signal.throwIfAborted();
@@ -227,17 +227,17 @@ test('batch identifiers, confirmation, bounds and expected revisions fail closed
   assert.deepEqual((await f.store.snapshot('w')).assignments,{});
 });
 
-function consent() {
+function sources() {
   const epochs=new Map([['s1','a'],['s2','b']]);
-  return { epochs, capturePrivacy(id) {
+  return { epochs, captureSource(id) {
     const epoch=epochs.get(id);
     return epoch ? {current:()=>epoch===epochs.get(id)} : null;
   } };
 }
 
-for (const phase of ['off','queued','busy','quota','during-call','before-commit']) test(`automatic grouping rejects a changed window: ${phase}`,async t=>{
-  const privacy=consent(),f=await fixture(t,privacy),revoke=()=>privacy.epochs.set('s1','new');
-  if (phase==='off') privacy.epochs.delete('s1');
+for (const phase of ['off','queued','busy','quota','during-call','before-commit']) test(`automatic grouping rejects a changed source: ${phase}`,async t=>{
+  const bindings=sources(),f=await fixture(t,bindings),revoke=()=>bindings.epochs.set('s1','new');
+  if (phase==='off') bindings.epochs.delete('s1');
   assert.equal(f.queue.enqueue('w',['s1'],{delayMs:0}),phase==='off'?0:1);
   if (phase==='queued') revoke();
   if (phase==='busy') {
@@ -258,8 +258,8 @@ for (const phase of ['off','queued','busy','quota','during-call','before-commit'
   assert.deepEqual((await f.store.snapshot('w')).assignments,{});
 });
 
-for (const phase of ['queued','before-send','before-next-item','during-call','partial','status','before-apply','before-commit']) test(`manual batches cannot reuse a revoked authorization: ${phase}`,async t=>{
-  const privacy=consent(),f=await fixture(t,privacy),revoke=()=>privacy.epochs.set('s1','new');
+for (const phase of ['queued','before-send','before-next-item','during-call','partial','status','before-apply','before-commit']) test(`manual batches cannot reuse a replaced session: ${phase}`,async t=>{
+  const bindings=sources(),f=await fixture(t,bindings),revoke=()=>bindings.epochs.set('s1','new');
   await f.queue.startBatch('w',['s1','s2']);
   let sends=0;
   f.state.predictHook=(document,id,_excerpt,_signal,options)=>{
@@ -278,14 +278,14 @@ for (const phase of ['queued','before-send','before-next-item','during-call','pa
     const update=f.documents.update.bind(f.documents);
     f.documents.update=(key,fn)=>update(key,d=>{revoke();return fn(d);});
   } else revoke();
-  if (phase!=='status') await assert.rejects(f.apply(batch),code('privacy-changed'));
+  if (phase!=='status') await assert.rejects(f.apply(batch),code('source-changed'));
   const stale=(await f.queue.status('w')).batch;
-  assert.equal(stale.canApply,false);assert.equal(stale.state,'stale');assert.equal(stale.reason,'privacy-changed');
+  assert.equal(stale.canApply,false);assert.equal(stale.state,'stale');assert.equal(stale.reason,'source-changed');
   assert.ok(!JSON.stringify(stale).includes('Research'));assert.deepEqual((await f.store.snapshot('w')).assignments,{});
   assert.equal(sends,['queued','before-send'].includes(phase)?0:['before-next-item','during-call','partial'].includes(phase)?1:2);
 });
 
-for(const reason of ['expired','discarded','stale']) test(`terminal ${reason} drafts erase model suggestions even before later privacy changes`,async t=>{
+for(const reason of ['expired','discarded','stale']) test(`terminal ${reason} drafts erase model suggestions even before later source changes`,async t=>{
   const f=await fixture(t),{batch}=await f.ready();
   if (reason==='expired') f.advance(15*60*1000);
   if (reason==='discarded') f.queue.discardBatch('w',batch.id);

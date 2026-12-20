@@ -239,7 +239,7 @@ test('a workspace draft requires the same local original, not a workspace reader
   } finally { await next.runtime.dispose() }
 })
 
-test('hidden PDF releases buffers, stops polling, and resumes from its exact reader or one-off File; notes stay dirty', async () => {
+test('hidden PDF parks its opened snapshot without polling or cold-reading; notes stay dirty', async () => {
   for (const mode of ['reader', 'file']) {
     const { runtime, state, polls } = clock(), pdf = sheet({ name: 'sample.pdf', type: 'pdf' }, 'pdf'), note = sheet(), f = disk()
     let reads = 0, cacheDrops = 0, release = 0
@@ -249,15 +249,81 @@ test('hidden PDF releases buffers, stops polling, and resumes from its exact rea
     try {
       await runtime.bind(note, f.grant()); runtime.edit(note.id, 'leave me alone')
       await runtime.setActiveSheets([]); assert.ok(await runtime.bind(pdf, grant)); assert.equal(reads, 0); assert.equal(state(pdf).bytes, undefined)
-      await runtime.setActiveSheets([pdf.id]); const first = state(pdf).bytes; assert.ok(first); assert.equal(reads, 1)
+      await runtime.setActiveSheets([pdf.id]); const first = state(pdf); assert.ok(first.opened && first.bytes); assert.equal(reads, 1)
       const stalePoll = [...polls].at(-1)
-      await runtime.setActiveSheets([]); assert.equal(state(pdf).bytes, undefined); assert.equal(polls.size, 0); assert.equal(release, 0)
+      await runtime.setActiveSheets([]); assert.equal(state(pdf), first); assert.equal(polls.size, 0); assert.equal(release, 0)
       stalePoll?.(); assert.equal(state(note).text, 'leave me alone'); assert.equal(state(note).dirty, true)
-      await runtime.setActiveSheets([pdf.id]); assert.equal(reads, 2); assert.notEqual(state(pdf).bytes, first); assert.deepEqual(state(pdf).bytes, first)
-      if (mode === 'reader') assert.ok(cacheDrops >= 1)
+      const resume = runtime.setActiveSheets([pdf.id]); assert.equal(state(pdf), first)
+      await resume; assert.equal(reads, 1); assert.equal(state(pdf), first)
+      if (mode === 'reader') assert.equal(cacheDrops, 1, 'only the initial hidden bind drops its private cache')
     } finally { await runtime.dispose() }
     assert.equal(release, 1)
   }
+})
+
+test('a parked PDF verifies its path quietly, notices a same-size replacement, and clears unavailable bytes', async t => {
+  const { runtime, state } = clock(), pdf = sheet({ name: 'file.pdf', type: 'pdf', path: '/paper/file.pdf' })
+  t.after(() => runtime.dispose())
+  let version = 1, reads = 0, stats = 0, missing = false
+  const handle = { name: pdf.file.name, kind: 'file', isNativeDocument: true, path: pdf.file.path,
+    async getFile() {
+      stats++
+      if (missing) throw Object.assign(error('fileMissing'), { missing: true })
+      const data = snapshot(`%PDF-${version}`, `v${version}`, this.name)
+      return { ...data, arrayBuffer() { reads++; return data.arrayBuffer() } }
+    } }
+  await runtime.bind(pdf, { handle })
+  const first = state(pdf)
+  for (let i = 0; i < 5; i++) {
+    await runtime.setActiveSheets([]); await runtime.setActiveSheets([pdf.id]); assert.equal(state(pdf), first)
+  }
+  assert.equal(stats, 6); assert.equal(reads, 1)
+  await runtime.setActiveSheets([]); version++
+  const checking = runtime.setActiveSheets([pdf.id]); assert.equal(state(pdf), first); await checking
+  assert.deepEqual(state(pdf).bytes, utf8('%PDF-2')); assert.equal(reads, 2)
+  await runtime.setActiveSheets([]); missing = true; await runtime.setActiveSheets([pdf.id])
+  assert.equal(state(pdf).error, 'fileMissing'); assert.equal(state(pdf).opened, false); assert.equal(state(pdf).bytes, undefined)
+  await runtime.setActiveSheets([]); missing = false; await runtime.setActiveSheets([pdf.id])
+  assert.deepEqual(state(pdf).bytes, utf8('%PDF-2')); assert.equal(reads, 3)
+})
+
+test('parked range sources keep their epoch until eviction; retries and version changes install new sources', async t => {
+  const runtime = createDenFileRuntime({ pollMs: Infinity })
+  t.after(() => runtime.dispose())
+  const state = b => runtime.view(b).getSnapshot(), MiB = 1024 * 1024
+  let version = 1, rangeReads = 0
+  const bind = async (id, size) => {
+    const pdf = sheet({ name: `${id}.pdf`, type: 'pdf', path: `/${id}.pdf` }, id)
+    let epoch = 0
+    await runtime.setActiveSheets([id])
+    assert.ok(await runtime.bind(pdf, { handle: { ...pdf.file, kind: 'file', isNativeDocument: true,
+      dropCache() { ++epoch }, async getFile() {
+        const at = epoch
+        return { size, lastModified: String(version), async readRange(start, end) {
+          if (at !== epoch) throw Error('retired')
+          rangeReads++
+          const bytes = new Uint8Array(end - start)
+          if (start === 0) bytes.set(utf8('%PDF-'))
+          return bytes
+        } }
+      } } }))
+    return pdf
+  }
+  const a = await bind('a', 32 * MiB), first = state(a).bytes
+  await runtime.setActiveSheets([]); await runtime.setActiveSheets([a.id])
+  assert.equal(state(a).bytes, first); assert.equal(rangeReads, 1)
+  assert.equal((await first.readRange(1024, 1032)).length, 8)
+  assert.ok(await runtime.reload(a.id)); const second = state(a).bytes
+  assert.notEqual(second, first); assert.equal(rangeReads, 3)
+  await runtime.setActiveSheets([]); version++; await runtime.setActiveSheets([a.id])
+  const third = state(a).bytes; assert.notEqual(third, second); assert.equal(rangeReads, 4)
+  const b = await bind('b', 32 * MiB + 1)
+  await runtime.setActiveSheets([])
+  assert.equal(state(a).bytes, undefined); await assert.rejects(third.readRange(1024, 1032), /retired/)
+  assert.equal((await state(b).bytes.readRange(1024, 1032)).length, 8)
+  const c = await bind('c', 64 * MiB + 1)
+  await runtime.setActiveSheets([])
+  assert.equal(state(c).bytes, undefined); assert.ok(state(b).bytes, 'an oversize source bypasses the LRU')
 })
 
 test('revocation during a resumed workspace PDF read prevents stale buffer and poll resurrection', async () => {
@@ -267,7 +333,7 @@ test('revocation during a resumed workspace PDF read prevents stale buffer and p
   try {
     await runtime.bind(b, { reader }); await runtime.setActiveSheets([]); const loading = runtime.setActiveSheets([b.id]); await tick()
     assert.ok(runtime.releaseWorkspace(b.id, reader)); gate.resolve(snapshot('%PDF-stale', 2, 'p.pdf')); await loading
-    assert.equal(state(b).opened, false); assert.equal(state(b).bytes, undefined); assert.equal(polls.size, 0); assert.ok(drops >= 2)
+    assert.equal(state(b).opened, false); assert.equal(state(b).bytes, undefined); assert.equal(polls.size, 0); assert.equal(drops, 1)
     await runtime.setActiveSheets([]); await runtime.setActiveSheets([b.id]); assert.equal(reads, 2)
   } finally { await runtime.dispose() }
 })

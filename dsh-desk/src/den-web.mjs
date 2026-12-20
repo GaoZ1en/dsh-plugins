@@ -240,7 +240,7 @@ export const DEN_WEB_CSS = `
 .den-web-progress{position:absolute;inset:auto auto 0 0;width:35%;height:1px;background:var(--dsw-alias-brand-primary);pointer-events:none}
 .den-web-surface{position:fixed;inset:0;z-index:1;pointer-events:none!important}
 .den-web-clip{position:fixed;overflow:hidden;pointer-events:auto;-webkit-app-region:no-drag}
-.den-web-surface[hidden],.den-web-clip[hidden],html:has([data-sidebar-drawer]:not([data-sidebar-collapsed]),[data-rightbar-fullscreen]:not(:has(.kden[data-den-tools])),.kden [data-sidebar-right-placement=embedded][data-sidebar-right-panel=fullscreen][data-sidebar-right-open]:not([hidden]),dialog:modal,[role=dialog][aria-modal=true]:not([hidden]),[role=alertdialog][aria-modal=true]:not([hidden])) .den-web-surface{display:none!important}
+.den-web-surface[hidden],.den-web-clip[hidden],html:has([data-sidebar-drawer]:not([data-sidebar-collapsed]),[data-rightbar-fullscreen],.kden [data-sidebar-right-placement=embedded][data-sidebar-right-panel=fullscreen][data-sidebar-right-open]:not([hidden]),dialog:modal,[role=dialog][aria-modal=true]:not([hidden]),[role=alertdialog][aria-modal=true]:not([hidden])) .den-web-surface{display:none!important}
 .den-web-carrier{position:absolute;display:flex;overflow:hidden;background:var(--dsw-alias-bg-base)}
 .den-web-carrier>.kw-webview,.den-web-carrier>.kw-iframe{flex:1 1 auto;width:100%;height:100%;min-width:0;min-height:0;border:0;background:var(--dsw-alias-bg-base)}
 /* Electron's internal iframe relies on its webview host being a flex container. */

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createDenSignal } from '../src/den-controller.mjs'
 import { createDenPresetReader } from '../src/den-tools.mjs'
-import { observeDenRailViewport } from '../src/den-rail.mjs'
+import { denRailVisible, observeDenRailViewport } from '../src/den-rail.mjs'
 import { createBlankSessionDock } from '../src/ui/blank-session.mjs'
 import { createDeskControls } from '../src/ui/controls.mjs'
 import { createDeskDialog } from '../src/ui/dialog.mjs'
@@ -82,6 +82,18 @@ function trackObserver(instances) {
     disconnect() { this.disconnected = true }
   }
 }
+
+test('edge contact and the first visible pixel cross the interactivity threshold in both directions', () => {
+  const observers = []
+  const rail = observeDenRailViewport({ clientWidth: 590 }, [], () => {}, () => {}, { IntersectionObserver: trackObserver(observers) })
+  const { threshold } = observers[0].options
+  assert.ok(threshold > 0 && threshold < 1 / 4096)
+  const ratios = [0, 1 / 4096, 1, threshold, 0]
+  const visible = ratios.map(intersectionRatio => denRailVisible({ isIntersecting: true, intersectionRatio }))
+  assert.deepEqual(visible, [false, true, true, true, false])
+  assert.equal(denRailVisible({ isIntersecting: false, intersectionRatio: 1 }), false)
+  rail.disconnect()
+})
 
 test('leaving and returning to main observes the new rail, not stale visibility or old widths', () => {
   const resizes = [], intersections = [], widths = [], visibility = []

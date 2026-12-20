@@ -19,19 +19,25 @@ function sameMessage(left, right) {
   return isDeepStrictEqual(left, right);
 }
 
-function mapInput(input, session, signal) {
+async function mapInput(input, session, signal) {
   if (!Array.isArray(input?.messages) || input.messages.length === 0) fail('empty input messages.');
   if (typeof session?.id !== 'string' || !session.id.trim()) fail('missing session id.');
   if (!Array.isArray(session.surface?.nodes)) fail('missing surface nodes.');
   const projected = [];
   const seen = new Set();
   let head;
-  for (const [index, seq] of session.surface.nodes.entries()) {
+  // Surface order is not log order. Pin it before awaiting storage and never
+  // widen a read across gaps: they may contain shadowed or private material.
+  const nodes = [...session.surface.nodes];
+  const view = session.readonlyView();
+  for (const [index, seq] of nodes.entries()) {
     abortIfNeeded(signal);
     if (!Number.isSafeInteger(seq) || seq < 0 || seen.has(seq)) fail('invalid or duplicate surface seq.');
     seen.add(seq);
-    const event = session.eventAt(seq);
-    if (!event || event.seq !== seq) fail(`missing or mismatched event at seq ${seq}.`);
+    const events = await view.readEvents(seq, seq + 1);
+    abortIfNeeded(signal);
+    const event = events[0];
+    if (events.length !== 1 || event?.seq !== seq) fail(`missing or mismatched event at seq ${seq}.`);
     const message = session.deriveEventMessage(event);
     if (message === null) continue;
     if (!message || typeof message !== 'object' || !Array.isArray(message.content)) fail(`invalid projection at seq ${seq}.`);
@@ -208,7 +214,7 @@ export async function archiveCompactionInput({ input, session, store, signal, su
   abortIfNeeded(signal);
   validateSummaryProfile(summaryProfile);
   if (typeof store?.saveText !== 'function') fail('missing saveText store.');
-  const entries = mapInput(input, session, signal);
+  const entries = await mapInput(input, session, signal);
   const view = renderView(entries, session.id, signal);
   // Only fixed labels and artifact stems change. JSONL/schema/locators do not.
   const label = summaryProfile === 'research' ? 'Research compaction evidence' : 'Manuscript compaction evidence';

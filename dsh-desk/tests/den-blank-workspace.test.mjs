@@ -15,8 +15,8 @@ function fixture(t, { existing = false, delayed = false } = {}) {
   const store = createDenState({ storage, mint: () => `pane-${++i}`, validateUrl: normalizeWebUrl })
   const live = { sessionId: 'a', blank: true, openState: 'open', pendingSubmissions: [] }
   const input = { phase: 'plain', attachmentIds: [], text: 'draft left under its original Session' }
-  const calls = []
-  const actions = createDenActions({ store, storage, sessionList, workspaceList, layout: { panelInfo: layoutSelection, selectPanel(id) { layoutSelection.set({ activePanelId: id }) } },
+  const calls = [], nextNavigation = new AbortController()
+  const actions = createDenActions({ store, storage, sessionList, workspaceList, layout: { beginNavigation: () => nextNavigation.signal, panelInfo: layoutSelection, selectPanel(id) { layoutSelection.set({ activePanelId: id }) } },
     workspace: { getSnapshot: () => ({ tabs: [] }) },
     uiWorkspace: { connectWorkspace(id, options) { calls.push(['connect', id, options]); return delayed ? new Promise(done => { resolve = done }) : Promise.resolve('b') },
       openSession(id) {
@@ -27,7 +27,7 @@ function fixture(t, { existing = false, delayed = false } = {}) {
     readBoundSession: id => id === live.sessionId ? live : undefined,
     readBoundInput: id => id === live.sessionId ? input : undefined,
     createWorkspaceSession: async req => { calls.push(['fresh', req]); return 'c' },
-    selectSessionPreset: async (id, preset) => { calls.push(['preset', id, preset]); return { ok: true } },
+    selectSessionPreset: async (id, preset) => { calls.push(['preset', id, preset]); return { ok: true, value: preset === 'refused' ? 'research' : preset } },
   })
   const active = () => denActive(store.getSnapshot())
   const id = active().board.id, desk = active().desk.id
@@ -39,7 +39,7 @@ function fixture(t, { existing = false, delayed = false } = {}) {
   }
   const submit = (workspace = 'wb', guard = () => true) => actions.switchBlankWorkspace(id, 'a', workspace, guard)
   t.after(() => actions.dispose())
-  return { actions, active, store, storage, id, desk, other, calls, live, input, submit, layoutSelection, complete: () => resolve('b') }
+  return { actions, active, store, storage, id, desk, other, calls, live, input, submit, layoutSelection, nextNavigation, complete: () => resolve('b') }
 }
 
 test('workspace switch keeps the pinned Desk board and uses the same preset; native sync cannot append a second board', async t => {
@@ -75,7 +75,7 @@ test('workspace switch never reuses or changes an already open destination board
 })
 
 test('switch refuses attachments, late attachments, a pending first prompt, and a focus round trip', async t => {
-  for (const cause of ['never', 'attachment', 'native-attachment', 'prompt', 'focus']) {
+  for (const cause of ['never', 'attachment', 'native-attachment', 'prompt', 'focus', 'navigation']) {
     const f = fixture(t, { delayed: true })
     let permitted = cause !== 'never'
     const work = f.submit('wb', () => permitted)
@@ -83,6 +83,7 @@ test('switch refuses attachments, late attachments, a pending first prompt, and 
       if (cause === 'attachment') permitted = false
       if (cause === 'native-attachment') f.input.attachmentIds.push('unsubmitted')
       if (cause === 'prompt') f.live.pendingSubmissions.push({ requestId: 'first' })
+      if (cause === 'navigation') f.nextNavigation.abort()
       if (cause === 'focus') {
         f.layoutSelection.set({ activePanelId: 'other' })
         f.layoutSelection.set({ activePanelId: null })
@@ -100,8 +101,9 @@ test('preset changes target the current blank Session exactly, not a workspace n
   const f = fixture(t)
   assert.equal(await f.actions.selectBlankPreset(f.id, 'b', 'standard'), false)
   assert.equal(await f.actions.selectBlankPreset(f.id, 'a', 'research'), true)
+  assert.equal(await f.actions.selectBlankPreset(f.id, 'a', 'refused'), false, 'Host kept a different preset')
   assert.equal(await f.actions.selectBlankPreset(f.id, 'a', 'standard'), true)
   f.live.promptAttempted = true
   assert.equal(await f.actions.selectBlankPreset(f.id, 'a', 'other'), false)
-  assert.deepEqual(f.calls, [['preset', 'a', 'standard']])
+  assert.deepEqual(f.calls, [['preset', 'a', 'refused'], ['preset', 'a', 'standard']])
 })

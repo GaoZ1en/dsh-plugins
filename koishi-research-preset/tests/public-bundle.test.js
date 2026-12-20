@@ -28,14 +28,16 @@ test('public presets share active capabilities but keep separate identity and ev
   assert.doesNotMatch(research, /summaryProfile:/);
   assert.match(manuscript, /summaryProfile: manuscript/);
   for (const preset of [research, manuscript]) {
-    for (const row of ['research-tools', 'tool-executor-native', 'command-compact', 'tool-goal', 'tool-subagent-fork', 'math-results']) {
+    for (const row of ['research-tools', 'tool-registry-native', 'command-compact', 'tool-goal', 'tool-subagent', 'math-results']) {
       assert.equal(preset.split(`- id: ${row}\n`).length, 2, row);
     }
     for (const option of ['skills: true', 'spillStore: true', 'compaction: true', 'toolResultPruner: true', 'includeDefaultRoots: false']) {
       assert.equal(preset.split(option).length, 2, option);
     }
     assert.match(preset, /prefix: >-\n/);
-    assert.doesNotMatch(preset, /persona\.md|writing-skills|manuscript-policy/);
+    assert.match(preset, /applyPatch: false/);
+    assert.match(preset, /provider: spawn\s+toolName: subagent\s+modelSelection: true\s+maxDepth: 1/);
+    assert.doesNotMatch(preset, /persona\.md|writing-skills|manuscript-policy|modelPolicies:|tool-executor-native|tool-subagent-fork/);
   }
 });
 
@@ -54,12 +56,13 @@ test('public skill catalog contains four generic skills and no private prompt as
 
 test('manifest ships only public runtime resources and has no lifecycle install hooks', async () => {
   assert.equal(pkg.name, '@koishi/dsh-research-preset');
-  assert.equal(pkg.version, '0.6.2-public.1');
-  assert.equal(pkg.license, 'MIT');
-  assert.equal(pkg.engines.dsh, '0.2.2-rc.5');
+  assert.equal(pkg.version, '0.7.3-public.1');
+  assert.equal(pkg.license, 'SEE LICENSE IN LICENSE');
+  assert.equal(pkg.engines.dsh, '0.3.0-rc.1');
   assert.equal(pkg.exports['./icon'], './icon.png');
   assert.equal(pkg.exports['./locale/*.json'], './locale/*.json');
   assert.ok(pkg.files.includes('tool-allowlist.js') && pkg.files.includes('manuscript/summary-policy.js'));
+  assert.ok(pkg.files.includes('native-view.js'));
   assert.ok(!pkg.files.some(path => /tests|persona|VERIFICATION|writing-skills/.test(path)));
   for (const hook of ['preinstall', 'install', 'postinstall', 'prepare', 'prepack']) assert.equal(pkg.scripts[hook], undefined);
   for (const lang of ['en', 'zh']) assert.ok(JSON.parse(await read(`locale/${lang}.json`)).meta.description.length > 20);

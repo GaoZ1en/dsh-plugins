@@ -1,10 +1,10 @@
 {
   "name": "@koishi/dsh-floating-familiars",
-  "version": "0.1.4",
+  "version": "0.1.5-public.1",
   "description": "Session-scoped floating pixel animals for DeepSeek Harness.",
   "private": true,
   "type": "module",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -21,7 +21,7 @@
     "README.md"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.3 <0.3.0"
+    "dsh": "0.3.0-rc.1"
   },
   "dsh": {
     "bundle": {
@@ -31,7 +31,10 @@
       "platform": "web",
       "immediately": true,
       "inject": [
-        "@deepseek-ai/dsh-client-ui-conversation"
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-session-status"
       ]
     }
   },

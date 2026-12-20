@@ -1,5 +1,5 @@
 import { denActive, denScrollLeft } from '../den-controller.mjs'
-import { createDenRail, denRailStableRows, observeDenRailViewport } from '../den-rail.mjs'
+import { createDenRail, denRailStableRows, denRailVisible, observeDenRailViewport } from '../den-rail.mjs'
 
 // Rail observers and ordered React rows survive panel/hosting changes. The
 // ledger supplies the visual order; only opening or closing boards changes
@@ -38,6 +38,7 @@ export function createWorkspaceRailHook(React, { store, actions, refreshGeometry
     const lastDesk = useRef(null)
     const lastPrefs = useRef(prefs)
     const reflowScroll = useRef(null)
+    const panning = useRef(false)
     useLayoutEffect(() => {
       if (!board?.id) return
       setWarmed(prev => prev.has(board.id) ? prev : new Set([...prev, board.id]))
@@ -54,9 +55,19 @@ export function createWorkspaceRailHook(React, { store, actions, refreshGeometry
       const observers = observeDenRailViewport(railNode, nodes.current.values(), width => {
         setViewport(width); denRailWidth?.set(width); refreshPlacements()
       }, entries => {
-        const next = entries.map(entry => [entry.target.dataset.boardId, entry.isIntersecting && entry.intersectionRatio > 0])
-        setVisibleIds(prev => { const copy = new Set(prev); for (const [id, visible] of next) visible ? copy.add(id) : copy.delete(id); return copy })
-        setWarmed(prev => { const copy = new Set(prev); let changed = false; for (const [id, visible] of next) if (visible && !copy.has(id)) { copy.add(id); changed = true }; return changed ? copy : prev })
+        const next = entries.map(entry => [entry.target.dataset.boardId, denRailVisible(entry)])
+        setVisibleIds(prev => {
+          if (next.every(([id, visible]) => prev.has(id) === visible)) return prev
+          const copy = new Set(prev)
+          for (const [id, visible] of next) visible ? copy.add(id) : copy.delete(id)
+          return copy
+        })
+        setWarmed(prev => {
+          if (!next.some(([id, visible]) => visible && !prev.has(id))) return prev
+          const copy = new Set(prev)
+          for (const [id, visible] of next) if (visible) copy.add(id)
+          return copy
+        })
       })
       elementObserver.current = observers.intersection
       return () => {
@@ -88,13 +99,21 @@ export function createWorkspaceRailHook(React, { store, actions, refreshGeometry
       const node = nodes.current.get(restore ? anchor : reveal?.id ?? anchor)
       if (!node || node.hidden) { if (switched) el.scrollLeft = 0; return }
       const bounds = node.getBoundingClientRect()
-      const x = denScrollLeft({ current: el.scrollLeft, viewportLeft: el.getBoundingClientRect().left + el.clientLeft,
+      const viewportLeft = el.getBoundingClientRect().left + el.clientLeft
+      const x = denScrollLeft({ current: el.scrollLeft, viewportLeft,
         viewportWidth: el.clientWidth, paneLeft: bounds.left, paneRight: bounds.right,
         limit: el.scrollWidth - el.clientWidth, restore, railGap })
+      // Let intersection delivery unlock the chat as it enters. Never measure
+      // again after scrolling or force a second commit before the first paint.
       if (Math.abs(x - el.scrollLeft) >= 1) {
         const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-        el.scrollTo({ left: x, behavior: restore || reveal?.immediate || reduced ? 'instant' : 'smooth' })
+        panning.current = !(restore || reveal?.immediate || reduced)
+        el.scrollTo({ left: x, behavior: panning.current ? 'smooth' : 'instant' })
         refreshPlacements()
+      } else if (panning.current) {
+        // Quick reversal to a still-visible board: stop the outgoing motion.
+        panning.current = false
+        el.scrollTo({ left: x, behavior: 'instant' })
       }
       // Layout may clamp scrollLeft by itself. Neither that event nor our
       // instant scroll is a user pan that should replace a saved anchor.
@@ -107,6 +126,7 @@ export function createWorkspaceRailHook(React, { store, actions, refreshGeometry
       if (!onConversation || rail.isDragging() || reflow === strip.current?.scrollLeft) return
       const deskId = desk?.id
       scrollTimer.current = setTimeout(() => {
+        panning.current = false
         const el = strip.current
         const selected = denActive(store.getSnapshot()).desk
         if (!el || selected?.id !== deskId) return
@@ -121,11 +141,13 @@ export function createWorkspaceRailHook(React, { store, actions, refreshGeometry
     }
     const orderedRows = denRailStableRows(stableIds.current,
       state.desks.flatMap(item => item.boards.map((pane, index) => ({ id: pane.id, pane, index, item }))))
+    useLayoutEffect(() => { stableIds.current = orderedRows.map(row => row.id) }, [state.desks])
+    // Page/zoom bookmarks replace the board record, not its geometry.
+    const geometry = JSON.stringify(desk?.boards.map(item => [item.id, item.width]))
     useLayoutEffect(() => {
-      stableIds.current = orderedRows.map(row => row.id)
       rail.layout()
       overlayMeasure.current?.()
-    })
-    return { strip, railNode, overlayMeasure, rail, register, orderedRows, viewport, visibleIds, warmed, attachRail, scroll }
+    }, [rail, geometry, desk?.id, viewport, prefs, onConversation, railNode])
+    return { strip, overlayMeasure, rail, register, orderedRows, viewport, visibleIds, warmed, attachRail, scroll }
   }
 }

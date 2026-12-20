@@ -1,11 +1,12 @@
 {
   "name": "@koishi/dsh-quiet-retries",
-  "version": "0.2.0",
+  "version": "0.2.1-rc.1.public.1",
   "private": true,
   "description": "Hide model retry notices in Chat without suppressing final errors.",
   "type": "module",
-  "license": "MIT",
-  "engines": { "dsh": "0.2.2-rc.3 || 0.2.2-rc.5" },
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": { "node": "^24.22.3 || >=26.13.1", "dsh": "0.3.0-rc.1" },
+  "scripts": { "test": "node --check client.js && node tests/run.mjs" },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

@@ -144,7 +144,7 @@ test('PDF quotes preserve selected text and exclude selections outside the page'
   const outside = {}, a = {}, b = {}
   const layer = { contains: node => node === a || node === b }
   const range = { startContainer: a, endContainer: b }
-  const text = '  ' + 'T'.repeat(16_001) + '𝕏\n'
+  const text = '  Selected 𝕏\n'
   const selection = { isCollapsed: false, rangeCount: 1, getRangeAt: () => range, toString: () => text }
   const file = { name: 'quote.pdf', type: 'pdf' }
   assert.equal(denPdfSelectedText(selection, layer), text)

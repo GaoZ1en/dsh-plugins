@@ -23,7 +23,7 @@ function fixture(entries) {
   const session = {
     id: 'session-evidence-test',
     surface: freeze({ nodes }),
-    eventAt(seq) { reads.push(seq); return events.find(event => event.seq === seq); },
+    readonlyView: () => ({ async readEvents(seq, end) { assert.equal(end, seq + 1); reads.push(seq); return [events.find(event => event.seq === seq)]; } }),
     deriveEventMessage(event) { derived.push(event.seq); return projections.get(event.seq); },
   };
   // Accidental traversal of persistent history, toolHistory, or private state is
@@ -396,7 +396,7 @@ test('invalid surface events, duplicate seqs and projection failures reject with
   await rejectsWithoutWrites([[2, text('a')], [2, text('b')]], [text('a')], /duplicate/);
   await rejectsWithoutWrites([[-1, text('a')]], [text('a')], /invalid/);
   for (const eventAt of [() => undefined, () => ({ seq: 999 })]) {
-    const f = fixture([[2, text('a')]]); const s = storage(); f.session.eventAt = eventAt;
+    const f = fixture([[2, text('a')]]); const s = storage(); f.session.readonlyView = () => ({ readEvents: async seq => [eventAt(seq)] });
     await assert.rejects(() => archiveCompactionInput({ input: { messages: [text('a')] }, session: f.session, store: s.store }), /event/);
     assert.equal(s.calls.length, 0);
   }

@@ -180,7 +180,7 @@ test('snapshot-only boards accept matching names and types; path-backed boards k
 })
 
 test('persist local paths without handles or bytes, preserving legacy ID only for conversion', () => {
-  const documentId = '00000000-0000-4000-8000-000000000001'
+  const documentId = '4096754d-70f4-4cf7-975a-78e72567e67d'
   const raw = { name: 'Example.md', type: 'note', documentId, path: notePath, body: 'text', version: 'a' }
   assert.deepEqual(denFileMeta(raw), { name: 'Example.md', type: 'note', path: notePath })
   assert.deepEqual(denFileMeta({ ...raw, path: undefined }), { name: 'Example.md', type: 'note', documentId })

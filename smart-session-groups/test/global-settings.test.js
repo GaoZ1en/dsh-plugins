@@ -20,7 +20,7 @@ async function fixture(t,{documents=[],configuration=[],configure=true}={}) {
   const store=new GroupStore(workspaceTable,{workspaceMembers:()=>['s1','s2','s3'],workspaceMembersNow:()=>['s1','s2','s3'],globalSettings:global});
   const ledger=new UsageLedger(metadata);let calls=0;
   const hooks={load:null,prepare:null,response:null};
-  const queue=new ClassificationQueue({store,ledger,capturePrivacy:()=>({current:()=>true}),globalSettings:global,setTimer:()=>({unref(){}}),clearTimer(){},
+  const queue=new ClassificationQueue({store,ledger,captureSource:()=>({current:()=>true}),globalSettings:global,setTimer:()=>({unref(){}}),clearTimer(){},
     async loadSource(w,id,signal){if(hooks.load)await hooks.load(w,id,signal);return {eligible:true,busy:false,dialogue:[{role:'user',text:'Research topic'}],endSeq:1,assertCurrent(){signal.throwIfAborted();}};},
     async predict(document,id,excerpt,signal,options){if(hooks.prepare)await hooks.prepare(document,id,signal);options.beforeDispatch();calls++;if(hooks.response)await hooks.response(signal);
       return {result:{targetGroupId:document.groups[0]?.id??'new',newGroups:document.groups.length?[]:[{id:'new',parentId:null,name:'Research',description:''}],confidence:.99,reason:'Related'},usage:{reported:true,inputTokens:1,outputTokens:1}};}});
@@ -46,7 +46,7 @@ test('one unique configured legacy candidate migrates shared parameters without 
   assert.equal(f.global.snapshot().settings.dailyLimit,37);assert.equal(f.global.snapshot().settings.model,'old-model');
   assert.equal(f.global.snapshot().migration.state,'ready');assert.deepEqual([...f.workspaceTable.data.values()],[first,second]);
   assert.equal(f.workspaceTable.writes,0);assert.equal(f.calls,0);
-  assert.equal((await f.store.snapshot('a')).settings.enabled,true);assert.equal((await f.store.snapshot('b')).settings.enabled,false);
+  assert.equal((await f.store.snapshot('a')).settings.enabled,false);assert.equal((await f.store.snapshot('b')).settings.enabled,false);
 });
 
 test('differing legacy parameters require explicit choice and block manual/automatic dispatch',async t=>{

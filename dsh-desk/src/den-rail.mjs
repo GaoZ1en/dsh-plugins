@@ -11,6 +11,13 @@ export function denRailStableRows(previousIds, rows) {
   return result.concat([...byId.values()])
 }
 
+// Edge contact counts as intersecting, even at zero area. Observe the same
+// positive boundary we use for interactivity, in both scroll directions.
+const visibleRatio = 0.000001
+export function denRailVisible(entry) {
+  return entry.isIntersecting && entry.intersectionRatio >= visibleRatio
+}
+
 // An occurrence owns both observers: leaving main must retire queued callbacks
 // as well as detach; returning may create an entirely new set of elements.
 export function observeDenRailViewport(el, nodes, measure, visibility, env = globalThis) {
@@ -19,7 +26,7 @@ export function observeDenRailViewport(el, nodes, measure, visibility, env = glo
   const resize = env.ResizeObserver ? new env.ResizeObserver(resized) : null
   const intersection = env.IntersectionObserver ? new env.IntersectionObserver(entries => {
     if (live) visibility(entries)
-  }, { root: el }) : null
+  }, { root: el, threshold: visibleRatio }) : null
   resize?.observe(el)
   if (intersection) for (const node of nodes) intersection.observe(node)
   resized()

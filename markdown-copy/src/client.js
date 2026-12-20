@@ -8,9 +8,11 @@ import { selectionToMarkdown } from './selection.js';
  */
 export function createCopyHandler(document) {
   return function onCopy(event) {
-    if (event.defaultPrevented || !event.clipboardData) return false;
-    const target = event.target;
-    if (target?.closest?.('input, textarea, select, button, [contenteditable]:not([contenteditable="false"])')) return false;
+    if (event.defaultPrevented || event.cancelable === false || !event.clipboardData) return false;
+    // RC.1 wraps code and reply actions in toolbars. A copy initiated from a
+    // toolbar must never consume a stale assistant selection, even on an icon.
+    const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
+    if (target?.closest?.('input, textarea, select, button, [role="button"], [data-code-block-banner], [data-text-interaction-exclude], [contenteditable]:not([contenteditable="false"])')) return false;
     try {
       const markdown = selectionToMarkdown(document.getSelection());
       if (markdown === null || markdown === '') return false;

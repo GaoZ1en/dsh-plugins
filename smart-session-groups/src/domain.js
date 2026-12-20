@@ -83,7 +83,8 @@ function nameKey(value) {
 }
 function groupName(value) { text(value, 80, true); assert(nameKey(value).length > 0, 'Empty normalized group name'); }
 function settings(value) {
-  fields(value, Object.keys(DEFAULT_SETTINGS));
+  fields(value, Object.keys(DEFAULT_SETTINGS), ['autoScope']);
+  if (own(value, 'autoScope')) assert(value.autoScope === 'completed-turn-v1', 'Invalid automatic grouping scope');
   boolean(value.enabled); text(value.provider, 200); text(value.model, 200);
   integer(value.dailyLimit, 1, 1000); integer(value.cooldownMs, 60000, 86400000);
   integer(value.maxContextChars, 1000, 24000); probability(value.confidenceThreshold);
@@ -286,7 +287,10 @@ export function mutateWorkspace(input, operation, context) {
     }
     case 'settings': {
       fields(operation, ['type', 'patch']); fields(operation.patch, [], Object.keys(DEFAULT_SETTINGS));
-      doc.settings = { ...doc.settings, ...operation.patch }; settings(doc.settings); break;
+      doc.settings = { ...doc.settings, ...operation.patch };
+      if (operation.patch.enabled === true) doc.settings.autoScope = 'completed-turn-v1';
+      if (operation.patch.enabled === false) delete doc.settings.autoScope;
+      settings(doc.settings); break;
     }
     case 'undo': {
       fields(operation, ['type', 'confirmed']); ensureConfirmation(operation.confirmed);

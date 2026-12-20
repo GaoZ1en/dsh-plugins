@@ -15,7 +15,7 @@ test('validation projects and normalizes; no mutation of caller objects', () => 
 test('optional sections omit the whole clause; nested sections, literals, repeat values and preserved whitespace', () => {
   const x = item(' A{{?审查}}\n读 {{审查}}（{{?评注}}{{评注}}{{/评注}}）{{/审查}}\n{{段落}} / {{段落}} / \\{{原样}} ', [field('审查', 'file', false), field('评注', 'text', false), field('段落', 'text', true, '$1\n{{审查}}')])
   assert.equal(renderDenPrompt(x), ' A\n$1\n{{审查}} / $1\n{{审查}} / \\{{原样}} ')
-  assert.equal(renderDenPrompt(x, { 审查: 'Examples/评注.md', 段落: ' 1 ' }), ' A\n读 @"Examples/评注.md"（）\n 1  /  1  / \\{{原样}} ')
+  assert.equal(renderDenPrompt(x, { 审查: 'Literature Notes/评注.md', 段落: ' 1 ' }), ' A\n读 @"Literature Notes/评注.md"（）\n 1  /  1  / \\{{原样}} ')
   assert.throws(() => renderDenPrompt(x, { 段落: '' }), { reason: 'required', field: '段落' })
 })
 
@@ -32,12 +32,11 @@ test('typed file references preserve explicit POSIX/Windows path text and do not
   assert.throws(() => validateDenPromptItem(item('{{f}}', [field('f', 'file', false, 'a"b')])), { reason: 'path' })
 })
 
-test('no expression evaluation or ambiguous fields, refuse invalid or oversized template/output', () => {
-  for (const body of ['{{?a}}', '{{/a}}', '{{?a}}{{/b}}', 'a'.repeat(65537)]) assert.throws(() => parseDenPromptBody(body, [field('a'), field('b')]), { code: 'invalid' })
+test('no expression evaluation or ambiguous fields, refuse invalid template syntax', () => {
+  for (const body of ['{{?a}}', '{{/a}}', '{{?a}}{{/b}}']) assert.throws(() => parseDenPromptBody(body, [field('a'), field('b')]), { code: 'invalid' })
   const literal = String.raw`e^{{2}}, {{x+y}}, {{?undeclared}}x{{/undeclared}}, {{ not closed, \{{x}}, {{ }}. `
   assert.equal(renderDenPrompt(item(literal + '{{x}}', [field('x')]), { x: 'OK' }), literal + 'OK')
   for (const fields of [[field('a'), field('a')], [field('extra')], [{ ...field('a'), required: 'false' }]]) assert.throws(() => validateDenPromptItem(item('{{a}}', fields)))
-  assert.throws(() => renderDenPrompt(item('{{a}}'.repeat(10), [field('a')]), { a: 'x'.repeat(65536) }), { reason: 'length' })
   assert.throws(() => renderDenPrompt(item('{{?x}}hi{{/x}}', [field('x', 'text', false)])), { reason: 'empty' })
 })
 

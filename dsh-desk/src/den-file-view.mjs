@@ -117,6 +117,9 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
   const empty = Object.freeze({})
   const subscribeEmpty = () => () => {}
   const emptySnapshot = () => empty
+  const watchCatalog = fn => sessionList.subscribe(fn)
+  const readCatalog = () => sessionList.getSnapshot()
+  const destinations = () => quoteRouter.available.getSnapshot().filter(id => readCatalog().byId?.[id])
   const btn = (label, content, onClick, disabled, options) => h('button', { type: 'button', className: 'kden-btn', title: label, 'aria-label': label, onClick, disabled, ...options }, content)
 
   function WorkspaceBinding({ board, visible, request, useSessionAccess }) {
@@ -124,7 +127,7 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
     const allowed = useSessionAccess(source.sessionId, 'workspaceFiles/readBytes')
     const [activated, setActivated] = useState(visible)
     useEffect(() => { if (visible) setActivated(true) }, [visible])
-    useEffect(() => {
+    useLayoutEffect(() => {
       if (!allowed || !activated) return
       const controller = new AbortController()
       const reader = workspaceReader(source, controller.signal)
@@ -215,9 +218,13 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
       boardPicker.current = null
       restorePickerFocus.current = false
     }, [sheetId])
-    const ids = useSyncExternalStore(quoteRouter.available.subscribe, quoteRouter.available.getSnapshot)
-    const catalog = useSyncExternalStore(fn => sessionList.subscribe(fn), () => sessionList.getSnapshot())
-    const selectable = ids.filter(id => catalog.byId?.[id])
+    // A PDF has no session UI until the quote dialog opens. Streaming and
+    // retention changes in unrelated sessions must not redraw the reader.
+    const watching = board.file.type !== 'pdf' || !!share
+    const ids = useSyncExternalStore(watching ? quoteRouter.available.subscribe : subscribeEmpty,
+      watching ? quoteRouter.available.getSnapshot : emptySnapshot)
+    const catalog = useSyncExternalStore(watching ? watchCatalog : subscribeEmpty, watching ? readCatalog : emptySnapshot)
+    const selectable = watching ? ids.filter(id => catalog.byId?.[id]) : []
     const quote = visible && liveNote && selection?.live() ? selection : null
     const cancelPicker = () => { boardPicker.current?.abort(); boardPicker.current = null; restorePickerFocus.current = true; setChoosing(false) }
     const choose = async (editOriginal = false) => {
@@ -255,14 +262,16 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
     }, [share])
     const offer = (value = quote) => {
       if (!value?.live() || !visible || (board.file.type === 'note' && !liveNote?.live())) return
-      if (!selectable.length) return
+      const targets = destinations()
+      if (!targets.length) return
       setFailure(null)
-      setDestination(quoteRouter.target(selectable.includes(actions.hostSelected()) ? actions.hostSelected() : selectable[0]))
+      const selected = actions.hostSelected()
+      setDestination(quoteRouter.target(targets.includes(selected) ? selected : targets[0]))
       setShare(value)
     }
     const send = event => {
       event.preventDefault()
-      if (!visible || !share?.live() || (board.file.type === 'note' && !liveNote?.live()) || !selectable.includes(destination?.id) || !quoteRouter.insert(destination.id, share.quote, destination)) { setFailure('fileSendFailed'); return }
+      if (!visible || !share?.live() || (board.file.type === 'note' && !liveNote?.live()) || !destinations().includes(destination?.id) || !quoteRouter.insert(destination.id, share.quote, destination)) { setFailure('fileSendFailed'); return }
       setShare(null); setFailure(null); actions.routeSession(destination.id)
     }
     const port = useMemo(() => denNoteDocumentPort(runtime, sheetId, readCurrent), [sheetId, readCurrent])
@@ -331,7 +340,7 @@ export function createDenFileView(React, { runtime, quoteRouter, sessionList, ac
            : board.file.documentId || (board.file.path && !nativeDocument) || (board.file.source && !savedOriginal && (!workspaceReader || !useSessionAccess)) ? t('fileUnavailable')
              : h('button', { ref: reopenButton, type: 'button', className: 'kden-btn',
                onClick: reload }, t(savedOriginal || board.file.source ? 'fileReload' : 'reopenFile') + ' · ' + board.file.name))
-        : record.type === 'pdf' ? h(Pdf, { key: board.id, record: { ...record, page: board.file.page, zoom: board.file.zoom }, visible, t,
+        : record.type === 'pdf' ? h(Pdf, { key: board.id, slot: view, record: { ...record, page: board.file.page, zoom: board.file.zoom }, visible, t,
           onPosition: position => actions.updateFilePosition(ownerBoardId, position, sheetId), onReload: reload,
           onSelection: value => offer(denCaptureNoteQuote(board.file, value, record, readCurrent, owner())) })
          : board.file.source && typeof useSessionAccess === 'function'

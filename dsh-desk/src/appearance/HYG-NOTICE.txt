@@ -1,0 +1,10 @@
+Desk sky data: HYG Database v4.1, David Nash / Astronexus.
+https://github.com/astronexus/HYG-Database/tree/main/hyg
+https://raw.githubusercontent.com/astronexus/HYG-Database/main/hyg/CURRENT/hygdata_v41.csv
+
+The source data and adapted catalog in hyg.mjs are licensed under Creative
+Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0):
+https://creativecommons.org/licenses/by-sa/4.0/
+Desk selected non-solar records through visual magnitude 6, retained J2000
+RA and declination, magnitude and B-V (0.4 where missing), and packed them
+as fixed-point numbers. The catalog is separate from the Desk program code.

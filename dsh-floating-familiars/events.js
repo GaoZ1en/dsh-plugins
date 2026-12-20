@@ -22,7 +22,7 @@ function isDelivery(message) {
   if (source.kind === 'agent-message') return source.form === 'relay';
   if (source.kind !== 'subagent-settled' || source.form !== 'notice') return false;
 
-  // DSH 0.2.2-rc.3 createSettlementMessage emits: [runtime summary,
+  // DSH 0.3.0-rc.1 createSettlementMessage emits: [runtime summary,
   // one of three fixed dispositions, optional closing text..., other metadata].
   // Only the closing-message arm credits the child with a delivered reply.
   // Fail closed if the Host changes this unversioned wrapper. Never retain text.
@@ -56,6 +56,7 @@ export function applyEvent(state, event) {
   // Do not ring again when the same message is later admitted as `user/message`,
   // on removal/cancellation, or on in-place replacement of pending content.
   if (event.type !== 'agent/inbox/spliced' || !natural(event.time) || rows.length === 0
+      || event.data?.outcome !== undefined || !['next-turn', 'next-step'].includes(event.data?.target)
       || (event.data?.removedCount ?? 0) !== 0 || !Array.isArray(event.data?.inserted)) return state;
   let senders;
   for (const message of event.data.inserted) {
@@ -82,7 +83,7 @@ function validView(value) {
       && ((row.notice === null && row.stamp === null) || (natural(row.notice) && natural(row.stamp))));
 }
 
-// DSH 0.2.2-rc.3's registry uses only .parse() at the checkpoint/wire boundary.
+// DSH 0.3.0-rc.1's registry uses only .parse() at the checkpoint/wire boundary.
 // A tiny validation adapter keeps this plain Host package dependency-free.
 function schema(kind, valid) {
   return {

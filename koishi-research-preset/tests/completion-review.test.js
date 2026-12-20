@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCompletionPolicy } from '../completion-review.js';
-import { stageCandidate, buildPacket, revisionsUsed } from '../review-input.js';
+import { createCompletionPolicy, advanceEpoch } from '../completion-review.js';
+import { reviewEvents, stageCandidate, buildPacket, revisionsUsed } from '../review-input.js';
 import { registerReviewedGoalTools } from '../review-goal-tool.js';
 
 const message = (text, kind = 'user') => ({ role: 'user', source: { kind }, content: [{ type: 'text', text }] });
@@ -20,7 +20,7 @@ function fixture(review = async () => pass) {
   append('tool/call', { name: 'create_goal', callId: 'new' });
   change('create');
   const settings = { enabled: true, reviewer: route };
-  const agent = { id: 'demo', session: { header: { agentPreset: 'koishi-research' }, snapshotEvents: () => events, isOwnSeq: seq => seq !== 0 },
+  const agent = { id: 'demo', session: { header: { agentPreset: 'koishi-research' }, get seq() { return events.length; }, readEvents: async (a, b) => events.slice(a, b), isOwnSeq: seq => seq !== 0 },
     inbox: { nextStep: [], nextTurn: [] }, cancel: (...args) => cancellations.push(args) };
   const ctx = {
     agents: { get: () => agent, currentInitiator: () => agent },
@@ -35,7 +35,7 @@ function fixture(review = async () => pass) {
     get: key => key === 'researchCompletionReview' ? policy : undefined,
     tools: { register(definition) { ctx.update = definition; } },
   };
-  const policy = createCompletionPolicy(ctx, review);
+  const policy = createCompletionPolicy(ctx, review, () => events.reduce(advanceEpoch, null));
   registerReviewedGoalTools(ctx, { apply(host) {
     host.tools.register({ name: 'update_goal', execute(args, exec) {
       return host.goals.complete(exec.agent, { id: args.goal_id, revision: args.revision });
@@ -58,7 +58,7 @@ test('only bounded explicit answer text can be submitted, never paths or attachm
   }
   const f = fixture();
   f.events[2].data.content.push({ type: 'file', attachment: { name: 'unavailable.txt' } });
-  assert.throws(() => buildPacket(f.agent, f.goal, { chat: 'answer' }), /attachments/);
+  assert.throws(() => buildPacket(f.events, f.goal, { chat: 'answer' }), /attachments/);
 });
 
 test('only current committed human content enters review, not tool output, prior turns or projected messages', () => {
@@ -69,11 +69,11 @@ test('only current committed human content enters review, not tool output, prior
   f.append('tool/result', { message: message('TOOL_OUTPUT') });
   f.append('user/message', message('Include both colors.'));
   f.events.at(-1).data.content.push({ type: 'text', text: 'Use plain text.' });
-  const packet = buildPacket(f.agent, f.goal, { chat: 'blue green' });
+  const packet = buildPacket(f.events, f.goal, { chat: 'blue green' });
   assert.deepEqual(packet.input.requirements.map(item => item.text), ['Show both labels.', 'Include both colors.\nUse plain text.']);
   assert.deepEqual([...packet.files], [['chat', 'blue green']]);
   f.events[2].data.source.kind = 'system';
-  assert.throws(() => buildPacket(f.agent, f.goal, { chat: 'answer' }), /direct owner/);
+  assert.throws(() => buildPacket(f.events, f.goal, { chat: 'answer' }), /direct owner/);
 });
 
 test('plain and Desktop owner RPC messages are accepted; delegated, relayed and malformed inputs block dispatch', async () => {
@@ -81,7 +81,7 @@ test('plain and Desktop owner RPC messages are accepted; delegated, relayed and 
   for (const source of [rpc, { ...rpc, clientTimeZone: 'UTC' }]) {
     const f = fixture();
     f.events[2].data.source = source;
-    const packet = buildPacket(f.agent, f.goal, { chat: 'answer' });
+    const packet = buildPacket(f.events, f.goal, { chat: 'answer' });
     assert.equal(packet.input.requirements.length, 1);
     assert.doesNotMatch(JSON.stringify(packet.input), /rpcId|clientTimeZone/);
   }
@@ -100,18 +100,18 @@ test('plain and Desktop owner RPC messages are accepted; delegated, relayed and 
   }
 });
 
-test('command/run cannot attest owner identity on rc.5, even with matching success or adjacent owner input', () => {
+test('command/run cannot attest owner identity by itself, even with matching success or adjacent owner input', () => {
   for (const source of [{ kind: 'user' }, { kind: 'user', principal: { kind: 'liveshare-viewer' } }, undefined]) {
     const f = fixture();
     f.events[3] = { seq: 3, type: 'command/run', data: { source, name: 'goal', commandId: 'a', args: f.goal.objective } };
     f.append('command/done', { commandId: 'a', kind: 'success', sourceEventSeq: 4 });
-    assert.throws(() => buildPacket(f.agent, f.goal, { chat: 'answer' }), /direct owner/);
+    assert.throws(() => buildPacket(f.events, f.goal, { chat: 'answer' }), /direct owner/);
     const edited = fixture();
     edited.append('turn/start');
     edited.append('user/message', message('More detail'));
     edited.append('command/run', { source, name: 'goal', commandId: 'b', args: 'edit draft' });
     edited.change('edit');
-    assert.throws(() => buildPacket(edited.agent, edited.goal, { chat: 'answer' }), /direct owner/);
+    assert.throws(() => buildPacket(edited.events, edited.goal, { chat: 'answer' }), /direct owner/);
   }
 });
 
@@ -189,12 +189,12 @@ test('explicit resume resets the revision budget, never reuses a prior verdict',
   f.settings.maxAutomaticRevisions = 1;
   f.append('tool/call', { name: 'update_goal', callId: 'update' });
   f.append('tool/result', { message: { toolCallId: 'update', isError: true }, error: { code: 'RESEARCH_REVIEW_REVISE' } });
-  assert.equal(revisionsUsed(f.agent, f.goal), 1);
+  assert.equal(revisionsUsed(f.events, f.goal), 1);
   assert.equal((await f.request()).decision.kind, 'cancel');
   f.goal.revision++;
   f.goal.activation = 'armed';
   f.change('resume');
-  assert.equal(revisionsUsed(f.agent, f.goal), 0);
+  assert.equal(revisionsUsed(f.events, f.goal), 0);
   assert.equal((await f.request()).decision.info.code, 'RESEARCH_REVIEW_REVISE');
 });
 
@@ -206,4 +206,26 @@ test('an inbox arrival cancels the active attempt', async () => {
   });
   const { decision } = await f.request();
   assert.equal(decision.info.code, 'RESEARCH_REVIEW_STALE');
+});
+
+test('missing or inherited event history cannot authorize a review', async () => {
+  const f = fixture();
+  const events = await reviewEvents(f.agent.session);
+  assert.equal(events[0].seq, 1);
+  f.agent.session.readEvents = async () => events;
+  await assert.rejects(reviewEvents(f.agent.session), /Missing review history/);
+  assert.equal((await f.request()).decision.kind, 'cancel');
+});
+
+test('new human input during a persisted read prevents reviewer dispatch', async () => {
+  let launched = false;
+  const f = fixture(async () => { launched = true; return pass; });
+  f.agent.session.readEvents = async (from, to) => {
+    const arrival = message('Replace the request.');
+    f.append('agent/inbox/spliced', { inserted: [arrival] });
+    f.policy.onHuman(f.agent, arrival);
+    return f.events.slice(from, to);
+  };
+  assert.equal((await f.request()).decision.info.code, 'RESEARCH_REVIEW_STALE');
+  assert.equal(launched, false);
 });

@@ -6,7 +6,7 @@ import { createDenSignal } from '../src/den-controller.mjs'
 import { DEN_PDF_ASSET_BASE } from '../src/den-pdf-model.mjs'
 import { createDeskFilePicker, createDeskPdfLoader } from '../src/runtime/documents.mjs'
 import { createDeskHost, connectDeskTools } from '../src/runtime/host.mjs'
-import { retainDeskSessions } from '../src/runtime/sessions.mjs'
+import { createDeskComposerFocus, retainDeskSessions } from '../src/runtime/sessions.mjs'
 import { activateDeskPage } from '../src/runtime/surfaces.mjs'
 
 function resources() {
@@ -61,6 +61,67 @@ test('retained layout outlives the Tools provider; late registrations cannot rec
   assert.equal(mount('late'), undefined)
   assert.equal(toolsHosting.getSnapshot(), null)
   assert.deepEqual(events, ['retain', 'first', 'off first', 'second', 'off second', 'release'])
+})
+
+test('0.3 boards keep the Conversation facet but never claim mainView, even across a retry', async () => {
+  const owner = resources(), calls = []
+  const sessions = { retain(id, options) {
+    calls.push([id, options])
+    return { ready: Promise.resolve(), release() { calls.push(['release', id]) } }
+  } }
+  const host = createDeskHost({ sessions, workspaces: {}, get() {} }, { location: new URL('https://desk.test') })
+  const retain = retainDeskSessions(createDenSignal({ desks: [] }), host.retain, owner.onStop)
+  assert.equal(retain('b'), retain('b'))
+  retain('b', true)
+  await owner.stop()
+  const keep = ['b', { source: 'koishiDenBoard', facets: { conversation: true } }]
+  assert.deepEqual(calls, [keep, ['release', 'b'], keep, ['release', 'b']])
+})
+
+test('composer focus joins navigation and visible mount once, and retires stale or interrupted work', async t => {
+  const owner = resources(), frames = new Map(), focused = []
+  let next = 0, modal = false, editable = true
+  const activeElement = { closest: () => modal }
+  const win = Object.assign(new EventTarget(), {
+    location: new URL('https://desk.test'), document: { hasFocus: () => true, activeElement },
+    requestAnimationFrame(fn) { frames.set(++next, fn); return next }, cancelAnimationFrame(id) { frames.delete(id) },
+  })
+  const tick = () => { for (const [id, fn] of [...frames]) if (frames.delete(id)) fn() }
+  const layout = { panelInfo: createDenSignal({ activePanelId: null }) }
+  const sessions = { binding: id => ({ ctx: { id } }) }
+  const input = { for: ctx => ({ canInsertReferences: () => editable, focus: () => focused.push(ctx.id) }) }
+  const host = createDeskHost({ sessions, layout, workspaces: {}, get: key => key === 'conversation' ? { input } : undefined }, win)
+  const state = id => ({ activeDeskId: 'desk', desks: [{ id: 'desk', activeBoardId: id, boards: [{ id, kind: 'session', sessionId: id + '1' }] }] })
+  const store = createDenSignal(state('a'))
+  const focus = createDeskComposerFocus(host, store, owner.onStop)
+  t.after(owner.stop)
+  focus.request('a', 'a1')
+  tick(); assert.deepEqual(focused, [])
+  const detach = focus.attach('a', 'a1')
+  await Promise.resolve(); assert.deepEqual(focused, ['a1'])
+  modal = true
+  focus.request('a', 'a1')
+  const stale = [...frames.values()][0]
+  store.set(state('b'))
+  focus.request('b', 'b1')
+  focus.attach('b', 'b1', { current: { contains: el => el === activeElement } })
+  detach(); stale(); modal = false; tick()
+  assert.deepEqual(focused, ['a1', 'b1'])
+  const again = () => focus.request('b', 'b1')
+  activeElement.isContentEditable = true
+  again(); await Promise.resolve()
+  assert.deepEqual(focused, ['a1', 'b1'], 'do not re-focus an already active native draft')
+  activeElement.isContentEditable = false
+  for (const event of ['pointerdown', 'keydown', 'wheel', 'blur']) {
+    again(); win.dispatchEvent(new Event(event)); tick()
+    assert.equal(focus.pending(), false)
+  }
+  modal = true; again(); tick(); modal = false
+  again(); editable = false; await Promise.resolve(); editable = true
+  again(); layout.panelInfo.set({ activePanelId: 'plugins' }); layout.panelInfo.set({ activePanelId: null }); await Promise.resolve()
+  assert.deepEqual(focused, ['a1', 'b1'])
+  again(); await Promise.resolve(); assert.deepEqual(focused, ['a1', 'b1', 'b1'])
+  again(); await owner.stop(); tick(); assert.equal(focused.length, 3)
 })
 
 test('Session retention follows board membership and retries, and still releases siblings after a failure', async () => {

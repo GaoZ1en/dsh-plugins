@@ -95,7 +95,9 @@ export class GlobalSettings {
       // enforce the shared group cap without making existing groups unreadable.
       return {...document,settings:{...document.settings,maxGroups:Math.max(view.settings.maxGroups,document.groups.length)}};
     }
-    return {...document,settings:{enabled:document.settings.enabled,...view.settings}};
+    const settings={enabled:document.settings.enabled,...view.settings};
+    if (document.settings.autoScope) settings.autoScope=document.settings.autoScope;
+    return {...document,settings};
   }
   subscribe(listener){this.state.listeners.add(listener);return()=>this.state.listeners.delete(listener);}
   update(expectedRevision,settings,{confirmed=false}={}) {

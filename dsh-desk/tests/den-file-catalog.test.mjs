@@ -12,7 +12,7 @@ function layout(files, index, visible = true) {
     { id: 'desk', activeBoardId: 'pane', boards: [{ id: 'pane', kind: 'file', files, fileId: files[index].id }] }, { id: 'empty', boards: [] }] }
 }
 
-test('cycling 32 real runtime PDF records retains only the selected buffer and poll, and restores its exact file', async () => {
+test('cycling 32 PDF records retains at most two hidden buffers, polls only the selected one and restores its exact file', async () => {
   const files = sources(32), timers = new Set(), restored = [], reads = new Map()
   const runtime = createDenFileRuntime({ setIntervalFn(fn) { timers.add(fn); return fn }, clearIntervalFn: fn => timers.delete(fn) })
   const coordinator = createDenFileCoordinator({ runtime, nativeDocument: { restore(file) {
@@ -25,14 +25,55 @@ test('cycling 32 real runtime PDF records retains only the selected buffer and p
   } } })
   const payloads = () => files.map(sheet => runtime.view({ ...sheet, kind: 'file' }).getSnapshot().bytes).filter(Boolean)
   try {
-    for (let i = 0; i < files.length; i++) { coordinator.sync(layout(files, i)); await next(); assert.equal(payloads().length, 1); assert.equal(timers.size, 1) }
-    coordinator.sync(layout(files, 0, false)); await next(); assert.equal(payloads().length, 0); assert.equal(timers.size, 0)
+    for (let i = 0; i < files.length; i++) {
+      coordinator.sync(layout(files, i)); await next()
+      assert.equal(payloads().length, Math.min(i + 1, 3)); assert.equal(timers.size, 1)
+      assert.equal(restored.length, i + 1, 'unused files must not be prefetched')
+    }
+    coordinator.sync(layout(files, 0, false)); await next(); assert.equal(payloads().length, 2); assert.equal(timers.size, 0)
     coordinator.sync(layout(files, 0)); await next(); assert.equal(timers.size, 1)
     assert.equal(new TextDecoder().decode(payloads()[0]), '%PDF-1.4\nfixture-0.pdf')
     assert.equal(restored.length, 32, 'reselection reuses the original grant; no new authorization')
     assert.equal(reads.get('fixture-0.pdf'), 2); assert.equal(reads.get('fixture-1.pdf'), 1)
   } finally { coordinator.dispose(); await runtime.dispose() }
   assert.equal(timers.size, 0)
+})
+
+test('hot re-entry promotes the selected PDF before charging the outgoing one, regardless of insertion order', async t => {
+  const files = sources(4), runtime = createDenFileRuntime({ pollMs: Infinity })
+  const coordinator = createDenFileCoordinator({ runtime, nativeDocument: { restore(file) {
+    return { handle: { ...file, kind: 'file', isNativeDocument: true, async getFile() {
+      return new File(['%PDF-1.4'], file.name, { lastModified: 1 })
+    } } }
+  } } })
+  t.after(async () => { coordinator.dispose(); await runtime.dispose() })
+  const select = async i => { coordinator.sync(layout(files, i)); await next() }
+  const state = i => runtime.view(files[i]).getSnapshot()
+  // Materialize the outgoing record first to exercise the adverse Map order.
+  files.forEach((_, i) => state(i))
+  await select(1); const first = state(1)
+  await select(2); await select(0); await select(1)
+  assert.equal(state(1), first); assert.ok(state(0).bytes); assert.ok(state(2).bytes)
+  await select(3)
+  assert.equal(state(2).bytes, undefined); assert.equal(state(1), first); assert.ok(state(0).bytes)
+})
+
+test('a parked workspace PDF reuses the verified range cache only within the original grant', async t => {
+  const [pdf] = sources(1), runtime = createDenFileRuntime({ pollMs: Infinity })
+  t.after(() => runtime.dispose())
+  delete pdf.file.path
+  const source = pdf.file.source = { kind: 'workspace', sessionId: 'fixture', path: pdf.file.name }
+  const data = new TextEncoder().encode('%PDF-1.4')
+  let reads = 0, probes = 0
+  const reader = denMakeWorkspaceReader(source, async () => {
+    reads++; return { ok: true, value: { version: 'v1', bytes: data.length, data, offset: 0, eof: true } }
+  }, undefined, async () => { probes++; return { ok: true, value: { version: 'v1', bytes: data.length } } })
+  await runtime.bind(pdf, { reader }); const view = runtime.view(pdf), first = view.getSnapshot()
+  await runtime.setActiveSheets([]); await runtime.setActiveSheets([pdf.id])
+  assert.equal(view.getSnapshot(), first); assert.equal(reads, 1); assert.equal(probes, 1)
+  await runtime.setActiveSheets([]); assert.ok(runtime.releaseWorkspace(pdf.id, reader))
+  assert.equal(view.getSnapshot().bytes, undefined); assert.equal(view.getSnapshot().opened, false)
+  await runtime.setActiveSheets([pdf.id]); assert.equal(reads, 1); assert.equal(probes, 1)
 })
 
 test('a retired cold read cannot block another Desk or strand a never-bound PDF on return', async () => {

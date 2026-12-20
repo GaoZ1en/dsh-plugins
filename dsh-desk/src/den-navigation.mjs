@@ -1,7 +1,16 @@
 // Session selection has two owners: the Host's mainView and the visible Desk.
 // Only commit a restore after the catalogs settle AND the main panel is visible.
-export function denMainSession(list) {
-  return list.ids?.find(id => (list.byId?.[id]?.retainedBy?.mainView ?? 0) > 0)
+// RC.1's ordered ids are the primary catalog. The controller also publishes
+// locally addressable children in byId, without listing them in the sidebar.
+function addressableSessions(list) {
+  const ids = new Set(list.ids ?? [])
+  for (const [id, row] of Object.entries(list.byId ?? {})) {
+    if (row?.origin === 'subagent' && row.parentId && !row.removed) ids.add(id)
+  }
+  return [...ids]
+}
+export function denMainSession(list, ids = addressableSessions(list)) {
+  return ids.find(id => (list.byId?.[id]?.retainedBy?.mainView ?? 0) > 0)
 }
 
 export function denReadLegacy(storage) {
@@ -17,13 +26,14 @@ export function denReadLegacy(storage) {
 
 export function createDenNavigation({ store, sessionList, workspaceList, storage, uiWorkspace, webState,
   active, inMain, route, requestReveal, requestSheet, commandError, stopped }) {
-  let previousHost, pendingHost, deferredBoard, freshDesk
+  let previousHost, pendingHost, reopened, deferredBoard, freshDesk
   let wasVisible, observed = false, queued = false
   const hostSelected = () => denMainSession(sessionList.getSnapshot())
   function status() {
     const list = sessionList.getSnapshot(), workspaces = workspaceList.getSnapshot()
-    return { ready: list.phase === 'ready' && Array.isArray(list.ids) && workspaces.phase === 'ready', sessionIds: list.ids,
-      archivedSessionIds: workspaces.archivedSessionIds ?? [], activeSessionId: denMainSession(list) }
+    const sessionIds = addressableSessions(list)
+    return { ready: list.phase === 'ready' && Array.isArray(list.ids) && workspaces.phase === 'ready', sessionIds,
+      archivedSessionIds: workspaces.archivedSessionIds ?? [], activeSessionId: denMainSession(list, sessionIds) }
   }
   const confirmed = (id, input) => input.ready && input.sessionIds.includes(id)
     && !input.archivedSessionIds.includes(id) && !!sessionList.getSnapshot().byId?.[id]
@@ -67,7 +77,8 @@ export function createDenNavigation({ store, sessionList, workspaceList, storage
       }
     } else {
       const next = input.activeSessionId
-      const changed = observed && next && next !== previousHost && next !== pendingHost
+      const changed = observed && next && (next !== previousHost || next === reopened) && next !== pendingHost
+      reopened = undefined
       const board = active().board
       const restore = deferredBoard && board?.id === deferredBoard && board.kind === 'session'
       if (next !== previousHost) pendingHost = undefined
@@ -90,7 +101,15 @@ export function createDenNavigation({ store, sessionList, workspaceList, storage
     queued = true
     queueMicrotask(() => { queued = false; synchronizeHost() })
   }
-  function localFocus() { freshDesk = deferredBoard = undefined }
+  function onSessionChange() {
+    // replaceMain retains before releasing. A second click on the same Session
+    // thus publishes 1 → 2 → 1 synchronously, with no change in the final id.
+    // Capture that intent even if another update has already queued the sync.
+    const count = previousHost && sessionList.getSnapshot().byId?.[previousHost]?.retainedBy?.mainView
+    if (count > 1) reopened = previousHost
+    queueHostSync()
+  }
+  function localFocus() { freshDesk = deferredBoard = reopened = undefined }
   function selectDesk() { localFocus(); pendingHost = undefined }
-  return { hostSelected, status, confirmed, rememberHost, localFocus, selectDesk, synchronizeHost, queueHostSync }
+  return { hostSelected, status, confirmed, rememberHost, localFocus, selectDesk, synchronizeHost, queueHostSync, onSessionChange }
 }

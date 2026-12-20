@@ -1,13 +1,13 @@
 {
   "name": "@koishi/dsh-research-preset",
-  "version": "0.6.2-public.1",
+  "version": "0.7.3-public.1",
   "private": true,
   "type": "module",
   "description": "Research and manuscript presets with mathematical verification, scoped tools and recoverable context.",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "engines": {
     "node": ">=22",
-    "dsh": "0.2.2-rc.5"
+    "dsh": "0.3.0-rc.1"
   },
   "exports": {
     ".": "./index.js",
@@ -48,6 +48,7 @@
     "host-api.js",
     "icon.png",
     "index.js",
+    "native-view.js",
     "locale/**/*.json",
     "manuscript/summary-policy.js",
     "math-format.js",
@@ -61,7 +62,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "node --check compaction.js && node --check compaction-core.js && node --check compaction-evidence.js && node --check compaction-recovery.js && node --check completion-review.js && node --check review-goal-tool.js && node --check review-input.js && node --check review-settings.js && node --check reviewer.js && node --check host-api.js && node --check index.js && node --check manuscript/summary-policy.js && node --check math-format.js && node --check math-policy.js && node --check math-results.js && node --check tool-allowlist.js",
+    "build": "node --check native-view.js && node --check compaction.js && node --check compaction-core.js && node --check compaction-evidence.js && node --check compaction-recovery.js && node --check completion-review.js && node --check review-goal-tool.js && node --check review-input.js && node --check review-settings.js && node --check reviewer.js && node --check host-api.js && node --check index.js && node --check manuscript/summary-policy.js && node --check math-format.js && node --check math-policy.js && node --check math-results.js && node --check tool-allowlist.js",
     "test": "node --test tests/*.test.js",
     "check": "npm run build && npm test"
   },

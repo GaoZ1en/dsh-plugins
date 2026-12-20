@@ -1,13 +1,7 @@
 import { readFile } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
 import { denDeskLocalWebOrigin, installDenDeskLocalOrigin } from './src/den-host-local-origin.mjs'
 import { DenNoteCompletionConfig, mountDenNoteCompletion, DEN_NOTE_COMPLETION_ROUTE, DEN_NOTE_COMPLETION_STATUS_ROUTE } from './src/den-host-note-completion.mjs'
 import { mountDenPromptLibrary, DEN_PROMPT_ROUTE } from './src/den-host-prompt-route.mjs'
-import { isAbsolute, join } from 'node:path'
-import { createMemoryPolicy } from './src/den-host-memory-policy.mjs'
-import { createMemoryStore } from './src/den-host-memory-store.mjs'
-import { registerMemoryAgent } from './src/den-host-memory-agent.mjs'
-import { MEMORY_ROUTE, mountMemoryRoute } from './src/den-host-memory-route.mjs'
 import { DEN_PDF_ASSET_BASE } from './src/den-pdf-model.mjs'
 
 export const Config = DenNoteCompletionConfig
@@ -36,34 +30,13 @@ export function apply(ctx, config) {
       }))
     }
     scoped.inject(['connection'], local => local.effect(() => installDenDeskLocalOrigin(local, denDeskLocalWebOrigin(scoped.webServer),
-      [DEN_PROMPT_ROUTE, DEN_PROMPT_ROUTE + '/mutate', DEN_NOTE_COMPLETION_ROUTE, DEN_NOTE_COMPLETION_STATUS_ROUTE, MEMORY_ROUTE])))
-    scoped.inject(['connection', 'profileContext', 'sessions', 'tools', 'systemPrompt'], local => {
-      const dir = local.profileContext.dir
-      if (typeof dir !== 'string' || !isAbsolute(dir) || !denDeskLocalWebOrigin(scoped.webServer)) return
-      const sessions = local.sessions
-      const runtime = { sessions, policy: createMemoryPolicy(dir, sessions), store: createMemoryStore(join(dir, 'koishi-desk-memory')),
-        workspaces: () => local.get('workspaceRegistry')?.list() ?? [] }
-      registerMemoryAgent(local, runtime)
-      // A Host-only read, not a connection endpoint. Consumers look up this
-      // optional service at the point of use; stale handles fail closed too.
-      let active = true
-      const generation = randomUUID()
-      local.provide('koishiDeskPrivacy')
-      local.set('koishiDeskPrivacy', {
-        grouping(id, header) {
-          const cut = active && runtime.policy.grouping(id, header)
-          return cut ? { since: cut.since, epoch: `${generation}:${cut.epoch}` } : null
-        },
-      })
-      local.effect(() => () => { active = false })
-      local.effect(() => mountMemoryRoute({ connection: local.connection, webServer: scoped.webServer }, runtime))
-    })
+      [DEN_PROMPT_ROUTE, DEN_PROMPT_ROUTE + '/mutate', DEN_NOTE_COMPLETION_ROUTE, DEN_NOTE_COMPLETION_STATUS_ROUTE])))
     if (config?.completionProvider && config.completionModel) {
-      scoped.inject(['connection', 'llm'], local => {
+      scoped.inject(['connection', 'connection.authentication', 'llm'], local => {
         local.effect(() => mountDenNoteCompletion(local, config))
       })
     }
-    scoped.inject?.(['connection', 'profileContext'], local => {
+    scoped.inject?.(['connection', 'connection.authentication', 'profileContext'], local => {
       local.effect(() => mountDenPromptLibrary({ webServer: scoped.webServer, connection: local.connection }, { profileDir: local.profileContext.dir }))
     })
   })

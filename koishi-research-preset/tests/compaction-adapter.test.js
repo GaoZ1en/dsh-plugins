@@ -12,7 +12,7 @@ async function fixture({ body = 'λ>0；F(λ)=3λ²−2λ+7；F(2)=15，14 已�
   const events = new Map(messages.map((message, index) => [seqs[index], { seq: seqs[index], type: message.role === 'system' ? 'system/message' : `${message.role}/message`, data: message.role === 'user' ? message : { message } }]));
   const history = { tools: [], updates: [] };
   const session = {
-    id: 'adapter-test', surface: { nodes: seqs }, eventAt: seq => events.get(seq),
+    id: 'adapter-test', surface: { nodes: seqs }, readonlyView: () => ({ readEvents: async seq => [events.get(seq)], getState: () => ({ meta: { registered: true } }) }),
     deriveEventMessage: event => event.type === 'user/message' ? event.data : event.data.message,
     requestHeader: () => ({ config: { provider: 'real-host-identity', model: 'test-model' } }),
     toolHistory: () => history,

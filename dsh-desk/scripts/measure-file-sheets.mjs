@@ -9,7 +9,7 @@ const { createDenFileRuntime } = await load('den-file-model')
 const { createDenState } = await load('den-state')
 const { denFileRuntimeBoards } = await load('den-controller')
 const data = new Map(), timers = new Set()
-let serial = 0, stats = 0
+let serial = 0, stats = 0, reads = 0
 const store = createDenState({ storage: { getItem: k => data.get(k) ?? null, setItem: (k,v) => data.set(k,v) }, mint: () => `fixture-${++serial}` })
 store.init({ ready: true, sessionIds: [] })
 const desk = store.getSnapshot().activeDeskId
@@ -27,12 +27,19 @@ try {
     const reader = async () => {
       stats++
       const bytes = new TextEncoder().encode(`%PDF-1.4\n${i}`)
-      return { name: file.name, size: bytes.length, lastModified: 1, arrayBuffer: async () => bytes.buffer }
+      return { name: file.name, size: bytes.length, lastModified: 1, async arrayBuffer() { reads++; return bytes.buffer } }
     }
     assert.equal(await runtime.bind(selected[0], { reader }), true)
   }
   const retainedContents = rows(false).filter(row => runtime.view(row).getSnapshot().bytes).length
   const beforeTick = stats
   timers.forEach(tick => tick()); await new Promise(resolve => setImmediate(resolve))
-  console.log(JSON.stringify({ sheets: rows(false).length, selected: rows(true).length, retainedContents, activePolls: timers.size, extraStatCalls: stats - beforeTick }))
+  const extraStatCalls = stats - beforeTick, beforeReads = reads, beforeStats = stats
+  const current = rows(true).map(row => row.id)
+  for (let i = 0; i < 5; i++) {
+    await runtime.setActiveSheets?.([])
+    await runtime.setActiveSheets?.(current)
+  }
+  console.log(JSON.stringify({ sheets: rows(false).length, selected: current.length, retainedContents, activePolls: timers.size,
+    extraStatCalls, resumeStats: stats - beforeStats, resumeReads: reads - beforeReads }))
 } finally { await runtime.dispose() }

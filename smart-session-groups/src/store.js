@@ -82,6 +82,11 @@ export class GroupStore {
   #read(workspaceId, value) {
     const doc = validateWorkspace(value);
     if (doc.workspaceId !== workspaceId) throw new GroupingError('invalid-document', 'Workspace storage key does not match document');
+    // Old enabled flags relied on a separate permission gate. Reset only the
+    // validated copy (including undo snapshots), never rewrite data on open.
+    for (const state of [doc, ...doc.history.map(entry => entry.priorState)]) {
+      if (state.settings.autoScope !== 'completed-turn-v1') state.settings.enabled = false;
+    }
     return doc;
   }
 

@@ -1,13 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, access } from 'node:fs/promises';
-import { parse } from 'acorn';
-import { resolve } from 'node:path';
 import vm from 'node:vm';
 import * as React from 'react';
 import * as jsx from 'react/jsx-runtime';
-import { targetSDK, sdkFile, captureStaticEmptyList } from './target-sdk.js';
-import { deriveClient, readUpstream, replaceOnce, sha256, UPSTREAM_SHA256, PUBLIC_CSS_MODULES } from '../scripts/build-client.mjs';
+import { targetSDK } from './target-sdk.js';
+import { deriveClient, replaceOnce, sha256, UPSTREAM_SHA256, PUBLIC_CSS_MODULES, readUpstream } from '../scripts/build-client.mjs';
 
 const root = new URL('../', import.meta.url);
 const upstream = await readUpstream();
@@ -22,7 +20,7 @@ test('public npm baseline, generated output and exact marker transforms are dete
   assert.equal(built, derivative.code);
   assert.equal(deriveClient(upstream, runtime, ui, addon).code, built);
   let restored = built;
-  for (const edit of [...derivative.edits].reverse()) restored = replaceOnce(restored, edit.after, edit.before, edit.label);
+  for (const edit of [...derivative.edits].reverse()) restored = edit.all ? restored.replaceAll(edit.after,edit.before) : replaceOnce(restored, edit.after, edit.before, edit.label);
   assert.equal(restored, upstream, 'every original byte outside explicitly recorded edits survives');
   assert.throws(() => deriveClient(upstream + '\n', runtime, ui, addon), /SHA256 mismatch/);
   assert.throws(() => replaceOnce('one one', 'one', 'two', 'ambiguous'), /exactly one/);
@@ -32,38 +30,38 @@ test('public npm baseline, generated output and exact marker transforms are dete
 test('only baseline require dependencies remain; original native picker, services, menus and shortcuts are intact', () => {
   const dependencies = value => [...value.matchAll(/require\("([^"]+)"\)/g)].map(match => match[1]);
   assert.deepEqual(dependencies(built), dependencies(upstream));
-  assert.match(built, /id: "@koishi\/dsh-smart-session-groups"/);
+  assert.match(built, /id:`@koishi\/dsh-smart-session-groups`/);
   for (const [start, end] of [
     ['function WorkspacePickFlow(', 'function WorkspacePicker('],
-    ['var UiWorkspaceService =', '\t\t//#endregion'],
-    ['function installWorkspaceShortcuts(', '\t\t//#endregion'],
-    ['function registerSessionMenus(', '\t\t//#endregion'],
-    ['function SessionNodeItem(', '\t\t//#endregion']
+    ['var UiWorkspaceService=', 'function recentWorkspace('],
+    ['function installWorkspaceShortcuts(', 'function projectedString('],
+    ['function registerSessionMenus(', 'function usePinState('],
+    ['function SessionNodeItem(', 'function distinguishingPathSuffixes(']
   ]) {
     const offset = upstream.indexOf(start), finish = upstream.indexOf(end, offset + start.length);
     assert.ok(offset >= 0 && finish > offset, start);
     assert.ok(built.includes(upstream.slice(offset, finish)), `${start} must survive verbatim`);
   }
-  assert.equal((built.match(/"sidebar.workspaces.directoryFlow": \{/g) || []).length, 1);
-  assert.equal((built.match(/"conversation.hero.workspace.directoryFlow": \{/g) || []).length, 1);
-  assert.equal((built.match(/"sidebar.session.row.trailing": \{/g) || []).length, 1);
-  assert.match(built, /createSmartGroupsComponents\(react, WorkspaceBrowser, _deepseek_ai_dsh_client_ui_primitives\)/);
+  assert.equal((built.match(/"sidebar.workspaces.directoryFlow":\{/g) || []).length, 1);
+  assert.equal((built.match(/"conversation.hero.workspace.directoryFlow":\{/g) || []).length, 1);
+  assert.equal((built.match(/"sidebar.session.row.trailing":\{/g) || []).length, 1);
+  assert.match(built, /createSmartGroupsComponents\(react, WorkspaceBrowser, _deepseek_ai_dsh_client_ui_primitives_client\)/);
   assert.ok(!ui.includes('directoryPicker'));
   assert.ok(!ui.includes('slots.register'));
 });
 
-// Read-only optional target integration. Pin the exact audited frontend asset;
+// Read-only optional target integration. Pin each exact audited frontend asset;
 // this is not an emulation of SlotCore or a test against an old .upstream copy.
-const sdk = process.env.DSH_SDK_ROOT ? resolve(process.env.DSH_SDK_ROOT) : undefined;
+const sdk = process.env.DSH_SDK_ROOT;
 const target = await targetSDK(sdk);
 const asset = target.path;
 let hasSDK = true;
 try { await access(asset); } catch { hasSDK = false; }
-const targetOptions = { skip: !hasSDK && 'Set DSH_SDK_ROOT to an audited DSH runtime to run real SlotRegistry tests' };
+const targetOptions = { skip: !hasSDK && 'Set DSH_SDK_ROOT to an audited Desktop runtime to run real SlotRegistry tests' };
 
-function loadBundle(source, modules, globals = {}) {
+function loadBundle(source, modules) {
   let registration;
-  vm.runInNewContext(source, { window: { __ModuleLoader__: { load(value) { registration = value; } } }, AbortController, AbortSignal, console, queueMicrotask, setTimeout, clearTimeout, ...globals });
+  vm.runInNewContext(source, { window: { __ModuleLoader__: { load(value) { registration = value; } } }, AbortController, AbortSignal, console, queueMicrotask, setTimeout, clearTimeout });
   assert.ok(registration);
   return registration.factory(name => {
     assert.ok(Object.hasOwn(modules, name), `Unresolved client dependency: ${name}`);
@@ -74,30 +72,14 @@ function loadBundle(source, modules, globals = {}) {
 async function loadTargetRegistry() {
   const source = await readFile(asset, 'utf8');
   assert.equal(sha256(source), target.hash);
-  const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
-  let coreSource, hookName;
-  const constants = {};
-  const functions = new Map();
-  function visit(node) {
-    if (node && typeof node === 'object') captureStaticEmptyList(node, constants);
-    if (node?.type === 'FunctionDeclaration') functions.set(node.id.name, source.slice(node.start, node.end));
-    if (node?.type === 'Property' && (node.key?.name ?? node.key?.value) === 'standardHookPropName') hookName = node.value?.body?.name ?? node.value?.name;
-    if (!node || typeof node !== 'object') return;
-    if (node.type === 'ClassExpression' || node.type === 'ClassDeclaration') {
-      const names = node.body.body.map(item => item.key?.name);
-      if (['register', 'entriesOfSlot', 'specDynamic'].every(name => names.includes(name))) coreSource = source.slice(node.start, node.end);
-    }
-    for (const child of Object.values(node)) if (Array.isArray(child)) child.forEach(visit); else if (typeof child === 'object') visit(child);
-  }
-  visit(ast); assert.ok(coreSource);
-  const SlotCore = vm.runInNewContext(`(${coreSource})`, { ...constants, queueMicrotask });
-  assert.ok(functions.has(hookName), 'actual standardHookPropName export');
-  const standardHookPropName = vm.runInNewContext(`(${functions.get(hookName)})`);
+  const slots=loadBundle(source, {});
+  assert.equal(typeof slots.SlotCore, 'function');
+  assert.equal(sha256(await readFile(target.workspace)), target.workspaceHash);
   // Service wiring is a fixture; every SlotRegistry and SlotCore method is target code.
   class Service { constructor(ctx, name) { this.ctx = ctx; ctx[name] = this; } }
-  const renderer = await readFile(sdkFile(sdk, 'dsh-client-ui-renderer', 'lib/client.js'), 'utf8');
-  if (target.rendererHash) assert.equal(sha256(renderer), target.rendererHash);
-  const { SlotRegistry } = loadBundle(renderer, { react: React, 'react/jsx-runtime': jsx, 'react-dom': {}, 'react-dom/client': {}, '@deepseek-ai/cordis': { Service }, '@deepseek-ai/dsh-client-ui-slots': { SlotCore, standardHookPropName } });
+  const renderer = await readFile(target.renderer, 'utf8');
+  assert.equal(sha256(renderer),target.rendererHash);
+  const { SlotRegistry } = loadBundle(renderer, { react: React, 'react/jsx-runtime': jsx, 'react-dom': {}, 'react-dom/client': {}, '@deepseek-ai/cordis': { Service }, '@deepseek-ai/dsh-client-ui-slots/client': slots });
   const disposers = [];
   const ctx = {
     emit() {}, on() { return () => {}; }, get(name) { return this[name]; },
@@ -109,6 +91,7 @@ async function loadTargetRegistry() {
       disposers.push(dispose); return dispose;
     }
   };
+  ctx.fiber={parent:ctx};
   const registry = new SlotRegistry(ctx);
   registry.register({ name: 'root', children: {
     'sidebar.workspaces': { kind: 'single', scope: 'root' },
@@ -124,6 +107,7 @@ async function loadTargetRegistry() {
 function store(value) { return { getSnapshot: () => value, set(next) { value = next; }, subscribe: () => () => {} }; }
 function workspaceFixture(ctx) {
   const commands = [], menus = [], menuEntries = [];
+  ctx.uiSession={sessionStatus:Object.assign(store(new Map()),{readingReady:store(true)})};
   ctx.sessions = { list: store({ phase: 'loading', byId: {}, ids: [] }) };
   ctx.workspaces = { list: store({ phase: 'loading', items: [], archivedSessionIds: [], pinnedSessionIds: [] }) };
   ctx.locale = { bind: () => key => key, register: () => () => {} };
@@ -136,49 +120,30 @@ function workspaceFixture(ctx) {
   return { commands, menus, menuEntries };
 }
 
-function loadWorkspace(Service, code = built, globals) {
-  return loadBundle(code, { react: React, 'react/jsx-runtime': jsx, '@deepseek-ai/cordis': { Service }, '@deepseek-ai/dsh-client-ui-primitives': {},
+function loadWorkspace(Service, code = built) {
+  return loadBundle(code, { react: React, 'react/jsx-runtime': jsx, '@deepseek-ai/cordis': { Service }, '@deepseek-ai/dsh-client-ui-primitives/client': {},
     '@deepseek-ai/dsh-client-store': {
       createSnapshotStore: store,
       defineStore(spec) { return { create() { const state = store(spec.init()); return { ...state, actions: Object.fromEntries(Object.entries(spec.actions).map(([name, fn]) => [name, (...args) => fn(state.getSnapshot(), ...args)])) }; } }; }
     }
-  }, globals);
+  });
 }
 
-test('addon emits matching CSS classes and its own style tags even when native tags are already loaded', () => {
-  const styles = new Map();
-  const document = {
-    querySelector(selector) { return styles.get(selector) ?? null; },
-    createElement(tag) { assert.equal(tag, 'style'); return { dataset: {} }; },
-    head: { appendChild(style) {
-      const { plugin, pluginCss } = style.dataset;
-      assert.equal(plugin, pluginCss.slice(0, pluginCss.lastIndexOf('/')));
-      styles.set(`style[data-plugin-css=${JSON.stringify(pluginCss)}]`, style.textContent);
-    } }
+test('public CSS namespace covers both renderer and stylesheet metadata', () => {
+  const sheets = code => {
+    let mod;
+    vm.runInNewContext(code, {window:{__ModuleLoader__:{load(value){mod=value;}}}});
+    return mod.meta(mod.id).stylesheets;
   };
-  const nativeKeys = PUBLIC_CSS_MODULES.map(([file]) => `style[data-plugin-css="@deepseek-ai/dsh-client-ui-workspace/${file.split('/').at(-1)}.module.css"]`);
-  class Service {}
-  loadWorkspace(Service, upstream, { document });
-  const originals = nativeKeys.map(key => styles.get(key));
-  assert.equal(styles.size, nativeKeys.length);
-  loadWorkspace(Service, built, { document });
-  assert.equal(styles.size, nativeKeys.length * 2);
-  for (let i = 0; i < PUBLIC_CSS_MODULES.length; i++) {
-    const [, nativeClass, addonClass] = PUBLIC_CSS_MODULES[i];
-    const key = nativeKeys[i];
-    const applied = styles.get(key.replace('@deepseek-ai/dsh-client-ui-workspace', '@koishi/dsh-smart-session-groups'));
-    assert.equal(styles.get(key), originals[i]);
-    assert.notEqual(applied, originals[i]);
-    assert.equal(applied, originals[i].replaceAll(nativeClass, addonClass));
-    const region = built.match(new RegExp(`var \\w+_module_css_default = \\{[^}]*"${addonClass}[^}]*\\}`, 'g'));
-    assert.equal(region?.length, 1);
-    for (const [className] of region[0].matchAll(new RegExp(`${addonClass}[\\w-]+`, 'g'))) {
-      assert.ok(applied.includes(`.${className}`) || applied.includes(`@keyframes ${className}`), className);
-    }
+  const old = sheets(upstream), scoped = sheets(built);
+  assert.deepEqual(Object.keys(old), Object.keys(scoped));
+  for (const [file, before, after] of PUBLIC_CSS_MODULES) {
+    const key = `src/client/${file}.module.css`;
+    assert.equal(scoped[key].text({}),old[key].text({}).replaceAll(before,after));
+    assert.ok(!built.includes(before) && scoped[key].text({}).includes(after));
   }
-  assert.match(ui, /\.dsh-sg-native \.dshSgRows_sessionRow\{padding-inline-start:/);
-  loadWorkspace(Service, built, { document });
-  assert.equal(styles.size, nativeKeys.length * 2);
+  assert.ok(ui.includes('.dsh-sg-native .dshSgRows_sessionRow'));
+  assert.ok(built.includes('Copyright (c) 2026 DeepSeek'));
 });
 
 test('actual target ledger keeps native provider and declarations while adding authorized sidebar aliases', targetOptions, async () => {
@@ -189,8 +154,8 @@ test('actual target ledger keeps native provider and declarations while adding a
     async pick() { picked++; return { ok: true, value: '/native/picked' }; },
     async list() { listed++; throw new Error('Native picker must not list'); }
   };
-  const native = loadWorkspace(Service, upstream);
-  native.apply(ctx);
+  const native = loadWorkspace(Service, await readFile(target.workspace,'utf8'));
+  native.apply(ctx, {recentViewLimit: store(10)});
   const nativeService = ctx.uiWorkspace;
   const nativeEntry = registry.entries('sidebar.workspaces')[0];
   const directoryFlow = () => 'native picker';

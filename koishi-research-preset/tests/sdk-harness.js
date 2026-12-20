@@ -5,28 +5,29 @@ import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const installDir = resolve(process.env.DSH_SDK_ROOT, 'node_modules', '@deepseek-ai', 'dsh');
+const installDir = resolve(process.env.DSH_SDK_ROOT, 'node_modules', '@deepseek-ai', 'dsh-web-app');
 process.env.DSH_INSTALL_DIR = installDir;
 // The SDK test imports in this file must resolve only against the selected Host.
 const hostManifest = join(installDir, 'package.json');
 const fromHost = createRequire(hostManifest);
 const { name, version } = fromHost(hostManifest);
-assert.equal(name, '@deepseek-ai/dsh');
-assert.equal(version, '0.2.2-rc.5', 'run this acceptance suite against unchanged rc.5 artifacts');
+assert.equal(name, '@deepseek-ai/dsh-web-app');
+assert.equal(version, '0.3.0-rc.1', 'run this acceptance suite against unchanged rc.1 artifacts');
 export const host = async name => import(pathToFileURL(fromHost.resolve(name)));
 const dsh = name => host(`@deepseek-ai/dsh-${name}`);
 const { Context } = await host('@deepseek-ai/cordis');
 const { default: Loader } = await host('@deepseek-ai/cordis-plugin-loader');
 const { default: Group } = await host('@deepseek-ai/cordis-plugin-group');
 const { default: LlmRuntime, createUserMessage, LlmAdapter } = await dsh('llm');
-const { default: SessionStore } = await dsh('session');
+const { default: SessionStore } = await dsh('session-store');
+const { default: SessionData } = await dsh('session-data-persisted');
 const { default: SessionProjection } = await dsh('session-projection');
 const { default: SystemPrompt } = await dsh('system-prompt');
 const { default: LocalFS } = await dsh('fs-local');
 const { default: SandboxPolicy } = await dsh('sandbox-policy');
 const { default: WorkingDirectory } = await dsh('working-directory');
 const { default: Tools } = await dsh('tools');
-const NativeExecutor = await dsh('tool-executor-native');
+const NativeRegistry = await dsh('tool-registry-native');
 const { default: Agents } = await dsh('agent');
 const { default: AgentLoop } = await dsh('agent-loop');
 const { default: AgentPresets } = await dsh('agent-preset-registry');
@@ -101,8 +102,8 @@ export function humanMessage(text) {
   return createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] });
 }
 
-export function resultFor(agent, callId) {
-  return agent.session.snapshotEvents().find(event =>
+export async function resultFor(agent, callId) {
+  return (await agent.session.readEvents(0, agent.session.seq)).find(event =>
     event.type === 'tool/result' && event.data.message.toolCallId === callId);
 }
 
@@ -115,7 +116,8 @@ export function toolText(request, callId) {
 }
 
 /** Load the published overlay without linking into the Host or reading a profile. */
-export async function loadPublicBundle({ ctx, test: t }, enabled = false) {
+export const bundleDir = fileURLToPath(new URL('../', import.meta.url));
+export function mapBundleExports(t) {
   const manifestURL = new URL('../package.json', import.meta.url);
   const bundle = createRequire(manifestURL);
   const manifest = bundle(fileURLToPath(manifestURL));
@@ -126,8 +128,13 @@ export async function loadPublicBundle({ ctx, test: t }, enabled = false) {
     return next(target ? (context.conditions.includes('require') ? target : pathToFileURL(target).href) : specifier, context);
   } });
   t.after(() => hooks.deregister());
+  return manifest;
+}
+
+export async function loadPublicBundle({ ctx, test: t }, enabled = false) {
+  const manifest = mapBundleExports(t);
   const { composeEntries, loadOverlayPatches, auditStartupEntries } = await dsh('app-boot');
-  const patch = fileURLToPath(new URL(manifest.dsh.bundle.patch, manifestURL));
+  const patch = join(bundleDir, manifest.dsh.bundle.patch);
   const rows = composeEntries([loadOverlayPatches('research-test', patch)]);
   const settings = rows.find(row => row.name === `${manifest.name}/review-settings`);
   assert.deepEqual(settings.config, { enabled: false });
@@ -138,7 +145,7 @@ export async function loadPublicBundle({ ctx, test: t }, enabled = false) {
     await ctx.plugin(pkg.default ?? pkg, name === 'subagent-fork-in-process' ? { providerName: 'fork' } : undefined);
   }
   await ctx.loader.root.update([
-    ...['compaction-basic', 'llm'].map(name => ({ id: `module-${name}`, name: `@deepseek-ai/dsh-${name}`, disabled: true })),
+    ...['tool-goal', 'compaction-basic', 'llm'].map(name => ({ id: `module-${name}`, name: `@deepseek-ai/dsh-${name}`, disabled: true })),
     ...rows,
   ]);
   await ctx.loader.await();
@@ -169,6 +176,7 @@ export async function reviewHarness(t, { rootScript, reviewerScript, configure, 
   await ctx.plugin(Loader);
   ctx.loader.builtins.group = Group;
   await ctx.plugin(LlmRuntime);
+  await ctx.plugin(SessionData);
   await ctx.plugin(SessionStore);
   await ctx.plugin(SessionProjection);
   await ctx.plugin(SessionPersistence, { root: join(root, 'sessions') });
@@ -176,11 +184,12 @@ export async function reviewHarness(t, { rootScript, reviewerScript, configure, 
   await ctx.plugin(LocalFS);
   await ctx.plugin(SandboxPolicy, { mode: 'workspace-write', workspaceRoot: workspace });
   await ctx.plugin(WorkingDirectory);
+  await ctx.plugin(await dsh('working-directory-context'));
   await ctx.plugin(Tools);
-  await ctx.plugin(NativeExecutor);
+  await ctx.plugin(NativeRegistry);
   await ctx.plugin(Agents);
   await ctx.plugin(GoalService);
-  await ctx.plugin(AgentLoop, { agents: [] });
+  await ctx.plugin(AgentLoop);
   await ctx.plugin(Subagents);
   await ctx.plugin(Spawn, { providerName: 'spawn' });
   await ctx.plugin(AgentPresets, { default: ROOT_PRESET });

@@ -6,12 +6,12 @@ export const DEN_ZH = {
   sidebar: '左侧栏', strip: '栏', width: '栏宽', tools: '工具', preset: '预设', sessionMore: '更多操作', subagentOne: ' 个子智能体', subagentMany: ' 个子智能体',
   session: '会话', web: '网页', terminal: '终端', untitled: '未命名会话', workspace: '工作区', newSession: '新建会话', findSession: '查找会话',
   sessionUnavailable: '会话不可用', loading: '加载中', retry: '重试', failed: '操作失败', storageFailed: '桌面布局未保存', invalidStorage: '桌面布局无效',
-  retryPresets: '重新加载预设', shortcutsFailed: '快捷键配置失败', presetStandardName: '标准模式', presetPtcName: 'PTC 模式', presetMinimalName: '极简模式', presetCordisName: '创造模式',
+  retryPresets: '重新加载预设', shortcutsFailed: '快捷键配置失败', presetStandardName: '标准模式', presetChatName: '聊天模式', presetPtcName: 'PTC 模式', presetMinimalName: '极简模式', presetCordisName: '创造模式',
   workspaceAttachments: '含未发送附件，无法切换工作区', defaultWorkspace: '默认工作区', addWorkspace: '添加工作区…',
   terminalUnavailable: '终端不可用', removeTerminalBoard: '仅移除栏（不结束终端）', open: '打开', address: '网址或搜索',
   'quick.title': '查找会话', 'quick.query': '搜索会话', 'quick.close': '关闭', 'quick.loading': '加载中', 'quick.empty': '没有会话',
   'quick.failed': '打开失败', 'quick.untitled': '未命名会话', 'quick.search': '查找会话', 'quick.current': '当前会话',
-  'quick.noMatch': '没有匹配的会话', dropUnavailable: '暂不支持拖放附件', view: '会话视图', chat: '聊天',
+  'quick.noMatch': '没有匹配的会话', view: '会话视图', chat: '聊天',
 }
 export const DEN_EN = {
   desk: 'Desk', defaultDesk: 'Desk', addDesk: 'New desk', renameDesk: 'Rename desk', deleteDesk: 'Delete desk', destination: 'Destination desk',
@@ -21,10 +21,10 @@ export const DEN_EN = {
   sidebar: 'Left sidebar', strip: 'Boards', width: 'Board width', tools: 'Tools', preset: 'Preset', sessionMore: 'More actions', subagentOne: ' subagent', subagentMany: ' subagents',
   session: 'Session', web: 'Web', terminal: 'Terminal', untitled: 'Untitled session', workspace: 'Workspace', newSession: 'New session', findSession: 'Find session',
   sessionUnavailable: 'Session unavailable', loading: 'Loading', retry: 'Retry', failed: 'Operation failed', storageFailed: 'Desk layout not saved', invalidStorage: 'Invalid desk layout',
-  retryPresets: 'Retry loading presets', shortcutsFailed: 'Shortcut setup failed', presetStandardName: 'Standard mode', presetPtcName: 'PTC mode', presetMinimalName: 'Minimal mode', presetCordisName: 'Creator mode',
+  retryPresets: 'Retry loading presets', shortcutsFailed: 'Shortcut setup failed', presetStandardName: 'Standard mode', presetChatName: 'Chat mode', presetPtcName: 'PTC mode', presetMinimalName: 'Minimal mode', presetCordisName: 'Creator mode',
   workspaceAttachments: 'Remove attachments first', defaultWorkspace: 'Default workspace', addWorkspace: 'Add workspace…',
   terminalUnavailable: 'Terminal unavailable', removeTerminalBoard: 'Remove board without stopping terminal', open: 'Open', address: 'Address or search',
   'quick.title': 'Find session', 'quick.query': 'Search sessions', 'quick.close': 'Close', 'quick.loading': 'Loading', 'quick.empty': 'No sessions',
   'quick.failed': 'Could not open session', 'quick.untitled': 'Untitled session', 'quick.search': 'Find sessions', 'quick.current': 'Current session',
-  'quick.noMatch': 'No matching sessions', dropUnavailable: 'File drop unavailable', view: 'Session view', chat: 'Chat',
+  'quick.noMatch': 'No matching sessions', view: 'Session view', chat: 'Chat',
 }

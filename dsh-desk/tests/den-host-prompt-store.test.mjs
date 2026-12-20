@@ -96,7 +96,7 @@ test('quarantine malformed rows and all ambiguous IDs without losing their origi
   assert.equal(next.metadata, 'keep')
 })
 
-test('leaf and storage-directory symlinks allow bounded reads but never receive writes', async t => {
+test('leaf and storage-directory symlinks allow reads but never receive writes', async t => {
   const { store, base, path, dir } = setup(t)
   const external = join(dir, 'external.json'); const data = '{"version":1,"seq":0,"items":[]}'
   mkdirSync(base, { mode: 0o755 }); writeFileSync(external, data, { mode: 0o644 }); symlinkSync('../external.json', path)

@@ -2,12 +2,12 @@ import { DESK_DEFAULTS, LAYOUT_LIMITS, SAVE_DELAYS } from '../preferences.mjs'
 import { WEB_ENGINE_CHOICES } from '../den-web.mjs'
 import { SETTINGS_CSS } from './styles.mjs'
 
-const sections = ['settingsLayout', 'settingsLook', 'settingsWeb', 'settingsEditor', 'settingsMemory']
+const sections = ['settingsLayout', 'settingsLook', 'settingsWeb', 'settingsEditor']
 const layout = ['boardWidth', 'railGap', 'widthStep']
-const appearance = ['palette', 'frame', 'reasoning']
+const appearance = ['palette', 'frame', 'reasoning', 'observatory', 'starfield']
 const editor = ['autosaveMs', 'completion']
 
-export function createDeskSettings(React, { deskPrefs, web, PinForm, SnippetConfig, MemorySettings }) {
+export function createDeskSettings(React, { deskPrefs, web, PinForm, SnippetConfig }) {
   const { createElement: h, useState, useSyncExternalStore } = React
   const button = (label, onClick, props) => h('button', { type: 'button', className: 'kden-pref-btn', onClick, ...props }, label)
   const row = (label, control) => h('label', { className: 'kden-pref-row' }, h('span', null, label), control)
@@ -94,12 +94,13 @@ export function createDeskSettings(React, { deskPrefs, web, PinForm, SnippetConf
       panel('settingsLook', select(t('settingsPalette'), prefs.palette ? 'desk' : 'native',
         [['desk', t('settingsBlue')], ['native', t('settingsNative')]], value => set('palette')(value === 'desk')),
       toggle(t('settingsFrame'), prefs.frame, set('frame')),
-      toggle(t('settingsReasoning'), prefs.reasoning, set('reasoning')), footer(reset(appearance))),
+      toggle(t('settingsReasoning'), prefs.reasoning, set('reasoning')),
+      toggle(t('settingsObservatory'), prefs.observatory, set('observatory')),
+      toggle(t('settingsStarfield'), prefs.starfield, set('starfield')), footer(reset(appearance))),
       panel('settingsWeb', visited.settingsWeb ? h(Browsing, { t, commit, footer }) : null),
       panel('settingsEditor', select(t('settingsSaveDelay'), prefs.autosaveMs, SAVE_DELAYS.map(ms => [ms, `${ms} ms`]),
         value => set('autosaveMs')(Number(value))),
       toggle(t('settingsCompletion'), prefs.completion, set('completion')), footer(reset(editor)),
-      visited.settingsEditor ? h(SnippetConfig, { t, embedded: true }) : null),
-      panel('settingsMemory', visited.settingsMemory ? h(MemorySettings, { t, active: current === 'settingsMemory' }) : null))
+      visited.settingsEditor ? h(SnippetConfig, { t, embedded: true }) : null))
   }
 }

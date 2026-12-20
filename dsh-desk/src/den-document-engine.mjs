@@ -31,10 +31,13 @@ export function denConvertRecoveredPaths(recovery, paths, meta) {
   return { next, unresolved }
 }
 
+const HIDDEN_PDF_LIMIT = 2
+const HIDDEN_PDF_BYTES = 64 * 1024 * 1024
+
 export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850, recovery,
   setIntervalFn = globalThis.setInterval, clearIntervalFn = globalThis.clearInterval,
   setTimeoutFn = globalThis.setTimeout, clearTimeoutFn = globalThis.clearTimeout } = {}) {
-  const records = new Map(), watched = new Set()
+  const records = new Map(), watched = new Set(), hiddenPdfs = new Set()
   let lifecycle = 'live', disposal, activeIds = null, ticker = null
   const current = r => records.get(r.id) === r
   const live = r => lifecycle === 'live' && current(r)
@@ -159,7 +162,8 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
       b.reading = new Promise(done => { readFinished = done })
       const file = await b.reader()
       if (!owns(r, op)) return false
-      if (quiet && r.base?.stamp === `${file.lastModified}:${file.size}` && !r.state.conflict) { finishQuiet(); return true }
+      if (quiet && r.base?.stamp === `${file.lastModified}:${file.size}` && !r.state.conflict
+        && (r.meta.type !== 'pdf' || (file.lastModified != null && !r.state.error))) { finishQuiet(); return true }
       const payload = await codec.read(file, r.meta.type)
       if (!owns(r, op)) return false
       const next = baseline(file, payload, b.handle)
@@ -176,7 +180,10 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
         return true
       }
       r.base = next
-      if (payload.bytes && r.state.bytes?.length === payload.bytes.length && payload.bytes.every((v, i) => v === r.state.bytes[i])) payload.bytes = r.state.bytes
+      // A range source owns a versioned read closure, not an indexable buffer.
+      // Explicit retry must accept a fresh one even for the same stamp.
+      if (!quiet && payload.bytes instanceof Uint8Array && r.state.bytes instanceof Uint8Array
+        && r.state.bytes.length === payload.bytes.length && payload.bytes.every((v, i) => v === r.state.bytes[i])) payload.bytes = r.state.bytes
       finish(r, op, { ...payload, opened: true, suspended: false, missing: false, dirty: false, conflict: false, error: undefined })
       return true
     } catch (e) {
@@ -184,7 +191,12 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
         // A version changing between stat and read did not yield any text to
         // compare. A background check can try again without alarming the user.
         if (quiet && b.handle?.isNativeDocument && e?.code === 'fileConflict') { finishQuiet(); return false }
-        finish(r, op, { missing: !!e?.missing, error: e?.code ?? 'fileReadFailed' })
+        // Never keep projecting a PDF after a failed access/version check.
+        const failed = { missing: !!e?.missing, error: e?.code ?? 'fileReadFailed' }
+        if (r.meta.type === 'pdf') {
+          dropCache(b); r.base = null
+          finish(r, op, { ...failed, bytes: undefined, opened: false })
+        } else finish(r, op, failed)
       }
       return false
     } finally {
@@ -216,7 +228,8 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
     const op = begin(r, 'bind')
     op.candidate = candidate
     stopPoll(r); stopSave(r)
-    publish(r, { loading: true, error: undefined })
+    if (hiddenPdfs.has(r)) suspendPdf(r)
+    else publish(r, { loading: true, error: undefined })
     try {
       if (grant.persist) {
         const registered = target && codec.meta({ ...meta, path: handle.path })
@@ -349,35 +362,66 @@ export function createDenDocumentEngine(codec, { pollMs = 2400, autosaveMs = 850
       abandon(r); publish(r, { loading: false }); poll(r); return true
     }
     if (r.binding?.reader !== reader) return false
+    hiddenPdfs.delete(r)
     abandon(r); stopPoll(r); stopSave(r); dropCache(r.binding); void closeBinding(r.binding)
     r.binding = null; r.base = null
     return publish(r, { ...status(null), opened: false, suspended: false, loading: false, bytes: undefined, text: '', error: undefined })
+  }
+  function suspendPdf(r) {
+    hiddenPdfs.delete(r)
+    dropCache(r.binding); r.base = null
+    publish(r, { bytes: undefined, opened: false, suspended: true, loading: !!r.operation })
+  }
+  function parkPdf(r) {
+    if (r.operation?.kind === 'bind') {
+      r.operation.visibility = (r.operation.visibility ?? 0) + 1
+      dropCache(r.operation.candidate)
+      suspendPdf(r)
+      return
+    }
+    abandon(r)
+    const { opened, bytes, loading, error } = r.state
+    if (!opened || !bytes?.byteLength || bytes.byteLength > HIDDEN_PDF_BYTES || error) {
+      suspendPdf(r)
+      return
+    }
+    // The workspace reader's private cache aliases this buffer. Retire an
+    // interrupted read, but never invalidate a retained range source's epoch.
+    if (r.binding?.reading && bytes instanceof Uint8Array) dropCache(r.binding)
+    hiddenPdfs.add(r)
+    let total = 0
+    for (const item of hiddenPdfs) total += item.state.bytes.byteLength
+    for (const oldest of hiddenPdfs) {
+      if (hiddenPdfs.size <= HIDDEN_PDF_LIMIT && total <= HIDDEN_PDF_BYTES) break
+      total -= oldest.state.bytes.byteLength
+      suspendPdf(oldest)
+    }
+    if (loading && hiddenPdfs.has(r)) publish(r, { loading: false })
   }
   function setActiveSheets(ids) {
     if (lifecycle !== 'live') return Promise.resolve()
     const before = activeIds
     activeIds = new Set(ids)
+    // Promote all arrivals first: a departing sheet must not evict the one
+    // being shown just because its record was inserted earlier in the Map.
+    for (const r of hiddenPdfs) if (selected(r)) hiddenPdfs.delete(r)
     const jobs = []
     for (const r of records.values()) {
       if ((!before || before.has(r.id)) === selected(r)) continue
       if (!selected(r)) {
         stopPoll(r)
-        if (r.meta.type !== 'pdf') continue // notes retain their draft, editor and save timer
-        if (r.operation?.kind === 'bind') r.operation.visibility = (r.operation.visibility ?? 0) + 1
-        dropCache(r.binding); dropCache(r.operation?.candidate)
-        if (r.operation?.kind !== 'bind') abandon(r)
-        r.base = null
-        publish(r, { bytes: undefined, opened: false, suspended: true, loading: !!r.operation })
-      } else {
-        if (r.binding) {
-          poll(r)
-          if (!r.operation) jobs.push(refresh(r, 'resume'))
-        }
+        if (r.meta.type === 'pdf') parkPdf(r) // notes retain their draft, editor and save timer
+      } else if (r.binding) {
+        poll(r)
+        // Same quiet stat as a visible poll: no loading placeholder, no
+        // duplicate byte read and no snapshot notification on a cache hit.
+        if (!r.operation) jobs.push(refresh(r, r.meta.type === 'pdf' && r.state.opened ? 'poll' : 'resume'))
       }
     }
     return Promise.all(jobs)
   }
   function remove(r) {
+    hiddenPdfs.delete(r)
     stopPoll(r); stopSave(r); abandon(r); dropCache(r.binding)
     const old = r.binding; r.binding = null; r.base = null
     r.state = Object.freeze({ ...r.state, ...status(null), opened: false, saving: false, loading: false, bytes: undefined, text: '', dirty: false })

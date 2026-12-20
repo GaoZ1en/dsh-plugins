@@ -2,8 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
-import { createRequire } from 'node:module'
-import { pathToFileURL } from 'node:url'
+import { sdk, sdkOptions } from './support/rc1-sdk.mjs'
 import { denOverlaySpan } from '../src/den-ui.mjs'
 import { createDenSignal } from '../src/den-controller.mjs'
 import { DEN_STORAGE_KEY } from '../src/den-state.mjs'
@@ -107,7 +106,7 @@ const sessionBoard = { id: 'chat', kind: 'session', sessionId: 's' }
 const catalogs = () => ({ phase: 'ready', ids: ['s'], byId: { s: session } })
 const workspaces = () => ({ phase: 'ready', archivedSessionIds: [], items: [{ workspaceId: 'w', sessionIds: ['s'], title: 'Local' }] })
 const tick = () => new Promise(resolve => setImmediate(resolve))
-function clientFixture(t, board, { catalog = catalogs(), dirs = workspaces(), activePanelId = null, savedPin = false, stockAttachments = false, rightbar } = {}) {
+function clientFixture(t, board, { catalog = catalogs(), dirs = workspaces(), activePanelId = null, savedPin = false } = {}) {
   let entry
   const { React, mount } = createComponentHarness(), cleanups = [], entries = [], commands = new Map(), retained = [], released = []
   const hook = sig => select => select(sig.getSnapshot())
@@ -124,7 +123,8 @@ function clientFixture(t, board, { catalog = catalogs(), dirs = workspaces(), ac
   }
   const window = Object.assign(new PageTarget(), { location: { origin: 'https://example.test' }, localStorage: storage,
     innerWidth: 1000, innerHeight: 800, requestAnimationFrame(fn) { frames.set(++frameId, fn); return frameId }, cancelAnimationFrame(id) { frames.delete(id) },
-    document: Object.assign(new PageTarget(), { createElement(tag) { assert.equal(tag, 'iframe'); return Object.assign(new EventTarget(), { setAttribute() {}, remove() {} }) } }),
+    document: Object.assign(new PageTarget(), { hasFocus: () => true, querySelector: () => null,
+      createElement(tag) { assert.equal(tag, 'iframe'); return Object.assign(new EventTarget(), { setAttribute() {}, remove() {} }) } }),
     __ModuleLoader__: { load: v => { entry = v } } })
   runInNewContext(artifact, { window, document: window.document, TextEncoder, URL, AbortController, crypto, console, queueMicrotask, setTimeout, clearTimeout,
     requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame: window.cancelAnimationFrame })
@@ -133,13 +133,15 @@ function clientFixture(t, board, { catalog = catalogs(), dirs = workspaces(), ac
   const client = entry.factory(name => name === 'react' ? React : { createPortal: (child, target) => h('portal', { target }, child) })
   const register = command => { commands.set(command.id, command); return () => commands.delete(command.id) }
   const bindings = {}, shortcuts = { runtime: 'desktop', platform: 'macos', config: createDenSignal({ status: 'ready', revision: 1, document: { profiles: { 'desktop:macos': bindings } } }),
+    observeFixedInput: () => () => {},
     register(command) { bindings[command.id] = command.id === 'koishi.tab.select2' ? { code: 'Digit2', modifiers: ['meta'] } : null; return register(command) } }
   const added = []
   const presets = { list: () => ({ ok: true, value: { presets: [{ id: 'standard' }, { id: 'research', name: 'Research' }] } }) }
+  const focused = []
+  const conversation = { input: { for: ctx => ({ canInsertReferences: () => true, focus: () => focused.push(ctx.id) }) } }
   let injectTools
   const layers = new Map()
-  const railContribution = { component: () => null, options: { priority: 0 } }
-  client.apply({ get: key => key === 'remote.agentPresets' ? presets : key === 'sidebarRight' ? rightbar : undefined, provide() {}, effect: fn => cleanups.push(fn()),
+  client.apply({ get: key => key === 'remote.agentPresets' ? presets : key === 'conversation' ? conversation : undefined, provide() {}, effect: fn => cleanups.push(fn()),
     theme: { overrideTokens(source, tokens) {
       assert.equal(layers.has(source), false)
       layers.set(source, tokens)
@@ -150,12 +152,11 @@ function clientFixture(t, board, { catalog = catalogs(), dirs = workspaces(), ac
         sidebarRightHosting, effect: fn => cleanups.push(fn()),
       })
     },
-    sessions: { list: sessions, retain(id) { retained.push(id); return { id, ready: Promise.resolve(), release: () => released.push(id) } } },
+    sessions: { list: sessions, binding: id => ({ ctx: { id } }), retain(id) { retained.push(id); return { id, ready: Promise.resolve(), release: () => released.push(id) } } },
     uiWorkspace: { openSession() {}, pickDirectory: () => '/chosen' }, layout: { panelInfo: panel },
     workspaces: { list: directories, create(input) { added.push(input.path); return null } }, shortcuts,
     locale: { bind: () => key => key, register: () => () => {}, subscribe: () => () => {} },
-    slots: { ...(stockAttachments && { entries: () => [railContribution], entriesOfSlot: () => [railContribution], subscribe: () => () => {} }),
-      inject: (key, run) => { slotInjections.push(key); return run() }, register: (descriptor, component) => { entries.push({ ...descriptor, component }); return () => {} } } })
+    slots: { inject: (key, run) => { slotInjections.push(key); return run() }, register: (descriptor, component) => { entries.push({ ...descriptor, component }); return () => {} } } })
   const find = (name, key) => entries.find(e => e.name === name && (!key || e.key === key || e.id === key)).component
   const mounts = []
   const component = (...args) => { const instance = mount(...args); mounts.push(instance); return instance }
@@ -165,7 +166,7 @@ function clientFixture(t, board, { catalog = catalogs(), dirs = workspaces(), ac
   const desk = component(find('main', 'conversation'), props)
   const pane = () => one(desk.render(), n => n.props.board?.id === board.id)
   return { React, component, desk, pane, find, props, panel, sessions, directories, commands, retained, released, added,
-    entries, slotInjections, listenerTypes, injectTools, layers, storage,
+    entries, slotInjections, listenerTypes, injectTools, layers, storage, focused,
     frame: () => { for (const [id, fn] of [...frames]) { frames.delete(id); fn() } }, layout: () => JSON.parse(storage.getItem(DEN_STORAGE_KEY)) }
 }
 
@@ -185,7 +186,7 @@ test('the page-only bundle slot applies live Desk preferences without overwritin
   const settings = () => JSON.parse(f.storage.getItem('koishi.desk.preferences.v1'))
   const style = f.component(f.find('shell.overlay', 'koishi-den-appearance'), {})
   assert.equal(settings(), null)
-  assert.deepEqual(sections().map(n => n.props['aria-label']), ['settingsLayout', 'settingsLook', 'settingsWeb', 'settingsEditor', 'settingsMemory'])
+  assert.deepEqual(sections().map(n => n.props['aria-label']), ['settingsLayout', 'settingsLook', 'settingsWeb', 'settingsEditor'])
   assert.equal(visible().length, 1)
   assert.deepEqual(nodes(visible(), n => n.props.type === 'range').map(n => n.props.value), [50, 12, 10])
   assert.equal(nodes(page.tree, n => n.props.embedded).length, 0)
@@ -204,11 +205,7 @@ test('the page-only bundle slot applies live Desk preferences without overwritin
   open('settingsLayout'); reset(); assert.equal(settings().boardWidth, 50)
   assert.equal(settings().completion, false)
   assert.equal(one(page.render(), n => n.props.embedded).type, editor.type)
-  const manager = one(open('settingsMemory'), n => n.props.active === true)
-  assert.equal(typeof manager.type, 'function')
-  assert.equal(typeof f.find('conversation.input.left', 'koishi-desk-memory'), 'function')
-  open('settingsLayout')
-  assert.equal(one(page.render(), n => n.type === manager.type).props.active, false)
+  assert.ok(!f.entries.some(entry => entry.id === 'koishi-desk-memory'))
   assert.equal(f.storage.getItem('koishi.desk.noteProfile.v1'), null)
   const write = f.storage.setItem
   f.storage.setItem = () => { throw Error('quota') }
@@ -306,35 +303,43 @@ test('the loaded Desk owns one global appearance layer without taking user or st
   }
 })
 
-test('stock attachment slot is scoped to a confirmed pane and suspended for hidden conversations', t => {
-  const f = clientFixture(t, sessionBoard, { stockAttachments: true })
-  const p = f.pane(), props = { ...p.props, visible: true, warmed: true }
-  const pane = f.component(p.type, props)
-  assert.equal(pane.tree.props['data-den-drop-session'], 's')
-  assert.equal(pane.tree.props['data-den-drop-paused'], undefined)
-  assert.equal(pane.render({ ...props, visible: false }).props['data-den-drop-paused'], '')
-  assert.equal(pane.render({ ...props, sessionConfirmed: false }).props['data-den-drop-session'], undefined)
-  assert.ok(f.slotInjections.includes('conversation.input.attachments'))
-  assert.equal(f.entries.filter(entry => entry.name === 'conversation.input.attachments').length, 1)
-  assert.equal(f.listenerTypes.filter(type => type === 'drop').length, 1)
+test('bundled bracket navigation hands the keyboard to the mounted, interactive chat only once', async t => {
+  const f = clientFixture(t, sessionBoard, { savedPin: true }), p = f.pane()
+  await tick() // The preceding shortcut group must finish registration.
+  const pane = f.component(p.type, { ...p.props, visible: false })
+  const body = tree => one(tree, n => n.props.SessionProvider === f.props.SessionProvider)
+  const board = f.component(body(pane.tree).type, body(pane.tree).props)
+  const props = changes => {
+    const tree = pane.render({ ...p.props, visible: true, ...changes })
+    const seat = one(board.render(body(tree).props), n => n.props.name === 'koishi.den.session')
+    return { ...seat.props, ...f.props, sessionId: 's', useSession: select => select({ ...session, sessionId: 's', openState: 'open' }),
+      useConversation: select => select({ activeTargets: new Set() }) }
+  }
+  const view = f.component(f.find('koishi.den.session'), props({ visible: false }))
+  const press = id => f.commands.get('koishi.tab.' + id).resolve({ modal: null, region: 'editable' }).run()
+  press('next'); f.frame() // The second board is a saved Web page.
+  assert.equal(f.pane().props.active, false)
+  press('previous'); f.frame()
+  assert.equal(f.pane().props.active, true)
+  assert.equal(byClass(pane.tree, 'kden-board-body').props.inert, true)
+  for (const change of [{ mainSessionId: null }, { active: false }, { archived: true },
+    { toolsHosting: { expanded: () => createDenSignal(true), setExpanded() {} } }]) {
+    view.render(props(change)); f.frame()
+  }
+  view.render({ ...props({}), view: 'trajectory' }); f.frame(); await tick()
+  view.render({ ...props({}), useSession: select => select({ ...session, sessionId: 's', openState: 'loading' }) })
+  await Promise.resolve()
+  assert.deepEqual(f.focused, [])
+  view.render(props({})); await Promise.resolve()
+  assert.equal(byClass(pane.tree, 'kden-board-body').props.inert, undefined)
+  assert.deepEqual(f.focused, ['s'])
+  view.render(props({ visible: false })); view.render(props({})); f.frame(); await tick()
+  assert.deepEqual(f.focused, ['s'])
+  press('previous'); press('next'); await Promise.resolve()
+  assert.deepEqual(f.focused, ['s', 's'])
 })
 
-test('stock Tools stays bound to the mounted Session and never toggles a sibling', t => {
-  const mounted = createDenSignal('s'), calls = []
-  const f = clientFixture(t, sessionBoard, { rightbar: { mounted, isExpanded: () => true, toggleExpanded: () => calls.push(mounted.getSnapshot()) } })
-  const p = f.pane(), props = { ...p.props, visible: true, warmed: true, anchoredTools: { sessionId: 's', expanded: true } }
-  const pane = f.component(p.type, props)
-  assert.equal(pane.tree.props['data-den-tools-owner'], true)
-  const tabs = one(pane.tree, n => n.props.variant === 'view')
-  assert.equal(tabs.props.selected, 'koishi.den.tools')
-  tabs.props.onSelect('chat')
-  mounted.set('other')
-  tabs.props.onSelect('chat')
-  assert.deepEqual(calls, ['s'])
-  assert.equal(pane.render({ ...props, anchoredTools: { sessionId: 'other', expanded: true } }).props['data-den-tools-owner'], undefined)
-})
-
-test('without a composable attachment slot, Desk keeps native conversation drop zones and installs no listeners', t => {
+test('mounted Desk leaves attachment intake and drag events to the native conversation occurrence', t => {
   const f = clientFixture(t, sessionBoard), p = f.pane(), base = { ...p.props, visible: true, warmed: true }, pane = f.component(p.type, base)
   const boardProps = one(pane.tree, n => n.props.SessionProvider === f.props.SessionProvider)
   const board = f.component(boardProps.type, boardProps.props)
@@ -344,6 +349,7 @@ test('without a composable attachment slot, Desk keeps native conversation drop 
   const sessionView = f.component(f.find(seat.props.name), sessionProps), chat = sessionView.tree
   const native = one(chat, n => n.props.name === 'conversation.content')
   assert.equal(native.props.variant, 'embedded')
+  assert.equal(typeof native.props.onWorkspaceSelected, 'function')
   assert.equal(native.props.fileDropArea, 'conversation')
   const trajectory = sessionView.render({ ...sessionProps, view: 'trajectory' })
   assert.equal(one(trajectory, n => n.props.name === 'conversation.content').props.fileDropArea, 'composer')
@@ -365,7 +371,7 @@ test('without a composable attachment slot, Desk keeps native conversation drop 
   const pdf = { id: 'pdf', kind: 'file', files: [{ id: 'paper', file: { type: 'pdf', name: 'Paper.pdf' } }], fileId: 'paper' }
   const file = pane.render({ ...base, board: pdf, sessionConfirmed: false })
   assert.equal(nodes(file, n => n.props.SessionProvider || n.props.name === 'conversation.content').length, 0)
-  assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-attachment'))
+  assert.ok(!manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-attachment'))
   assert.ok(!f.slotInjections.includes('conversation.input.attachments'))
   assert.ok(!f.entries.some(entry => entry.name === 'conversation.input.attachments'))
   assert.deepEqual(f.listenerTypes.filter(type => /^(?:drag(?:start|enter|over|leave|end)?|drop)$/.test(type)), [])
@@ -387,7 +393,9 @@ test('session body, header portal and click-through overlay share one retained h
   assert.equal(one(provider, n => n.type === f.props.SessionProvider), provider); assert.equal(provider.props.session.id, 's')
   assert.ok(one(provider, n => n.props.name === 'koishi.den.session')); const portal = one(provider, n => n.type === 'portal')
   assert.equal(portal.props.target, header); assert.equal(one(portal, n => n.props.name === 'koishi.den.session.header.animations').props.boardWidth, 500)
-  const paint = one(provider, n => typeof n.type === 'function'), overlay = f.component(paint.type, paint.props)
+  const sky = one(byClass(provider, 'kden-conversation-layer'), n => typeof n.type === 'function')
+  assert.equal(sky.props.sessionId, 's'); assert.equal(sky.props.active, true)
+  const paint = one(provider, n => typeof n.type === 'function' && n.props.overlayMeasure), overlay = f.component(paint.type, paint.props)
   const stage = overlay.render(); assert.equal(stage.props.inert, true); assert.equal(stage.props.style.width, 400)
   assert.equal(one(stage, n => n.props.name === 'koishi.den.session.overlay').props.boardWidth, 400)
   assert.equal(nodes(one(pane.tree, n => n.type === 'header'), n => n.props.className === stage.props.className).length, 0)
@@ -402,6 +410,7 @@ test('session body, header portal and click-through overlay share one retained h
   assert.equal(native.props.active, true)
   assert.equal(native.props.width, 498)
   assert.equal(byClass(hosted, 'kden-conversation-layer').props.inert, true)
+  assert.equal(one(hosted, n => n.type === sky.type).props.active, false)
   assert.equal(hostedPane.props['data-den-tools-owner'], undefined)
   const viewTabs = one(hostedPane, n => n.props.variant === 'view')
   viewTabs.props.onSelect('chat')
@@ -473,11 +482,8 @@ test('the overlay stage follows the visible conversation width at both rail edge
   assert.deepEqual(denOverlaySpan(body, 580, 100), { left: 0, width: 0 })
 })
 
-test('installed Cordis activates the Client with sibling-owned Services', {
-  skip: !process.versions.electron && 'Requires the installed Electron ASAR runtime',
-}, async () => {
-  const require = createRequire(import.meta.url)
-  const { Context } = await import(pathToFileURL(require.resolve('@deepseek-ai/cordis', { paths: [process.env.DSH_INSTALL_DIR] })))
+test('RC.1 Cordis activates the Client with sibling-owned Services', sdkOptions, async () => {
+  const { Context } = sdk('cordis')
   let entry
   const window = { location: { origin: 'https://example.test' }, localStorage: { getItem: () => null, setItem() {} }, __ModuleLoader__: { load: v => { entry = v } } }
   runInNewContext(artifact, { window, TextEncoder, URL, AbortController, crypto, console, queueMicrotask })
@@ -534,9 +540,14 @@ test('installed Cordis activates the Client with sibling-owned Services', {
 })
 
 test('manifest pins DSH and ships the module sources and all bundled notices', () => {
-  assert.equal(manifest.version, '0.33.1-public.1')
-  assert.equal(manifest.engines.dsh, '0.2.2-rc.5')
+  assert.equal(manifest.version, '0.39.2-public.1')
+  assert.ok(artifact.includes(read('src/appearance/HYG-NOTICE.txt')))
+  assert.equal(manifest.engines.dsh, '0.3.0-rc.1')
   assert.ok(manifest.files.includes('modules/tabs/src'))
+  assert.ok(manifest.files.includes('modules/tabs/LICENSE'))
+  assert.match(read('LICENSE'), /LicenseRef-MITNC-1\.0/)
+  assert.doesNotMatch(read('cordis.patch.yml'), /completionProvider|completionModel/)
+  assert.doesNotMatch(artifact, /local-latex-profile|\/Users\/|\.desk-latex-profile/)
   assert.ok(manifest.files.includes('src'))
   assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-shortcuts'))
   assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-theme'))
@@ -546,6 +557,7 @@ test('manifest pins DSH and ships the module sources and all bundled notices', (
     'src/vendor/note/LICENSES.txt', 'src/vendor/note/KATEX-FONT-LICENSE.txt', 'src/vendor/note/LATEX-SUITE-LICENSE.md']) {
     assert.ok(artifact.includes(read(path)), path)
   }
+  assert.doesNotMatch(artifact, /model_quantized\.onnx|KoishiDeskMemory|koishi-desk-memory|settingsMemory/)
 })
 
 test('the production client ships one lazy source editor and one set of render fonts', () => {
@@ -607,7 +619,7 @@ test('blank composer exposes checked workspace and preset choices, with a separa
   f.React.useContext = () => ({ ...bound.props.pane, view: 'chat' })
   const dock = f.component(f.find('conversation.input.dock', 'koishi-den-blank-session-controls'), {
     t: key => key, sessionId: 's', session: { sessionId: 's', openState: 'open', blank: true }, input: { phase: 'plain', attachmentIds: [] },
-    useAccess: () => true, useRemoteAccess: () => true, useConversation: fn => fn({}), useProjection: () => 'standard',
+    useAccess: () => true, useRemoteAccess: () => true, useConversation: fn => fn({}), useProjection: name => name === 'agentPresetSelectable' ? true : 'standard',
   })
   const controls = f.component(dock.tree.type, dock.tree.props); await tick()
   const refs = menuRefs(), open = (label) => {

@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile,access } from 'node:fs/promises';
-import { parse } from 'acorn';
-import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import vm from 'node:vm';
 import * as React from 'react';
@@ -10,42 +8,25 @@ import * as jsx from 'react/jsx-runtime';
 import * as Cordis from '@deepseek-ai/cordis';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { installSmartSidebarAddon } from '../src/client-addon.js';
-import { targetSDK, sdkFile, captureStaticEmptyList } from './target-sdk.js';
+import { targetSDK } from './target-sdk.js';
 
 // Exact SDK renderer/ledger tests. The lifecycle consumer below is explicitly a
 // small composer SURROGATE, not the full ui-conversation/editor or a browser E2E.
-const sdk=process.env.DSH_SDK_ROOT ? resolve(process.env.DSH_SDK_ROOT) : undefined;
+const sdk=process.env.DSH_SDK_ROOT;
 const target=await targetSDK(sdk);
 const asset=target.path;
 let available=true;try{await access(asset);}catch{available=false;}
-const options={skip:!available&&'Requires a configured audited DSH SDK'};
+const options={skip:!available&&'Requires audited Desktop SDK'};
 let cached;
 async function exactRenderer(){
   if(cached)return cached;
   const source=await readFile(asset,'utf8');
   assert.equal(createHash('sha256').update(source).digest('hex'),target.hash);
-
-  const ast=parse(source,{ecmaVersion:'latest',sourceType:'module'});
-  let core,hookName;const functions=new Map(),errors={},errorNames={},classes=new Map(),constants={};
-  function visit(node){
-    if(!node||typeof node!=='object')return;
-    captureStaticEmptyList(node,constants);
-    if(node.type==='FunctionDeclaration')functions.set(node.id.name,source.slice(node.start,node.end));
-    if(node.type==='VariableDeclarator'&&node.init?.type==='ClassExpression')classes.set(node.id.name,source.slice(node.init.start,node.init.end));
-    if(node.type==='Property'&&['SlotOwnershipError','StaleAuthorizationError'].includes(node.key?.name??node.key?.value))errorNames[node.key?.name??node.key?.value]=node.value.name;
-    if(node.type==='Property'&&(node.key?.name??node.key?.value)==='standardHookPropName')hookName=node.value?.body?.name??node.value?.name;
-    if(node.type==='ClassExpression'||node.type==='ClassDeclaration'){
-      const names=node.body.body.map(item=>item.key?.name),code=source.slice(node.start,node.end);
-      if(['register','entriesOfSlot','specDynamic'].every(name=>names.includes(name)))core=code;
-      if(node.superClass?.name==='Error')for(const name of ['SlotOwnershipError','StaleAuthorizationError'])if(code.includes('"'+name+'"'))errors[name]=vm.runInNewContext('('+code+')');
-    }
-    for(const value of Object.values(node))if(Array.isArray(value))value.forEach(visit);else if(typeof value==='object')visit(value);
-  }
-  visit(ast);for(const [name,id]of Object.entries(errorNames))errors[name]=vm.runInNewContext('('+classes.get(id)+')');
-  assert.ok(core);assert.ok(errors.SlotOwnershipError);assert.ok(errors.StaleAuthorizationError);
-  const SlotCore=vm.runInNewContext('('+core+')',{...constants,queueMicrotask});
-  const standardHookPropName=vm.runInNewContext('('+functions.get(hookName)+')');
-  let renderer=await readFile(sdkFile(sdk,'dsh-client-ui-renderer','lib/client.js'),'utf8');
+  let bundle;
+  vm.runInNewContext(source,{window:{__ModuleLoader__:{load(value){bundle=value;}}},console,queueMicrotask});
+  const slots=bundle.factory(name=>{throw Error('Unexpected dependency '+name);});
+  let renderer=await readFile(target.renderer,'utf8');
+  assert.equal(createHash('sha256').update(renderer).digest('hex'),target.rendererHash);
   const anchors=[...renderer.matchAll(/exports\.SlotRegistry\s*=\s*SlotRegistry;/g)];assert.equal(anchors.length,1);
   const anchor=anchors[0][0];
   // Expose exact private guard only in this test copy, rather than reimplement it.
@@ -56,7 +37,7 @@ async function exactRenderer(){
   // argument for this server-render test; do not emulate any registry/render guard.
   const SSRReact={...React,useSyncExternalStore:(subscribe,getSnapshot,getServerSnapshot)=>React.useSyncExternalStore(subscribe,getSnapshot,getServerSnapshot??getSnapshot)};
   const modules={react:SSRReact,'react/jsx-runtime':jsx,'react-dom':{},'react-dom/client':{},'@deepseek-ai/cordis':Cordis,
-    '@deepseek-ai/dsh-client-ui-slots':{SlotCore,standardHookPropName,...errors}};
+    '@deepseek-ai/dsh-client-ui-slots/client':slots};
   cached=registration.factory(name=>{assert.ok(name in modules,name);return modules[name];});return cached;
 }
 

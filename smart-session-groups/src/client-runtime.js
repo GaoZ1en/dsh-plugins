@@ -3,7 +3,7 @@ export const SMART_GROUPS_MIME = 'application/x-dsh-smart-groups';
 
 export function createSmartGroupsApi(connection) {
   return async (operation, payload, signal) => {
-    // A mixed-generation page must not send classification to a pre-privacy Host.
+    // Never start classification without a Host-issued preview.
     if (operation === 'classify' && !payload?.previewId) throw new Error('preview-expired');
     const result = await connection.rpc.call('/api', 'koishi.smartGroups.' + operation, payload, signal);
     if (!result || typeof result.ok !== 'boolean') throw new Error('Invalid grouping RPC response');

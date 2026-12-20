@@ -1,16 +1,24 @@
-// Read only the installed DSH chat modules, using Electron's ASAR-aware fs.
+// Load the published RC.1 SDK sources from a read-only dependency directory.
 // No GUI, gateway, profile, browser module loader, or Session is opened.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire, registerHooks, stripTypeScriptTypes } from 'node:module';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-assert.ok(process.versions.electron && process.env.DSH_INSTALL_DIR,
-  'Use ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" from a DSH shell');
-const anchor = createRequire(`${process.env.DSH_INSTALL_DIR}/package.json`);
-assert.match(anchor('./package.json').version, /^0\.2\.2-rc\.(?:3|5)$/);
-const clientRoot = name => pathToFileURL(`${dirname(anchor.resolve(`@deepseek-ai/dsh-client-ui-${name}/package.json`))}/src/client/`).href;
+assert.ok(process.env.DSH_SDK_ROOT, 'Set DSH_SDK_ROOT to a project with the RC.1 SDK');
+export const anchor = createRequire(resolve(process.env.DSH_SDK_ROOT, 'package.json'));
+export const sdk = '0.3.0-rc.1';
+assert.equal(createRequire(import.meta.url)('../package.json').engines.dsh, sdk);
+export const cordis = () => import(pathToFileURL(anchor.resolve('@deepseek-ai/cordis')).href);
+function clientRoot(name) {
+  const id = `@deepseek-ai/dsh-client-ui-${name}`;
+  const file = anchor.resolve(`${id}/package.json`);
+  const manifest = anchor(file);
+  assert.equal(manifest.name, id);
+  assert.equal(manifest.version, sdk, `${id} must match the target SDK`);
+  return pathToFileURL(`${dirname(file)}/src/client/`).href;
+}
 const roots = { chat: clientRoot('chat'), conversation: clientRoot('conversation') };
 const local = url => Object.values(roots).some(root => url?.startsWith(root));
 registerHooks({

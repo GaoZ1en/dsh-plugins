@@ -1,4 +1,4 @@
-// Chat's durable human row and Slot contracts are those of DSH 0.2.2-rc.3.
+// Read only durable human rows through the DSH Chat selector and user.before slot.
 // No transcript DOM, host events, raw attachment data or submission callbacks.
 // The native row is a flex column, with a display:contents chain seat before
 // its content and the [data-clock=start] action strip last. Reserve one place

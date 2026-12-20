@@ -5,10 +5,8 @@ export const DEN_NOTE_COMPLETION_ROUTE = '/api/koishi-desk/note-completion'
 export const DEN_NOTE_COMPLETION_STATUS_ROUTE = `${DEN_NOTE_COMPLETION_ROUTE}/status`
 const MAX_PREFIX = 2000 // UTF-16 code units, like the browser editor's offsets
 const MAX_BYTES = MAX_PREFIX * 3 // largest possible UTF-8 encoding per UTF-16 unit
-const MAX_OUTPUT = 1000
 const QUICK_TOKENS = 256
 const THINKING_TOKENS = 1536
-const MAX_CHUNKS = 4096
 const QUICK_TIMEOUT_MS = 18_000
 const THINKING_TIMEOUT_MS = 40_000
 const MAX_UNSETTLED = 3
@@ -182,20 +180,19 @@ async function complete(llm, settings, prefix, syntax, signal, onThinking, finis
     })
     let text = '', chunks = 0
     for await (const chunk of call.stream(options)) {
+      // An adapter can produce many tiny events. Yield to timers rather than
+      // refusing otherwise valid events at an arbitrary count.
+      if (++chunks === 256) {
+        chunks = 0
+        await new Promise(resolve => setImmediate(resolve))
+      }
       signal.throwIfAborted()
-      if (++chunks > MAX_CHUNKS || chunk.type === 'tool-call-delta' || (chunk.type === 'block-start' && chunk.blockType === 'tool-call')) {
+      if (chunk.type === 'tool-call-delta' || (chunk.type === 'block-start' && chunk.blockType === 'tool-call')) {
         stop.abort()
         throw new CompletionStatus(502)
       }
       if (chunk.type === 'text-delta') {
-        const available = MAX_OUTPUT - text.length
-        // A faulty adapter's chunk cannot make the plugin retain unbounded text.
-        text += chunk.text.slice(0, available).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, '')
-        if (chunk.text.length >= available && text.trim()) {
-          finish({ text: outputAtBoundary(text), limited: true })
-          stop.abort()
-          return
-        }
+        text += chunk.text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, '')
       }
       if (chunk.type === 'finish') {
         if (chunk.reason.kind === 'error') {
@@ -241,25 +238,25 @@ export function mountDenNoteCompletion({ connection, webServer, llm }, rawConfig
 
   function admit(request, path) {
     if (lifetime.signal.aborted) return reply(404)
-    const { rejection } = admitLocalDeskBrowser(connection, request)
+    const { peer, rejection } = admitLocalDeskBrowser(connection, request)
     if (rejection !== undefined) return reply(rejection)
     if (!hasLocalDeskRequestProof(request) || !isLocalDeskRequest(request, webOrigin, { requireOriginForPost: true })) return reply(403)
     const url = new URL(request.url)
     if (url.pathname !== path || url.search || url.hash) return reply(400)
-    return null
+    return peer
   }
 
   const providerReady = () => llm.listProviders().some(({ id }) => id === provider)
   async function status(request) {
-    const denied = admit(request, DEN_NOTE_COMPLETION_STATUS_ROUTE)
-    if (denied) return denied
+    const peer = admit(request, DEN_NOTE_COMPLETION_STATUS_ROUTE)
+    if (peer instanceof Response) return peer
     if (request.method !== 'GET') return reply(405)
     try { return providerReady() ? reply(204, null, { [GENERATION_HEADER]: generation }) : reply(404) } catch { return reply(404) }
   }
 
   async function post(request) {
-    const denied = admit(request, DEN_NOTE_COMPLETION_ROUTE)
-    if (denied) return denied
+    const peer = admit(request, DEN_NOTE_COMPLETION_ROUTE)
+    if (peer instanceof Response) return peer
     if (request.method !== 'POST') return reply(405)
     const offeredGeneration = request.headers.get(GENERATION_HEADER)
     if (!offeredGeneration) return reply(403)
@@ -280,7 +277,7 @@ export function mountDenNoteCompletion({ connection, webServer, llm }, rawConfig
       clearTimeout(timer)
       timer = setTimeout(expire, Math.max(1, THINKING_TIMEOUT_MS - (performance.now() - started)))
     }
-    const signal = AbortSignal.any([request.signal, lifetime.signal, connection.browserPeer.signal, deadline.signal])
+    const signal = AbortSignal.any([request.signal, lifetime.signal, peer.signal, deadline.signal])
     const slot = { signal, responded: false }
     unsettled.add(slot)
     const result = new Promise((resolve, reject) => {
@@ -296,7 +293,7 @@ export function mountDenNoteCompletion({ connection, webServer, llm }, rawConfig
       return text.trim() ? reply(200, text, limited ? { [STATUS_HEADER]: 'output-limited' } : {}) : reply(204)
     } catch (error) {
       if (request.signal.aborted) return reply(499)
-      if (lifetime.signal.aborted || connection.browserPeer.signal.aborted) return reply(404)
+      if (lifetime.signal.aborted || peer.signal.aborted) return reply(404)
       if (deadline.signal.aborted) return reply(504)
       return error instanceof CompletionStatus
         ? reply(error.status, null, error.code ? { [STATUS_HEADER]: error.code } : {})

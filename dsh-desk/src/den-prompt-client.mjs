@@ -1,4 +1,4 @@
-import { validateDenPromptItem } from './den-prompt-model.mjs'
+import { createDenPromptJsonReader, validateDenPromptItem } from './den-prompt-model.mjs'
 
 // Fixed, document-local DSH endpoint only. No clipboard, network fallback,
 // origin storage, credentials in URLs, arbitrary base URL or redirect handling.
@@ -33,26 +33,23 @@ export function createDenPromptClient(win = globalThis) {
     if (op !== 'list' || res.status !== 200 || !/^application\/json(?:;|$)/iu.test(res.headers.get('content-type') ?? '') || !res.body) {
       throw fail(({ 400: 'invalid', 409: 'conflict', 413: 'capacity', 423: 'read-only' })[res.status] ?? 'unavailable')
     }
-    const reader = res.body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true })
-    let length = 0, text = '', done = false
+    const reader = res.body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true }), ids = new Set()
+    const json = createDenPromptJsonReader({ mapItem(row) {
+      const item = validateDenPromptItem(row)
+      if (item.rev < 1 || ids.has(item.id)) throw fail('unavailable')
+      ids.add(item.id); return item
+    } })
+    let done = false
     try {
       while (!done) {
         const chunk = await reader.read(); signal.throwIfAborted(); done = chunk.done
         if (done) break
-        length += chunk.value.byteLength
-        if (length > 4 * 1024 * 1024) throw fail('unavailable')
-        text += decoder.decode(chunk.value, { stream: true })
+        json.write(decoder.decode(chunk.value, { stream: true }))
       }
-      const items = JSON.parse(text + decoder.decode())
-      if (!Array.isArray(items) || items.length > 2048) throw fail('unavailable')
-      const ids = new Set()
-      const result = items.map(row => {
-        const item = validateDenPromptItem(row)
-        if (item.rev < 1 || ids.has(item.id)) throw fail('unavailable')
-        ids.add(item.id); return item
-      })
+      json.write(decoder.decode())
+      const result = json.finish()
       const skipped = Number(res.headers.get('x-koishi-desk-prompts-skipped'))
-      if (Number.isInteger(skipped) && skipped > 0 && skipped + result.length <= 2048) Object.defineProperty(result, 'skipped', { value: skipped })
+      if (Number.isSafeInteger(skipped) && skipped > 0) Object.defineProperty(result, 'skipped', { value: skipped })
       return result
     } catch { throw fail('unavailable') }
     finally { if (!done) void reader.cancel().catch(() => {}); reader.releaseLock() }

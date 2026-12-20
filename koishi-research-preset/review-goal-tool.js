@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { importHostModule } from './host-api.js';
 
 export const name = 'koishi-reviewed-goal-tool';
-export const inject = ['loader', 'agents', 'goals', 'tools', 'systemPrompt'];
+export const inject = ['loader', 'agents', 'goals', 'tools', 'systemPrompt', 'sessionProjections'];
 
-/** Install the rc.5 model tools without changing the Host Goal service or the user Remote. */
-export function registerReviewedGoalTools(ctx, nativeModule, config = {}) {
+/** Install the rc.1 model tools without changing the Host Goal service or the user Remote. */
+export async function registerReviewedGoalTools(ctx, nativeModule, config = {}) {
   const calls = new AsyncLocalStorage();
   const policy = () => ctx.get('researchCompletionReview');
   const goal = method => (...args) => ctx.goals[method](...args);
@@ -26,13 +27,14 @@ export function registerReviewedGoalTools(ctx, nativeModule, config = {}) {
   const disposers = [];
   let installed = false;
   try {
-    nativeModule.apply({
+    await nativeModule.apply({
+      sessionProjections: ctx.sessionProjections,
       agents: ctx.agents,
       goals,
       systemPrompt: ctx.systemPrompt,
-      tools: { register(definition, options) {
+      tools: { register(definition) {
         if (definition.name !== 'update_goal') {
-          const off = ctx.tools.register(definition, options);
+          const off = ctx.tools.register(definition);
           disposers.push(off);
           return off;
         }
@@ -47,7 +49,7 @@ export function registerReviewedGoalTools(ctx, nativeModule, config = {}) {
             return [...(native ?? result.content), { type: 'text', text: review }];
           },
         };
-        const off = ctx.tools.register(wrapped, options);
+        const off = ctx.tools.register(wrapped);
         disposers.push(off);
         return off;
       } },
@@ -60,6 +62,6 @@ export function registerReviewedGoalTools(ctx, nativeModule, config = {}) {
 }
 
 export async function apply(ctx, config) {
-  const native = await ctx.loader.root.tree.import('@deepseek-ai/dsh-tool-goal');
-  registerReviewedGoalTools(ctx, native, config);
+  const native = await importHostModule(ctx, '@deepseek-ai/dsh-tool-goal');
+  await registerReviewedGoalTools(ctx, native, config);
 }

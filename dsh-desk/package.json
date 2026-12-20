@@ -1,15 +1,15 @@
 {
   "name": "@koishi/dsh-desk",
-  "version": "0.33.1-public.1",
-  "engines": { "dsh": "0.2.2-rc.5" },
+  "version": "0.39.2-public.1",
+  "engines": { "dsh": "0.3.0-rc.1" },
   "devDependencies": {
     "acorn": "8.19.2",
     "esbuild": "0.28.2",
     "eslint-scope": "9.1.3"
   },
-  "description": "Spatial desks for Sessions, browsing, terminals, Markdown and PDFs with configurable layout, appearance, browsing, math snippets and opt-in local research memory.",
+  "description": "Spatial desks for Sessions, browsing, terminals, Markdown and PDFs with configurable layout, seasonal sky maps and math snippets.",
   "type": "module",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "author": "koishi; adapted from Tests4gptplay/dsh-dots and imchangchang/dsh-tab",
   "repository": { "type": "git", "url": "git+https://github.com/GaoZ1en/dsh-plugins.git", "directory": "dsh-desk" },
   "exports": {
@@ -25,7 +25,14 @@
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-client-ui-chat", "@deepseek-ai/dsh-client-ui-attachment", "@deepseek-ai/dsh-client-ui-theme", "@deepseek-ai/dsh-client-ui-input-trigger", "@deepseek-ai/dsh-api-remotes", "@deepseek-ai/dsh-client-locale", "@deepseek-ai/dsh-client-shortcuts"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-theme", "@deepseek-ai/dsh-client-ui-input-trigger", "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-workspace", "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-api-gateway", "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-api-workspace-controller", "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-locale", "@deepseek-ai/dsh-client-shortcuts"
+      ]
     }
   },
   "scripts": {

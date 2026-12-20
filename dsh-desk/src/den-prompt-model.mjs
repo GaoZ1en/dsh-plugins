@@ -25,7 +25,7 @@ export function isDenPromptPickerPath(path) {
 export function isDenPromptFieldName(name) { return typeof name === 'string' && name === name.trim() && DEN_PROMPT_NAME.test(name) }
 
 export function parseDenPromptBody(body, fields = []) {
-  if (typeof body !== 'string' || body.length > 65536 || body.includes('\0')) denPromptFail('body')
+  if (typeof body !== 'string' || body.includes('\0')) denPromptFail('body')
   const declared = new Set(fields.map(field => field.name)), parts = [], names = new Set(), stack = [{ parts }]
   let start = 0
   for (const match of body.matchAll(/\{\{([?/]?)([\p{L}\p{N}_][\p{L}\p{M}\p{N} _.\-]{0,63})\}\}/gu)) {
@@ -63,7 +63,7 @@ export function validateDenPromptItem(item) {
   const normalized = fields.map(f => {
     if (!f || !isDenPromptFieldName(f.name) || seen.has(f.name)) denPromptFail('fields')
     const { name, type, required, defaultValue } = f; seen.add(name)
-    if (!['file', 'text'].includes(type) || typeof required !== 'boolean' || typeof defaultValue !== 'string' || defaultValue.length > 8192 || defaultValue.includes('\0')) denPromptFail('fields', name)
+    if (!['file', 'text'].includes(type) || typeof required !== 'boolean' || typeof defaultValue !== 'string' || defaultValue.includes('\0')) denPromptFail('fields', name)
     if (type === 'file' && defaultValue !== '' && !isDenPromptFilePath(defaultValue)) denPromptFail('path', name)
     return { name, type, required, defaultValue }
   })
@@ -77,7 +77,7 @@ export function renderDenPrompt(item, values = {}) {
   const rendered = new Map()
   for (const field of fields) {
     const raw = Object.hasOwn(values, field.name) ? values[field.name] : field.defaultValue
-    if (typeof raw !== 'string' || raw.includes('\0') || raw.length > 65536) denPromptFail('value', field.name)
+    if (typeof raw !== 'string' || raw.includes('\0')) denPromptFail('value', field.name)
     if (!raw.trim()) {
       if (field.required) denPromptFail('required', field.name)
       rendered.set(field.name, ''); continue
@@ -85,18 +85,96 @@ export function renderDenPrompt(item, values = {}) {
     if (field.type === 'file' && !isDenPromptFilePath(raw)) denPromptFail('path', field.name)
     rendered.set(field.name, field.type === 'file' ? `@"${raw}"` : raw)
   }
-  const out = []; let length = 0
+  const out = []
   function visit(parts) {
     for (const part of parts) {
       if (part.parts) { if (rendered.get(part.name)) visit(part.parts); continue }
-      const text = typeof part === 'string' ? part : rendered.get(part.name)
-      length += text.length
-      if (length > 512 * 1024) denPromptFail('length')
-      out.push(text)
+      out.push(typeof part === 'string' ? part : rendered.get(part.name))
     }
   }
   visit(parseDenPromptBody(body, fields).parts)
   const result = out.join('')
   if (!result.trim()) denPromptFail('empty')
   return result
+}
+
+// The disk envelope stays v1 JSON and the HTTP response stays a JSON array.
+// Frame complete values incrementally, leaving their JSON grammar to JSON.parse.
+// Neither writer can produce a library that requires one aggregate JS string
+// to reopen; only an individual JSON value is materialized for parsing.
+export function createDenPromptJsonReader({ envelope = false, mapItem = row => row } = {}) {
+  const whitespace = c => c === ' ' || c === '\r' || c === '\n' || c === '\t'
+  const invalid = () => { throw new SyntaxError('Invalid prompt library JSON') }
+  const data = envelope ? {} : undefined
+  let phase = 'root', key, items, value
+  function startValue(role, ch) {
+    const depth = Number(ch === '{' || ch === '[')
+    if (role === 'key' ? ch !== '"' : !depth && ch !== '"' && !/[-0-9ntf]/u.test(ch)) invalid()
+    value = { role, depth, quoted: ch === '"', escaped: false, parts: [] }
+  }
+  function scan(c) {
+    if (value.quoted) {
+      if (value.escaped) value.escaped = false
+      else if (c === '\\') value.escaped = true
+      else if (c === '"') { value.quoted = false; if (!value.depth) return 1 }
+    } else if (value.depth) {
+      if (c === '"') value.quoted = true
+      else if (c === '{' || c === '[') value.depth++
+      else if ((c === '}' || c === ']') && --value.depth === 0) return 1
+    } else if (whitespace(c) || c === ',' || c === '}' || c === ']') return 0
+    return -1
+  }
+  function finishValue() {
+    const { role, parts } = value, parsed = JSON.parse(parts.join(''))
+    value = undefined
+    if (role === 'key') { key = parsed; phase = 'colon'; return }
+    if (role === 'item') { items.push(mapItem(parsed)); phase = 'afterItem'; return }
+    property(parsed)
+  }
+  function property(parsed) {
+    // Match JSON.parse even for the literal key "__proto__" or duplicate keys.
+    Object.defineProperty(data, key, { value: parsed, enumerable: true, writable: true, configurable: true })
+    phase = 'afterProperty'
+  }
+  function finishItems() {
+    if (envelope) { property(items); items = undefined }
+    else phase = 'finished'
+  }
+  return {
+    write(text) {
+      let start = value ? 0 : -1
+      for (let i = 0; i < text.length;) {
+        const c = text[i]
+        if (value) {
+          const end = scan(c)
+          if (end === -1) { i++; continue }
+          i += end
+          value.parts.push(text.slice(start, i)); start = -1
+          finishValue(); continue
+        }
+        if (whitespace(c)) { i++; continue }
+        if (phase === 'root' && c === (envelope ? '{' : '[')) {
+          if (envelope) phase = 'firstKey'
+          else { items = []; phase = 'firstItem' }
+        } else if (phase === 'firstKey' && c === '}') phase = 'finished'
+        else if (phase === 'firstKey' || phase === 'key') { startValue('key', c); start = i }
+        else if (phase === 'colon' && c === ':') phase = 'property'
+        else if (phase === 'property' && key === 'items' && c === '[') { items = []; phase = 'firstItem' }
+        else if (phase === 'property') { startValue('property', c); start = i }
+        else if (phase === 'firstItem' && c === ']') finishItems()
+        else if (phase === 'firstItem' || phase === 'item') { startValue('item', c); start = i }
+        else if (phase === 'afterItem' && c === ',') phase = 'item'
+        else if (phase === 'afterItem' && c === ']') finishItems()
+        else if (phase === 'afterProperty' && c === ',') phase = 'key'
+        else if (phase === 'afterProperty' && c === '}') phase = 'finished'
+        else invalid()
+        i++
+      }
+      if (start !== -1 && start < text.length) value.parts.push(text.slice(start))
+    },
+    finish() {
+      if (phase !== 'finished') invalid()
+      return envelope ? data : items
+    },
+  }
 }

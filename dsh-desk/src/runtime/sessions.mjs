@@ -1,6 +1,6 @@
 import { createWorkspaceOrderStore } from '../../modules/tabs/src/workspace-order.mjs'
 import { closeDenResources } from '../den-client-lifetime.mjs'
-import { createDenSignal } from '../den-controller.mjs'
+import { createDenSignal, denActive } from '../den-controller.mjs'
 import { createDenPresetReader } from '../den-tools.mjs'
 
 // One reference per Session, not per render. Visibility, Desk transfers and
@@ -56,15 +56,81 @@ function conversationViews({ slots, locale }, developerViews, onStop) {
   return views
 }
 
+// A navigation can precede the Session mount, or reuse an already mounted
+// editor. Join those events once, after dialog restoration and rail placement.
+export function createDeskComposerFocus({ win, layout, focusBoundInput }, store, onStop) {
+  let pending, ready, frame
+  function cancel() {
+    if (!pending) return
+    pending.events.abort()
+    clearTimeout(pending.timeout)
+    pending = undefined
+    if (frame !== undefined) win.cancelAnimationFrame(frame)
+    frame = undefined
+  }
+  function current() {
+    const { board } = denActive(store.getSnapshot())
+    return pending && board?.id === pending.id && board.sessionId === pending.sessionId && layout.panelInfo.getSnapshot().activePanelId === null
+  }
+  function schedule() {
+    if (!pending || ready?.id !== pending.id || ready.sessionId !== pending.sessionId || pending.scheduled) return
+    const ticket = pending
+    ticket.scheduled = true
+    const commit = () => {
+      if (pending !== ticket) return
+      ticket.scheduled = false
+      frame = undefined
+      if (ready?.id !== ticket.id || ready.sessionId !== ticket.sessionId) return
+      const doc = win.document
+      // Look only at the focus chain, not every retained transcript. A native
+      // mount may have already restored the caret in this very composer.
+      const active = doc.activeElement
+      const alreadyFocused = active?.isContentEditable && ready.area?.current?.contains(active)
+      const allowed = current() && doc.hasFocus() && !alreadyFocused && !active?.closest('dialog:modal, [aria-modal="true"]')
+      cancel()
+      if (allowed) focusBoundInput(ticket.sessionId)
+    }
+    // A live editor can take the next keystroke as soon as the current
+    // commit finishes. An open picker must finish its native close first.
+    if (win.document.activeElement?.closest('dialog:modal')) frame = win.requestAnimationFrame(commit)
+    else queueMicrotask(commit)
+  }
+  const invalidate = () => { if (pending && !current()) cancel() }
+  onStop(store.subscribe(invalidate))
+  onStop(layout.panelInfo.subscribe(invalidate))
+  onStop(cancel)
+  return {
+    request(id, sessionId) {
+      cancel()
+      const events = new AbortController()
+      pending = { id, sessionId, events, timeout: setTimeout(cancel, 2000) }
+      // A later gesture wins, even if it stays on the same board. Don't
+      // treat dialog.close() restoring the previous element as user input.
+      for (const type of ['pointerdown', 'keydown', 'wheel']) {
+        win.addEventListener(type, cancel, { capture: true, passive: true, signal: events.signal })
+      }
+      win.addEventListener('blur', cancel, { signal: events.signal })
+      schedule()
+    },
+    pending: () => !!pending,
+    attach(id, sessionId, area) {
+      const owner = ready = { id, sessionId, area }
+      schedule()
+      return () => { if (ready === owner) ready = undefined }
+    },
+  }
+}
+
 export function connectDeskSessions(ctx, host, store, onStop) {
   const { sessionList, workspaceList, uiWorkspace, layout, storage, developerViews, retain, listPresets,
     readBoundSession, readBoundInput, createWorkspaceSession, selectSessionPreset,
     chooseWorkspace, listDirectory, createDirectory, toggleSidebar } = host
   const presets = createDenSignal({ phase: 'idle', options: [] })
+  const composerFocus = createDeskComposerFocus(host, store, onStop)
   return {
-    controller: { sessionList, workspaceList, uiWorkspace, layout, storage,
+    controller: { sessionList, workspaceList, uiWorkspace, layout, storage, requestComposer: composerFocus.request,
       readBoundSession, readBoundInput, createWorkspaceSession, selectSessionPreset },
-    view: { sessionList, workspaceList, uiWorkspace, chooseWorkspace, listDirectory, createDirectory, toggleSidebar,
+    view: { sessionList, workspaceList, uiWorkspace, chooseWorkspace, listDirectory, createDirectory, toggleSidebar, composerFocus,
       presets, readPresets: createDenPresetReader(presets, listPresets),
       workspaceOrder: createWorkspaceOrderStore(() => storage),
       codingTools: developerViews, views: conversationViews(ctx, developerViews, onStop),

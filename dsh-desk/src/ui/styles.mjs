@@ -30,7 +30,6 @@ export const DEN_STYLE = `
 .kden-primary{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-weight:600;padding-inline:10px}
 .kden-primary:not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover-solid,var(--dsw-alias-interactive-bg-hover))}
 .kden-strip{position:relative;isolation:isolate;display:flex;gap:var(--kden-rail-gap);overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:thin;flex:1;min-height:0;padding-block:12px 10px}
-.kden-board[data-den-file-hover]{outline:2px solid var(--dsw-alias-label-primary);outline-offset:-2px}
 /* The native viewport layers must not be trapped below the Desk's own rail. */
 .kden[data-den-native-host]{container-type:normal}
 .kden[data-den-native-host] .kden-strip{isolation:auto}
@@ -42,6 +41,9 @@ export const DEN_STYLE = `
 .kden-strip::before,.kden-strip::after{content:'';flex:none;pointer-events:none}.kden-strip::before{width:0;order:-1}.kden-strip::after{order:2147483647;width:0}
 .kden-board{box-sizing:border-box;flex:0 0 var(--kden-board-w);display:flex;flex-direction:column;min-height:0;min-width:0;position:relative;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-base)}
 .kden-board[hidden]{display:none}.kden-board[data-current=true]{border-color:var(--dsw-alias-border-l2)}
+/* Outside the strip's scrollable range, inert, and still excluded from
+   geometry/drop discovery by [hidden]. No web guest or editor is parked. */
+.kden-board[hidden][data-den-parked]{display:flex;position:absolute;inset-block:12px 10px;left:-200%;width:var(--kden-board-w);overflow:clip;opacity:0;pointer-events:none}
 .kden-board-head{height:37px;flex:none;display:flex;align-items:center;gap:3px;min-width:0;padding:0 7px 0 9px;border-radius:11px 11px 0 0;border-bottom:1px solid var(--dsw-alias-border-l1)}
 .kden-board-kind{display:grid;place-items:center;flex:0 0 22px;color:var(--dsw-alias-label-tertiary)}
 .kden-board[data-current=true] .kden-board-kind{color:var(--dsw-alias-brand-primary)}
@@ -67,6 +69,8 @@ export const DEN_STYLE = `
 .kden-board[data-den-rail-drop=after]::after{right:calc(-1px - var(--kden-rail-gap) / 2)}
 .kden-conversation-layer{position:relative;display:flex;flex:1 1 0;flex-direction:column;min-width:0;min-height:0}
 .kden-conversation-layer>[data-conversation-content]{flex:1;min-height:0}
+.kden-conversation-layer:has(>.kden-starfield){isolation:isolate}
+.kden-starfield{position:absolute;inset:0 0 auto;width:100%;height:max(0px,calc(100% - 112px));pointer-events:none;user-select:none;z-index:-1;color:var(--dsw-alias-bg-base);mask-image:linear-gradient(transparent,#000 32px,#000 calc(100% - 56px),transparent)}
 .kden-conversation-layer[data-den-native-tools]{visibility:hidden;pointer-events:none}
 .kden-session-overlay{position:absolute;top:0;left:0;width:0;height:50%;overflow:clip;contain:paint;z-index:1;pointer-events:none}
 .kden-board-meta{max-width:min(56%,280px);display:flex;align-items:center;gap:9px;min-width:0;font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap}

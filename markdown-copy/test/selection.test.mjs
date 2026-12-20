@@ -44,6 +44,23 @@ function snapshot(selection) {
   return [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset,
     range.startContainer, range.startOffset, range.endContainer, range.endOffset];
 }
+test('RC.1 file mention retains authored code, not its icon or action metadata', () => {
+  withFixture('<p>见 <code><button type="button" aria-label="打开" title="路径"><svg><title>icon</title></svg>a_b.ts</button></code>。</p>', ({ choose }) => {
+    assert.equal(selectionToMarkdown(choose()), '见 `a_b.ts`。');
+  });
+});
+
+test('RC.1 code toolbar does not leak title, actions, or localized language fallback', () => {
+  for (const [label, language] of [['Code', ''], ['代码', ''], ['diff', 'diff']]) {
+    withFixture(`<p>看</p><div class="md-code-block" data-code-wrap="true"><div data-code-block-banner><div><span>${label}</span><span>Title</span></div><button>复制</button></div><div data-code-block-content><pre class="shiki css-variables"><code><span class="line"><span>+</span>x</span>\n<span class="line">-y</span></code></pre></div></div>`, ({ choose, doc }) => {
+      for (const dark of [false, true]) {
+        doc.body.toggleAttribute('data-ds-dark-theme', dark);
+        assert.equal(selectionToMarkdown(choose()), '看\n\n```' + language + '\n+x\n-y\n```');
+      }
+    });
+  }
+});
+
 function assertUnchanged(selection, before) {
   assert.deepEqual(snapshot(selection), before, 'copy must never mutate the live selection or its Range');
 }

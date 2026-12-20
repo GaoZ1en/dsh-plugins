@@ -42,17 +42,16 @@ export function researchSummaryInstruction(policy = DEFAULT_SUMMARY_POLICY, evid
   return `${RESEARCH_SUMMARY_INSTRUCTION}\n正文以 ${Math.min(policy.targetChars, available)} 个 UTF-16 单元以内为目标，最多 ${available} 个。保留失败分支与核验范围，不截断公式，不复制索引定位。`;
 }
 
-export function buildSummaryRequest(input, agent, config, signal, { summaryPolicy = DEFAULT_SUMMARY_POLICY, evidenceFooter = '', summaryProfile = 'research' } = {}) {
+export function buildSummaryRequest(input, agent, config, signal, { summaryPolicy = DEFAULT_SUMMARY_POLICY, evidenceFooter = '', summaryProfile = 'research', answeredRoute } = {}) {
   validateSummaryProfile(summaryProfile);
   const instruction = summaryProfile === 'research' ? researchSummaryInstruction : manuscriptSummaryInstruction;
-  const latest = agent.session.requestHeader()?.config;
-  const durable = latest?.provider && latest?.model ? latest : undefined;
-  const created = agent.options?.provider && agent.options?.model ? agent.options : undefined;
-  const conversation = durable ?? created;
+  const complete = route => route?.provider && route?.model ? route : undefined;
+  const conversation = complete(answeredRoute) ?? complete(agent.session.requestHeader()?.config) ?? complete(agent.options);
   const policy = config.modelPolicies?.find(item => item.provider === conversation?.provider && item.model === conversation?.model);
   const providerOverride = policy?.summarizationProvider ?? config.summarizationProvider;
   const modelOverride = policy?.summarizationModel ?? config.summarizationModel;
-  const target = { provider: providerOverride || conversation?.provider, model: modelOverride || conversation?.model };
+  if (Boolean(providerOverride) !== Boolean(modelOverride)) throw new Error('Compaction provider and model must be set together.');
+  const target = providerOverride ? { provider: providerOverride, model: modelOverride } : conversation;
   if (!target?.provider || !target?.model) throw new Error('Research compaction has no valid provider/model route.');
   const maxTokens = policy?.maxTokens ?? config.maxTokens;
   if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0) throw new Error('Research compaction requires a positive summary token budget.');

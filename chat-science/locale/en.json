@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Chat science",
+    "description": "Restrict Chat to its web tools by default. Opt in to Python plots on macOS with SageMath 10.9, separate Markdown notes, Codex images or Mathematica. External services may receive data; the Mathematica server controls execution permissions."
+  }
+}

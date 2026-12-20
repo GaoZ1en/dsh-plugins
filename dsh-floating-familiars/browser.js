@@ -32,10 +32,11 @@ function mountScene(canvas, scene, getInput, setPresence) {
   const ink = canvas.getContext('2d', { alpha: true });
   if (!ink) return () => {};
   ink.imageSmoothingEnabled = false;
-  let raf = 0, timer = 0, lastDraw = -Infinity, width = canvas.width, height = canvas.height, visible = !document.hidden;
+  let disposed = false, raf = 0, timer = 0, lastDraw = -Infinity, width = canvas.width, height = canvas.height, visible = !document.hidden;
   let sourceRows, sourceCapacity, lastStaticTime, hiddenAt = visible ? null : Date.now();
   const mq = newMotionObserver(wake);
   const measure = () => {
+    if (disposed) return;
     const next = canvas.clientWidth, nextHeight = canvas.clientHeight;
     if (next <= 0 || nextHeight <= 0) return;
     width = Math.max(1, Math.round(next));
@@ -50,6 +51,7 @@ function mountScene(canvas, scene, getInput, setPresence) {
   observer.observe(canvas);
   function clear() { cancelAnimationFrame(raf); clearTimeout(timer); raf = 0; timer = 0; }
   function onVisibility() {
+    if (disposed) return;
     visible = !document.hidden;
     scene.last = 0; lastStaticTime = undefined; lastDraw = -Infinity;
     if (!visible) { hiddenAt = Date.now(); clear(); }
@@ -61,13 +63,13 @@ function mountScene(canvas, scene, getInput, setPresence) {
     }
   }
   function wake() {
-    if (!visible) return;
+    if (disposed || !visible) return;
     clearTimeout(timer); timer = 0;
     if (!raf) raf = requestAnimationFrame(draw);
   }
   function draw(now) {
     raf = 0;
-    if (!visible) return;
+    if (disposed || !visible) return;
     const { rows, capacity } = getInput();
     const motionless = mq.matches();
     if (lastStaticTime !== undefined) {
@@ -94,7 +96,11 @@ function mountScene(canvas, scene, getInput, setPresence) {
   }
   document.addEventListener('visibilitychange', onVisibility);
   measure(); wake();
-  return Object.assign(() => { clear(); mq.stop(); observer.disconnect(); document.removeEventListener('visibilitychange', onVisibility); }, { wake });
+  return Object.assign(() => {
+    if (disposed) return;
+    disposed = true; clear(); mq.stop(); observer.disconnect();
+    document.removeEventListener('visibilitychange', onVisibility);
+  }, { wake });
 }
 
 function makeIsland(ctx) {
@@ -103,27 +109,32 @@ function makeIsland(ctx) {
   const snapshotLocale = ctx.locale.getSnapshot.bind(ctx.locale);
   const selectRows = value => value?.actors ?? EMPTY;
   function Island({ sessionId, useProjection, useSessionStatus, boardWidth }) {
+    // No fallback to the globally selected session during a board handoff.
+    if (!sessionId || typeof useProjection !== 'function' || typeof useSessionStatus !== 'function') return null;
     return h(SessionIsland, { key: sessionId, useProjection, useSessionStatus, boardWidth });
   }
   function SessionIsland({ useProjection, useSessionStatus, boardWidth }) {
     const catalog = useProjection(PROJECTION, selectRows) ?? EMPTY;
     const flags = useSessionStatus(statuses => catalog.map(row => statuses.get(row.sessionId)?.running === true), sameFlags);
-    const [windowWidth, setWindowWidth] = React.useState(() => window.innerWidth);
+    const [windowWidth, setWindowWidth] = React.useState(() => Number.isFinite(boardWidth) ? boardWidth : window.innerWidth);
     React.useEffect(() => {
       if (Number.isFinite(boardWidth)) return;
       const update = () => setWindowWidth(window.innerWidth);
+      update();
       window.addEventListener('resize', update);
       return () => window.removeEventListener('resize', update);
     }, [boardWidth]);
     const capacity = capacityFor(boardWidth ?? windowWidth);
     const rows = React.useMemo(() => catalog.map((row, i) => ({ ...row, active: flags?.[i] === true })), [catalog, flags]);
     const liveCount = flags?.reduce((n, active) => n + Number(active), 0) ?? 0;
-    React.useSyncExternalStore(subscribeLocale, snapshotLocale);
+    React.useSyncExternalStore(subscribeLocale, snapshotLocale, snapshotLocale);
     const [present, setPresence] = React.useState(0);
     const visible = liveCount > 0 || present > 0;
     const overflow = Math.max(0, liveCount - capacity);
     const canvas = React.useRef(null), engine = React.useRef(null), input = React.useRef(null);
-    input.current = { rows, capacity };
+    // Publish only committed React 19 snapshots to the running canvas. A suspended
+    // render must never leak the next projection into the visible board.
+    React.useLayoutEffect(() => { input.current = { rows, capacity }; }, [rows, capacity]);
     React.useLayoutEffect(() => {
       if (!canvas.current) return;
       const scene = newScene(window.crypto.getRandomValues(new Uint32Array(1))[0]);
@@ -144,11 +155,7 @@ function makeIsland(ctx) {
 return {
   inject: ['slots', 'locale'],
   apply(ctx) {
-    ctx.effect(() => {
-      const offEn = ctx.locale.register(NAMESPACE, 'en', dicts.en);
-      const offZh = ctx.locale.register(NAMESPACE, 'zh', dicts.zh);
-      return () => { offZh(); offEn(); };
-    });
+    ctx.effect(() => ctx.locale.register(NAMESPACE, dicts), 'floating-familiars: dictionaries');
     const Island = makeIsland(ctx);
     ctx.slots.inject(DESK_SLOT, () => ctx.slots.register({ name: DESK_SLOT, id: NAMESPACE, order: 12 }, Island));
   },

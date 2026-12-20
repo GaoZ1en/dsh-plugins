@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setImmediate as yieldToHost } from 'node:timers/promises';
 import { z } from 'zod';
-import { captureWindow, windowDialogue } from './privacy.js';
+import { captureSource, ownerSession, windowDialogue } from './privacy.js';
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain';
 import { validateWorkspace, createWorkspace } from './domain.js';
 import { GroupStore } from './store.js';
@@ -20,7 +20,8 @@ const schemas = {
   models:z.object({}).strict(),
   globalSettings:z.object({}).strict(),
   updateGlobalSettings:z.object({expectedRevision:z.number().int().nonnegative().safe(),settings:sharedSettingsSchema,confirmed:z.literal(true)}).strict(),
-  mutate:z.object({workspaceId:identifier,expectedRevision:z.number().int().nonnegative().safe(),operation:z.record(z.string(),z.unknown()),configRevision:z.number().int().nonnegative().safe().optional()}).strict(),
+  mutate:z.object({workspaceId:identifier,expectedRevision:z.number().int().nonnegative().safe(),operation:z.record(z.string(),z.unknown()),configRevision:z.number().int().nonnegative().safe().optional(),autoScope:z.literal('completed-turn-v1').optional()}).strict()
+    .refine(({operation,autoScope})=>operation.type!=='settings' || operation.patch?.enabled!==true || autoScope==='completed-turn-v1'),
   classify:z.object({workspaceId:identifier,previewId:z.string().uuid(),sessionIds:z.array(identifier).min(1).max(50),confirmed:z.literal(true),maxCalls:z.number().int().min(1).max(50),includeGrouped:z.boolean().optional().default(false),configRevision:z.number().int().nonnegative().safe()}).strict(),
   applyBatch:z.object({workspaceId:identifier,batchId:z.string().uuid(),expectedRevision:z.number().int().nonnegative().safe(),confirmed:z.literal(true)}).strict(),
   discardBatch:z.object({workspaceId:identifier,batchId:z.string().uuid()}).strict(),
@@ -37,34 +38,34 @@ function busyAgent(ctx,sessionId) {
 }
 
 /** Read current authoritative membership and current surface; never the assembled LLM request. */
-export async function loadSource(ctx,workspaceId,sessionId,signal,window = captureWindow(ctx,sessionId)) {
+export async function loadSource(ctx,workspaceId,sessionId,signal,binding) {
   signal.throwIfAborted();
   const member=()=>ctx.workspaceRegistry.get(workspaceId)?.sessionIds.includes(sessionId)===true;
   const archived=()=>ctx.workspaceRegistry.archivedSessionIds.includes(sessionId);
   if (!member()) throw new ClassificationError('session-not-in-workspace');
   if (archived()) return {eligible:false,reason:'archived'};
-  const privateSession = {eligible:false,reason:'privacy-changed'};
-  if (!window?.current()) return privateSession;
+  const changed = {eligible:false,reason:'source-changed'};
+  if (binding && !binding.current()) return changed;
   if (busyAgent(ctx,sessionId)) return {eligible:true,busy:true};
   const surface=await abortable(ctx.sessionQuery.readSurface(sessionId),signal);
   signal.throwIfAborted();
   if (!member()) throw new ClassificationError('session-not-in-workspace');
-  if (surface.session.origin==='subagent') return {eligible:false,reason:'subagent'};
-  if (!window.current(surface.session)) return privateSession;
-  if (!surface.events.some(event=>event.seq>=window.since && event.type==='user/message' && event.data?.source?.kind==='user')) {
+  if (!ownerSession(surface.session)) return {eligible:false,reason:'subagent'};
+  binding ??= captureSource(ctx,workspaceId,sessionId,surface.session);
+  if (!binding?.current(surface.session)) return changed;
+  if (!surface.events.some(event=>event.type==='user/message' && event.data?.source?.kind==='user')) {
     return {eligible:false,reason:'empty-session'};
   }
   const log=await abortable(ctx.sessionQuery.readSession(sessionId),signal);
   signal.throwIfAborted();
   if (!member()) throw new ClassificationError('session-not-in-workspace');
-  if (!window.current(log.session) || log.session.origin==='subagent') return privateSession;
-  const dialogue=windowDialogue(surface,log,window.since);
+  if (!binding.current(log.session)) return changed;
+  const dialogue=windowDialogue(surface,log,0,binding.turnEnd);
   if (!dialogue.some(message=>message.role==='user')) return {eligible:false,reason:'empty-session'};
   return {eligible:!archived(),busy:busyAgent(ctx,sessionId),dialogue,endSeq:surface.capturedThroughSeq??0,
     assertCurrent(){
       signal.throwIfAborted();
-      if (!window.current(surface.session)) throw new ClassificationError('privacy-changed');
-      if (!member() || archived() || busyAgent(ctx,sessionId)) throw new ClassificationError('source-changed');
+      if (!binding.current(surface.session) || busyAgent(ctx,sessionId)) throw new ClassificationError('source-changed');
     }};
 }
 
@@ -108,7 +109,7 @@ export function makeRoute(method,dispatch) {
 /** A storage-open failure disables grouping, not the official-derived workspace browser. */
 export async function apply(ctx) {
   let domain,settingsDomain,globalSettings,store,queue,storageError;
-  // The browser gets an opaque one-use reference, never an epoch or a header.
+  // The browser gets an opaque one-use reference, never a session header.
   const previews=new Map();
   try {
     domain=await ctx.storageDomain.open(domainSpec);
@@ -125,8 +126,8 @@ export async function apply(ctx) {
     // Validate durable metadata before exposing mutations; do not silently reset a corrupt quota record.
     await ledger.read();
     queue=new ClassificationQueue({store,ledger,globalSettings,
-      capturePrivacy:(id,header)=>captureWindow(ctx,id,header),
-      loadSource:(workspaceId,sessionId,signal,window)=>loadSource(ctx,workspaceId,sessionId,signal,window),
+      captureSource:(id,workspaceId,header,turnEnd)=>captureSource(ctx,workspaceId,id,header,turnEnd),
+      loadSource:(...args)=>loadSource(ctx,...args),
       predict:(document,sessionId,excerpt,signal,options)=>classifyWithModel(ctx.llm,document,sessionId,excerpt,signal,options)});
   } catch(error) {
     storageError=new ClassificationError('storage-unavailable');
@@ -143,29 +144,27 @@ export async function apply(ctx) {
     signal.throwIfAborted();
     const workspace=requireWorkspace(workspaceId);
     const headers=await ctx.sessionQuery.listSessions(signal);signal.throwIfAborted();
-    const available=new Map(headers.filter(item=>item.header.origin!=='subagent').map(item=>[item.header.id,item.header]));
+    const available=new Map(headers.filter(item=>ownerSession(item.header)).map(item=>[item.header.id,item.header]));
     const ids=workspace.sessionIds.filter(id=>available.has(id) && !ctx.workspaceRegistry.archivedSessionIds.includes(id) && !document.assignments[id]?.manualLock && (includeGrouped || !document.assignments[id]?.groupId))
       .sort((a,b)=>Number(Boolean(document.assignments[a]?.groupId))-Number(Boolean(document.assignments[b]?.groupId)));
     // Limit expensive surface reads; preview may be repeated for subsequent batches.
-    const grants=new Map();
-    let reads=0,privacySkipped=0,scanned=0;
+    const bindings=new Map();
+    let reads=0,scanned=0;
     for(const id of ids) {
-      // Skip private headers before spending the bounded surface-read budget.
       if (++scanned%64===0) await yieldToHost(undefined,{signal});
       signal.throwIfAborted();
       if(busyAgent(ctx,id))continue;
-      const window=captureWindow(ctx,id,available.get(id));
-      if (!window) {privacySkipped++;continue;}
+      const binding=captureSource(ctx,workspaceId,id,available.get(id));
+      if (!binding) continue;
       reads++;
-      const source=await loadSource(ctx,workspaceId,id,signal,window);
+      const source=await loadSource(ctx,workspaceId,id,signal,binding);
       signal.throwIfAborted();
-      if(source.eligible && !source.busy) {source.assertCurrent();grants.set(id,window);}
-      else if(source.reason==='privacy-changed')privacySkipped++;
-      if(grants.size>=50 || reads>=200)break;
+      if(source.eligible && !source.busy) {source.assertCurrent();bindings.set(id,binding);}
+      if(bindings.size>=50 || reads>=200)break;
     }
     const latest=await store.snapshot(workspaceId);signal.throwIfAborted();
     if(latest.revision!==document.revision)throw new ClassificationError('revision-conflict');
-    return {document,grants,privacySkipped};
+    return {document,bindings};
   }
   const dispatch=async(method,payload,signal)=>{
     signal.throwIfAborted();requireReady();
@@ -203,18 +202,14 @@ export async function apply(ctx) {
       const usage=await queue.ledger.read();
       globalSettings.assertCurrent(config);
       signal.throwIfAborted();
-      const {grants,document}=result, members=new Set(requireWorkspace(payload.workspaceId).sessionIds);
-      let {privacySkipped}=result;
-      for(const [id,window] of grants) {
-        if(!members.has(id) || ctx.workspaceRegistry.archivedSessionIds.includes(id) || busyAgent(ctx,id)) grants.delete(id);
-        else if(!window.current()) {grants.delete(id);privacySkipped++;}
-      }
+      const {bindings,document}=result;
+      for(const [id,binding] of bindings) if (!binding.current() || busyAgent(ctx,id)) bindings.delete(id);
       const previewId=randomUUID(), now=Date.now();
       for (const [id,preview] of previews) if (now>=preview.expiresAt) previews.delete(id);
       if (previews.size>=32) previews.delete(previews.keys().next().value);
-      previews.set(previewId,{...payload,grants,revision:document.revision,configRevision:config.revision,expiresAt:now+15*60*1000});
-      return {previewId,privacySkipped,configRevision:config.revision,sessionIds:[...grants.keys()],count:grants.size,limit:Math.min(50,Math.max(0,document.settings.dailyLimit-usage.calls)),
-        notice:'只发送 Desk 当前记忆区间内的可用对话摘录和分组信息。无记忆会话跳过。建议需确认后应用。'};
+      previews.set(previewId,{...payload,bindings,revision:document.revision,configRevision:config.revision,expiresAt:now+15*60*1000});
+      return {previewId,configRevision:config.revision,sessionIds:[...bindings.keys()],count:bindings.size,limit:Math.min(50,Math.max(0,document.settings.dailyLimit-usage.calls)),
+        notice:'生成建议时会向所选模型发送选中会话的对话摘录和分组信息。建议需确认后应用。'};
     }
     if(method==='classify') {
       if(globalSettings.capture({requireConfigured:true}).revision!==payload.configRevision)throw new ClassificationError('global-settings-changed');
@@ -231,9 +226,9 @@ export async function apply(ctx) {
       const preview=previews.get(payload.previewId);
       if (!preview || preview.expiresAt<=Date.now() || preview.workspaceId!==payload.workspaceId ||
           preview.includeGrouped!==payload.includeGrouped || preview.revision!==document.revision ||
-          preview.configRevision!==payload.configRevision || ids.some(id=>!preview.grants.has(id))) throw new ClassificationError('preview-expired');
+          preview.configRevision!==payload.configRevision || ids.some(id=>!preview.bindings.has(id))) throw new ClassificationError('preview-expired');
       previews.delete(payload.previewId);
-      return queue.startBatch(payload.workspaceId,ids,{grants:preview.grants,maxCalls:payload.maxCalls,includeGrouped:payload.includeGrouped,configRevision:payload.configRevision});
+      return queue.startBatch(payload.workspaceId,ids,{bindings:preview.bindings,maxCalls:payload.maxCalls,includeGrouped:payload.includeGrouped,configRevision:payload.configRevision});
     }
     throw new ClassificationError('unknown-method');
   };
@@ -245,10 +240,13 @@ export async function apply(ctx) {
     ctx.on('session/event',(session,event)=>{
       if(queue.closed)return;
       if (event.surfaceOp !== undefined || ['user/message','turn/start'].includes(event.type) ||
-          (event.type==='agent/inbox/spliced' && event.data?.inserted?.length)) queue.invalidateSession(session.id);
-      if(event.type==='turn/end' && event.data?.reason?.kind==='completed' && session.header.origin!=='subagent') {
+          (event.type==='agent/inbox/spliced' && event.data?.inserted?.length)) {
+        for(const preview of previews.values()) preview.bindings.delete(session.id);
+        queue.invalidateSession(session.id);
+      }
+      if(event.type==='turn/end' && event.data?.reason?.kind==='completed' && ownerSession(session.header) && Number.isSafeInteger(event.seq)) {
         // Observers run inside event append; never append to the Session or await model work here.
-        for(const workspace of ctx.workspaceRegistry.list()) if(workspace.sessionIds.includes(session.id))queue.enqueue(workspace.id??workspace.workspaceId,[session.id],{header:session.header});
+        for(const workspace of ctx.workspaceRegistry.list()) if(workspace.sessionIds.includes(session.id))queue.enqueue(workspace.id??workspace.workspaceId,[session.id],{header:session.header,turnEnd:event.seq});
       }
     });
     ctx.on('agent/status',({agent,status})=>{if(status==='running')queue.invalidateSession(agent.id);});

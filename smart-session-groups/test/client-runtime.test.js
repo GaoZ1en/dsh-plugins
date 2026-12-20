@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { createSmartGroupsApi, createSmartWorkspaceController, smartGroupTree, smartGroupOptions, smartDropOperation, smartBatchRequest, smartVisibleSessions, loadSmartViewState, saveSmartViewState } from '../src/client-runtime.js';
 
 const doc = () => ({ revision: 7, groups: [
-  { id: 'a', parentId: null, name: 'Physics', order: 0, manualLock: true, source: 'manual' },
-  { id: 'b', parentId: 'a', name: 'Gravity', order: 0, manualLock: false, source: 'ai' },
-  { id: 'c', parentId: 'b', name: 'CPS', order: 0, manualLock: false, source: 'ai' }
+  { id: 'a', parentId: null, name: 'Product', order: 0, manualLock: true, source: 'manual' },
+  { id: 'b', parentId: 'a', name: 'Design', order: 0, manualLock: false, source: 'ai' },
+  { id: 'c', parentId: 'b', name: 'UI', order: 0, manualLock: false, source: 'ai' }
 ], assignments: { s: { groupId: 'c', order: 0 }, p: { groupId: 'a', order: 1 }, loose: { groupId: null, manualLock: true } }, processed: {} });
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
@@ -31,7 +31,7 @@ test('three-level trees retain visible official nodes once, unassigned locks, co
   assert.equal(tree.children[0].children[0].children[0].sessions[0], nodes[0]);
   assert.equal(tree.children[0].count, 2);
   assert.deepEqual(tree.sessions.map(node => node.id), ['pin', 'loose', 'new']);
-  assert.deepEqual(smartGroupOptions(doc()).map(option => option.label), ['Physics', 'Physics / Gravity', 'Physics / Gravity / CPS']);
+  assert.deepEqual(smartGroupOptions(doc()).map(option => option.label), ['Product', 'Product / Design', 'Product / Design / UI']);
   assert.equal(doc().assignments.loose.manualLock, true);
   const ordered = doc(); ordered.assignments = { s: { groupId: 'a', order: 1 }, p: { groupId: 'a', order: 0 } };
   assert.deepEqual(smartGroupTree(ordered, nodes, 'updated').children[0].sessions.map(node => node.id), ['s', 'p']);

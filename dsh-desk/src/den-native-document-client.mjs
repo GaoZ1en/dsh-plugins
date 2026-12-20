@@ -44,22 +44,25 @@ export function denNativeDocumentClient(env = globalThis) {
         const { size, version } = meta
         if (!denDocumentVersion(version)) throw denDocumentClientError('fileReadFailed')
         if (!Number.isSafeInteger(size) || size < 0) throw denDocumentClientError('fileReadFailed')
-        return { name, size, lastModified: version,
-          async arrayBuffer() {
+        const readRange = async (begin, end, signal) => {
+          if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(end) || begin < 0 || begin > end || end > size)
+            throw denDocumentClientError('fileReadFailed')
+          checkRead()
+          const bytes = new Uint8Array(end - begin)
+          for (let offset = begin; offset < end;) {
+            signal?.throwIfAborted()
+            const length = Math.min(DEN_DOCUMENT_CHUNK, end - offset)
+            const chunk = await call('read', { path, version, offset, length })
             checkRead()
-            const bytes = new Uint8Array(size)
-            for (let offset = 0; offset < size;) {
-              const length = Math.min(DEN_DOCUMENT_CHUNK, size - offset)
-              const chunk = await call('read', { path, version, offset, length })
-              checkRead()
-              if (!ArrayBuffer.isView(chunk) || Object.prototype.toString.call(chunk) !== '[object Uint8Array]' || chunk.byteLength !== length)
-                throw denDocumentClientError('fileReadFailed')
-              bytes.set(chunk, offset)
-              offset += length
-            }
-            return bytes.buffer
-          },
+            if (!ArrayBuffer.isView(chunk) || Object.prototype.toString.call(chunk) !== '[object Uint8Array]' || chunk.byteLength !== length)
+              throw denDocumentClientError('fileReadFailed')
+            bytes.set(chunk, offset - begin)
+            offset += length
+          }
+          return bytes
         }
+        return { name, size, lastModified: version, ...(type === 'pdf' && { readRange }),
+          async arrayBuffer() { return (await readRange(0, size)).buffer } }
       },
       ...(type === 'note' ? {
         async saveVersion(version, text) {

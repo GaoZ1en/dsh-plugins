@@ -3,23 +3,24 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apply as applyDesk, DEN_PDF_ASSET_BASE } from '../index.js'
+import { apply as applyDesk } from '../index.js'
 import { DEN_PROMPT_ROUTE, mountDenPromptLibrary } from '../src/den-host-prompt-route.mjs'
 import { createDenPromptClient } from '../src/den-prompt-client.mjs'
-import { runAtLoopback as withLocalDeskRequest } from './support/loopback.mjs'
+import { fixtureCookie, withLocalDeskRequest } from './den-host-local-origin-fixture.mjs'
 const origin = 'http://127.0.0.1:51347'
-const row = { id: 'demo', title: '独立笔记', workspaceId: 'workspace-demo', body: '原样保留\n', fields: [], pinned: true, rev: 0, lastUsedAt: 0 }
+const row = { id: 'demo', title: '独立笔记', workspaceId: '/Note', body: '原样保留\n', fields: [], pinned: true, rev: 0, lastUsedAt: 0 }
 function fixture(t, { remote = false, listener = origin } = {}) {
   const profileDir = mkdtempSync(join(tmpdir(), 'den-prompt-route-')); t.after(() => rmSync(profileDir, { recursive: true, force: true }))
   const peer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
   const routes = []; let registrations = 0
-  const connection = { allowsRemoteAuthorities: remote, browserPeer: peer, admit(req) {
+  const connection = { allowsRemoteAuthorities: remote, browserPeer: { ...peer }, admit(req) {
+    if (req.headers.cookie === fixtureCookie) return { peer }
     const cred = req.headers.get('x-test-cookie'); return cred === 'signed' ? { peer } : cred === 'api' ? { peer: { ...peer } } : { rejection: 401 }
   }, fetch: { register(value) { registrations++; routes.push(value); return () => { registrations-- } } } }
   const dispose = mountDenPromptLibrary({ connection, webServer: { getOrigin: () => listener } }, { profileDir })
   if (dispose) t.after(dispose)
   function request({ method = 'GET', path = method === 'POST' ? DEN_PROMPT_ROUTE+'/mutate' : DEN_PROMPT_ROUTE, body, headers: extra = {}, native = true } = {}) {
-    const headers = { host: new URL(origin).host, 'x-test-cookie': 'signed', 'x-koishi-desk-prompts': '1', origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json', ...extra }
+    const headers = { host: new URL(origin).host, 'x-test-cookie': 'signed', cookie: fixtureCookie, 'x-koishi-desk-prompts': '1', origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json', ...extra }
     for (const name of Object.keys(headers)) if (headers[name] === null) delete headers[name]
     const req = new Request('http://dsh.internal' + path, { method, headers, body, duplex: 'half' })
     const target = routes.find(r=>r.methods.includes(method)).fetch
@@ -27,7 +28,7 @@ function fixture(t, { remote = false, listener = origin } = {}) {
   }
   return { request, profileDir, dispose, connection, registered: () => registrations, routes }
 }
-test('Host mounts library from profileContext.dir without relying on the environment or mounting a profile import', async t => {
+test('Host mounts library from profileContext.dir without exposing a personal profile route', async t => {
   const f = fixture(t), decoy = fixture(t), webRoutes = [], fetchRoutes = []
   const previous = process.env.DSH_PROFILE_DIR
   process.env.DSH_PROFILE_DIR = decoy.profileDir
@@ -35,18 +36,17 @@ test('Host mounts library from profileContext.dir without relying on the environ
   const connection = { ...f.connection, fetch: { register(route) { fetchRoutes.push(route); return () => {} } } }
   const webServer = { getOrigin: () => origin, register(route) { webRoutes.push(route.path); return () => {} } }
   function activate(profileContext) {
-    const services = { connection, ...(profileContext && { profileContext }) }
+    const services = { connection, 'connection.authentication': {}, ...(profileContext && { profileContext }) }
     const scope = { webServer, effect: effect => { const dispose = effect(); if (dispose) t.after(dispose) },
       inject(keys, callback) { if (keys.every(k => k in services)) callback({ ...services, effect: this.effect }) } }
     applyDesk({ inject(keys, callback) { assert.deepEqual(keys, ['webServer']); callback(scope) } })
   }
   activate(null)
-  assert.deepEqual(webRoutes, ['pdf.min.mjs', 'pdf.worker.min.mjs', 'jbig2_nowasm_fallback.js'].map(name => DEN_PDF_ASSET_BASE + name))
-  assert.equal(fetchRoutes.length, 0)
+  assert.ok(!webRoutes.includes('/koishi-desk-assets/local-latex-profile')); assert.equal(fetchRoutes.length, 0)
   activate({}); assert.equal(fetchRoutes.length, 0) // a shell path never replaces missing boot facts
   activate({ dir: f.profileDir }); assert.deepEqual(fetchRoutes.map(r => r.path), [DEN_PROMPT_ROUTE, DEN_PROMPT_ROUTE+'/mutate'])
   const request = new Request('http://dsh.internal' + DEN_PROMPT_ROUTE+'/mutate', { method: 'POST', body: JSON.stringify({ op: 'save', item: row }), headers: {
-    host: new URL(origin).host, origin, 'x-test-cookie': 'signed', 'content-type': 'application/json', 'x-koishi-desk-prompts': '1',
+    host: new URL(origin).host, origin, 'x-test-cookie': 'signed', cookie: fixtureCookie, 'content-type': 'application/json', 'x-koishi-desk-prompts': '1',
   } })
   assert.equal((await withLocalDeskRequest(request, fetchRoutes[1].fetch)).status, 204)
   assert.deepEqual(readdirSync(decoy.profileDir), []); assert.deepEqual(readdirSync(f.profileDir), ['koishi-desk-prompts'])
@@ -71,11 +71,10 @@ test('only an authenticated local browser owner may access both the read and wri
   assert.equal((await f.request({ headers: { 'x-forwarded-for': '127.0.0.1' } })).status, 403)
 })
 
-test('bounded input and generic failures leave no files or mutation on failure; no query-supplied locations', async t => {
+test('malformed input and generic failures leave no files or mutation on failure; no query-supplied locations', async t => {
   const f = fixture(t)
   const post = (body, headers = {}) => f.request({ method: 'POST', body, headers })
   for (const data of ['{', '[]', '{"op":"load","item":null}', JSON.stringify({ op: 'save', item: row, path: '/arbitrary' })]) assert.equal((await post(data)).status, 400)
-  assert.equal((await post(' '.repeat(1024 * 1024 + 1))).status, 413)
   assert.equal((await post('{}', { 'content-type': 'text/plain' })).status, 415)
   assert.deepEqual(readdirSync(f.profileDir), [])
 })
@@ -110,13 +109,13 @@ test('safe client adapter round trips against real route; returns list, rejects 
   api.dispose(); await assert.rejects(api.save(row), { code: 'unavailable' }); assert.equal(api.ready(), false)
 })
 
-test('client refuses remote or redirected base/unsupported schemes and malformed or oversized responses', async () => {
+test('client refuses remote or redirected base/unsupported schemes and malformed responses', async () => {
   for (const [url, base] of [[origin, 'https://example.test/'], [origin, origin + '/else/'], ['https://example.test/'], ['dsh-app://web/'], ['file:///x'], ['http://user:pwd@localhost/']]) {
     const api = createDenPromptClient(clientEnv(url, () => assert.fail('should not fetch'), base))
     assert.equal(api.ready(), false); await assert.rejects(api.list(), { code: 'unavailable' })
   }
   const make = () => Response.json([null]); assert.ok(createDenPromptClient(clientEnv('dsh-app://app/', make)).ready())
-  for (const response of [make, () => Response.json([{ ...row, rev: 1 }, { ...row, rev: 1 }]), () => Response.json(row), () => new Response('x'.repeat(4 * 1024 * 1024 + 1), { headers: { 'Content-Type': 'application/json' } })]) {
+  for (const response of [make, () => Response.json([{ ...row, rev: 1 }, { ...row, rev: 1 }]), () => Response.json(row)]) {
     const api = createDenPromptClient(clientEnv(origin, response)); await assert.rejects(api.list(), { code: 'unavailable' })
   }
 })

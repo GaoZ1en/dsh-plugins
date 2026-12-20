@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { revisionsUsed } from '../review-input.js';
 
 const sdk = process.env.DSH_SDK_ROOT;
-const options = { skip: !sdk && 'Set DSH_SDK_ROOT to the rc.5 SDK.', timeout: 10000 };
+const options = { skip: !sdk && 'Set DSH_SDK_ROOT to the rc.1 SDK.', timeout: 10000 };
 const task = 'Return the two labels blue and green, in order.';
 
 for (const enabled of [false, true]) {
-  test(`rc.5 native Goal loop: review ${enabled ? 'requires a fresh child after revision' : 'off by default'}`, options, async t => {
+  test(`rc.1 native Goal loop: review ${enabled ? 'requires a fresh child after revision' : 'off by default'}`, options, async t => {
     const { loadPublicBundle, reviewHarness, ScriptedModel,
       callResponse, textResponse, humanMessage, toolText, messageText, resultFor } = await import('./sdk-harness.js');
     const configure = async fixture => {
@@ -82,47 +82,39 @@ for (const enabled of [false, true]) {
     parent.followup(humanMessage(task));
     await parent.whenIdle();
     assert.deepEqual([...rootScript.errors, ...reviewerScript.errors].map(e => e.message), []);
-    assert.equal(ctx.goals.get(parent)?.phase, 'complete', messageText(resultFor(parent, 'first')?.data.message));
+    assert.equal(ctx.goals.get(parent)?.phase, 'complete', messageText((await resultFor(parent, 'first'))?.data.message));
     rootScript.assertConsumed();
     reviewerScript.assertConsumed();
     assert.equal(children.length, enabled ? 2 : 0);
     if (enabled) {
       assert.notEqual(children[0].id, children[1].id);
-      assert.equal(revisionsUsed(parent, ref), 1);
+      assert.equal(revisionsUsed(await parent.session.readEvents(0, parent.session.seq), ref), 1);
     }
   });
 }
 
 for (const rootPreset of ['koishi-research', 'koishi-manuscript']) {
-  test(`${rootPreset}: native per-step Desk availability with synthetic providers`, options, async t => {
+  test(`${rootPreset}: retired tools remain unavailable despite synthetic providers`, options, async t => {
     const { loadPublicBundle, reviewHarness, ScriptedModel, textResponse, humanMessage, messageText } = await import('./sdk-harness.js');
-    let mode;
     const configure = async fixture => {
       await loadPublicBundle(fixture);
       for (const action of ['search', 'add', 'export']) {
         fixture.ctx.tools.register({ name: `desk_memory_${action}`, description: action,
           parameters: { type: 'object', properties: {} }, output: { schema: {}, render: () => [] },
           execute() { assert.fail('no real memory calls'); },
-        }, { when: () => mode === 'write' || (mode === 'read' && action === 'search') });
+        });
       }
     };
-    const modes = ['off', 'read', 'write', 'off'];
-    const rootScript = new ScriptedModel(...modes.map(expected => request => {
-      const available = request.tools.map(tool => tool.name).filter(name => name.startsWith('desk_memory_')).sort();
-      assert.deepEqual(available, expected === 'off' ? [] : expected === 'read' ? ['desk_memory_search'] : ['desk_memory_add', 'desk_memory_search']);
-      const text = request.messages.map(messageText).join('\n');
-      if (expected === 'off' && rootScript.requests.length === 1) assert.doesNotMatch(text, /Treat Desk memory/);
-      if (expected === 'read') assert.match(text, /Memory is read-only/);
-      if (expected === 'write') assert.match(text, /research progress project-only/);
-      assert.ok(!request.tools.some(tool => tool.name === 'submit_goal_review'));
+    const rootScript = new ScriptedModel(request => {
+      const names = request.tools.map(tool => tool.name);
+      assert.ok(names.includes('subagent') && names.includes('create_goal'));
+      assert.ok(!names.some(name => name.startsWith('desk_memory_') || ['submit_goal_review', 'apply_patch', 'subagent_fork'].includes(name)));
+      assert.doesNotMatch(request.messages.map(messageText).join('\n'), /Treat Desk memory/);
       return textResponse('Done.');
-    }));
+    });
     const { parent } = await reviewHarness(t, { rootPreset, configure, rootScript, reviewerScript: new ScriptedModel() });
-    for (mode of modes) {
-      parent.followup(humanMessage('Return a label.'));
-      await parent.whenIdle();
-      assert.deepEqual(rootScript.errors.map(error => error.message), []);
-    }
+    parent.followup(humanMessage('Return a label.'));
+    await parent.whenIdle();
     rootScript.assertConsumed();
   });
 }

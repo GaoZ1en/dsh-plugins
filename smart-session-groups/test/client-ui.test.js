@@ -6,9 +6,9 @@ import { createSmartGroupsComponents, SMART_GROUPS_CSS, SMART_GROUP_INDENT } fro
 import { SMART_GROUPS_MIME } from '../src/client-runtime.js';
 
 const documentFixture = () => ({ revision: 0, workspaceId: 'w', groups: [
-  { id: 'a', name: '量子引力', parentId: null, order: 0, manualLock: true, source: 'manual' },
-  { id: 'b', name: '协变相空间', parentId: 'a', order: 0, manualLock: false, source: 'ai' },
-  { id: 'c', name: '边界荷', parentId: 'b', order: 0, manualLock: false, source: 'ai' }
+  { id: 'a', name: '产品设计', parentId: null, order: 0, manualLock: true, source: 'manual' },
+  { id: 'b', name: '界面规范', parentId: 'a', order: 0, manualLock: false, source: 'ai' },
+  { id: 'c', name: '可访问性', parentId: 'b', order: 0, manualLock: false, source: 'ai' }
 ], assignments: { s: { groupId: 'c', manualLock: true, source: 'manual', reason: '研究', order: 0 } }, processed: { s: { status: 'needs-review' } }, history: [],
 settings: { enabled: false, provider: '', model: '', dailyLimit: 50, cooldownMs: 600000, maxContextChars: 16000, confidenceThreshold: .8, maxGroups: 200 } });
 const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
@@ -39,7 +39,7 @@ const input = (tree, label) => find(tree, node => node.props?.['aria-label'] ===
 const submit = tree => find(tree, node => node.type === 'form').props.onSubmit({ preventDefault() {} });
 const component = (tree, type) => find(tree, node => node.type === type);
 const command = (tree, ui, label) => component(tree, ui.components.Commands).props.items.filter(Boolean).find(item => item.label === label);
-const nodesFixture = () => [{ id: 's', title: '边界荷与可积性', running: true }, { id: 't', title: '黑洞热力学' }];
+const nodesFixture = () => [{ id: 's', title: '界面键盘导航', running: true }, { id: 't', title: '组件设计参考' }];
 async function workspace(document = documentFixture(), nodes = nodesFixture(), bridge = false, extra = {}, nativeIcons = {}) {
   const calls = [], actionStates = []; let listener, stopped = 0, status = { queued: 0, running: null, items: [], usage: { calls: 0 }, batch: null };
   const api = async (method, payload) => {
@@ -70,7 +70,7 @@ test('folder actions reuse native icons without invoking Tooltip or browser popu
     assert.ok(more.every(node => node.props.size === undefined)); assert.ok(plus.every(node => node.props.size === 14));
     assert.ok(!flatten(f.tree).some(node => node.type === icons.Tooltip));
     for (const node of flatten(f.tree)) { assert.equal(node.props?.title, undefined); assert.equal(node.props?.['aria-haspopup'], undefined); }
-    assert.equal(button(f.tree, '分组操作：量子引力').props['aria-expanded'], false);
+    assert.equal(button(f.tree, '分组操作：产品设计').props['aria-expanded'], false);
     assert.ok(!SMART_GROUPS_CSS.includes(':focus-within')); assert.ok(!SMART_GROUPS_CSS.includes('transition:opacity'));
     assert.ok(!SMART_GROUPS_CSS.includes('data-menu-open=true'));
   } finally { f.ui.dispose(); }
@@ -298,7 +298,7 @@ test('manual forms and confirmation surfaces omit design, policy and rule explan
     ['NameForm', { parentId: 'a', mutate() {}, busy: false, onClose() {} }],
     ['NameForm', { mode: 'rename', group: document.groups[0], mutate() {}, busy: false, onClose() {} }],
     ['MoveGroupForm', { document, group: document.groups[1], mutate() {}, busy: false, onClose() {} }],
-    ['ConfirmForm', { message: '量子引力', label: '确认解散', apply() {}, busy: false, onClose() {} }]
+    ['ConfirmForm', { message: '产品文档', label: '确认解散', apply() {}, busy: false, onClose() {} }]
   ];
   for (const [name, props] of cases) {
     const ui = harness(), tree = ui.render(name, props);
@@ -310,14 +310,14 @@ test('manual forms and confirmation surfaces omit design, policy and rule explan
 test('group command menu limits depth and defers dissolve to explicit confirmation', async () => {
   const f = await workspace();
   try {
-    button(f.tree, '分组操作：边界荷').props.onClick(); let tree = f.render();
+    button(f.tree, '分组操作：可访问性').props.onClick(); let tree = f.render();
     assert.ok(!component(tree, f.ui.components.Commands).props.items.filter(Boolean).some(item => item.label === '新建子分组'));
     command(tree, f.ui, '解散分组').run(); tree = f.render();
-    const confirm = component(tree, f.ui.components.ConfirmForm); assert.equal(confirm.props.message, '边界荷');
+    const confirm = component(tree, f.ui.components.ConfirmForm); assert.equal(confirm.props.message, '可访问性');
     assert.ok(component(tree, f.ui.components.InlinePanel)); assert.ok(!f.calls.some(([method]) => method === 'mutate'));
     const local = harness(); submit(local.render('ConfirmForm', confirm.props)); await settle();
     assert.deepEqual(f.calls.find(([method]) => method === 'mutate')[1].operation, { type: 'dissolveGroup', groupId: 'c', confirmed: true });
-    button(f.render(), '分组操作：量子引力').props.onClick();
+    button(f.render(), '分组操作：产品设计').props.onClick();
     assert.ok(!component(f.render(), f.ui.components.Commands).props.items.filter(Boolean).some(item => /锁定|解锁/.test(item.label)), 'lock actions belong to the direct icon, not the menu');
   } finally { f.ui.dispose(); }
 });
@@ -465,7 +465,7 @@ test('group drag still sends revision-protected assignment without altering nati
     const transfer = new Map(), event = { preventDefault() {}, stopPropagation() {}, dataTransfer: { types: [SMART_GROUPS_MIME], setData: (key, value) => transfer.set(key, value), getData: key => transfer.get(key) || '' } };
     const row = find(f.tree, node => node.props?.className === 'dsh-sg-session' && flatten(node).some(child => child.props?.id === 't'));
     row.props.onDragStartCapture(event);
-    const folder = find(f.tree, node => node.props?.className === 'dsh-sg-folder' && text(node).includes('量子引力'));
+    const folder = find(f.tree, node => node.props?.className === 'dsh-sg-folder' && text(node).includes('产品设计'));
     folder.props.onDrop(event); await settle(); const write = f.calls.find(([method]) => method === 'mutate')[1];
     assert.equal(write.expectedRevision, 0); assert.deepEqual(write.operation, { type: 'assign', sessionIds: ['t'], groupId: 'a', beforeSessionId: null });
   } finally { f.ui.dispose(); }
@@ -530,15 +530,15 @@ test('native workspace ellipsis bridge opens management without a persistent gro
 test('folders default closed except navigation path; explicit folding survives snapshot revisions and reopening follows navigation only', async () => {
   const document = documentFixture(), f = await workspace(document, nodesFixture(), false, { currentId: undefined, revealSessionId: undefined });
   try {
-    assert.deepEqual(nativeRows(f.tree), []); assert.ok(button(f.tree, '展开分组：量子引力')); assert.ok(button(f.tree, '展开分组：未分组'));
-    button(f.tree, '展开分组：量子引力').props.onClick(); let tree = f.render(); f.ui.effects();
-    assert.ok(button(tree, '展开分组：协变相空间'));
+    assert.deepEqual(nativeRows(f.tree), []); assert.ok(button(f.tree, '展开分组：产品设计')); assert.ok(button(f.tree, '展开分组：未分组'));
+    button(f.tree, '展开分组：产品设计').props.onClick(); let tree = f.render(); f.ui.effects();
+    assert.ok(button(tree, '展开分组：界面规范'));
     f.setDocument({ ...document, revision: 1 }); await f.ui.refresh(); tree = f.render(); f.ui.effects();
-    assert.ok(button(tree, '折叠分组：量子引力'), 'poll must preserve explicit expansion');
+    assert.ok(button(tree, '折叠分组：产品设计'), 'poll must preserve explicit expansion');
     f.props.currentId = 's'; f.render(); f.ui.effects(); tree = f.render();
-    assert.ok(nativeRows(tree).includes('s')); button(tree, '折叠分组：协变相空间').props.onClick(); f.render(); f.ui.effects();
+    assert.ok(nativeRows(tree).includes('s')); button(tree, '折叠分组：界面规范').props.onClick(); f.render(); f.ui.effects();
     f.setDocument({ ...document, revision: 2 }); await f.ui.refresh(); tree = f.render(); f.ui.effects(); tree = f.render();
-    assert.ok(button(tree, '展开分组：协变相空间')); assert.ok(!nativeRows(tree).includes('s'), 'poll must not reveal explicitly folded current row');
+    assert.ok(button(tree, '展开分组：界面规范')); assert.ok(!nativeRows(tree).includes('s'), 'poll must not reveal explicitly folded current row');
     f.props.currentId = 't'; f.render(); f.ui.effects(); assert.ok(nativeRows(f.render()).includes('t'));
     f.props.currentId = 's'; f.render(); f.ui.effects(); assert.ok(nativeRows(f.render()).includes('s'));
   } finally { f.ui.dispose(); }
@@ -589,12 +589,12 @@ test('selection reuses hierarchy and sort, refreshes grouped scope, and select a
   document.settings.provider = 'p'; document.settings.model = 'm';
   const calls = [], nodes = [...nodesFixture(), { id: 'u', title: '优先会话' }], props = { document, nodes, preview: { configRevision: 0, sessionIds: ['t'], count: 1, limit: 50 }, controller: { async execute(...args) { calls.push(args); return { configRevision: 0, sessionIds: ['s', 'u', 't'], count: 3, limit: 50 }; } }, busy: false, onClose() {} };
   const ui = harness(); let tree = ui.render('BatchPreview', props); ui.effects();
-  assert.deepEqual(selectionChecks(tree, ui).map(node => node.props.label), ['未分组（1）', '选择会话：黑洞热力学']);
+  assert.deepEqual(selectionChecks(tree, ui).map(node => node.props.label), ['未分组（1）', '选择会话：组件设计参考']);
   input(tree, '包含已分组会话').props.onChange({ target: { checked: true } }); tree = ui.render('BatchPreview', props); assert.equal(button(tree, '生成分组建议').props.disabled, true); ui.effects(); await settle(); tree = ui.render('BatchPreview', props);
   assert.deepEqual(calls, [['preview', { includeGrouped: true }]]);
   assert.deepEqual(flatten(tree).filter(node => node.props?.['data-group-id']).map(node => node.props['data-group-id']), ['first', 'a', 'b', 'c', '__ungrouped__']);
   assert.ok(selectionChecks(tree, ui).every(node => node.props.selected.length === 0));
-  const root = selectionChecks(tree, ui).find(node => node.props.label === '量子引力（1）'); root.props.onChange(root.props.ids, true);
+  const root = selectionChecks(tree, ui).find(node => node.props.label === '产品设计（1）'); root.props.onChange(root.props.ids, true);
   tree = ui.render('BatchPreview', props); assert.deepEqual(selectionChecks(tree, ui)[0].props.selected, ['s']);
   button(tree, '全选').props.onClick(); tree = ui.render('BatchPreview', props); assert.deepEqual(selectionChecks(tree, ui)[0].props.selected, ['s', 'u', 't']);
   button(tree, '清空选择').props.onClick(); tree = ui.render('BatchPreview', props); assert.ok(selectionChecks(tree, ui).every(node => node.props.selected.length === 0));
@@ -630,9 +630,9 @@ test('workspace generation opens progress, close does not cancel, review applies
     const previewUi = harness(), previewTree = previewUi.render('BatchPreview', form.props); assert.equal(button(previewTree, '生成分组建议').props.disabled, false); submit(previewTree); await settle();
     tree = f.render(); assert.ok(component(tree, f.ui.components.BatchProgress)); assert.ok(button(tree, '停止生成建议')); assert.ok(!f.calls.some(([method]) => method === 'applyBatch'));
     component(tree, f.ui.components.InlinePanel).props.onClose(); tree = f.render(); assert.ok(!flatten(tree).some(node => node.type === f.ui.components.InlinePanel)); assert.ok(button(tree, '查看分组建议进度')); assert.ok(!f.calls.some(([method]) => method === 'cancel'));
-    f.setStatus({ batch: { id: 'batch-1', state: 'ready', baseRevision: 0, canApply: true, items: [{ sessionId: 't', status: 'ready', fromGroupId: null, toGroupId: 'new', fromPath: [], toPath: ['物理', '黑洞'], confidence: .95, newGroups: [{ name: '黑洞' }] }, { sessionId: 's', status: 'skipped', reason: 'low-confidence', fromPath: ['量子引力', '协变相空间', '边界荷'], toPath: [] }] } }); await f.ui.refresh(); tree = f.render();
+    f.setStatus({ batch: { id: 'batch-1', state: 'ready', baseRevision: 0, canApply: true, items: [{ sessionId: 't', status: 'ready', fromGroupId: null, toGroupId: 'new', fromPath: [], toPath: ['产品', '组件'], confidence: .95, newGroups: [{ name: '组件' }] }, { sessionId: 's', status: 'skipped', reason: 'low-confidence', fromPath: ['产品设计', '界面规范', '可访问性'], toPath: [] }] } }); await f.ui.refresh(); tree = f.render();
     button(tree, '查看分组建议进度').props.onClick(); const progress = component(f.render(), f.ui.components.BatchProgress), reviewUi = harness(); let review = reviewUi.render('BatchProgress', progress.props);
-    assert.match(text(review), /未分组 → 物理 \/ 黑洞/); assert.match(text(review), /拟新建分组：黑洞/); assert.match(text(review), /置信度不足/); assert.match(text(review), /边界荷 → 保持原分组/);
+    assert.match(text(review), /未分组 → 产品 \/ 组件/); assert.match(text(review), /拟新建分组：组件/); assert.match(text(review), /置信度不足/); assert.match(text(review), /可访问性 → 保持原分组/);
     assert.equal(button(review, '确认应用分组建议').props.disabled, false); assert.ok(!f.calls.some(([method]) => method === 'applyBatch'));
     button(review, '确认应用分组建议').props.onClick(); await settle(); assert.deepEqual(f.calls.find(([method]) => method === 'applyBatch')[1], { workspaceId: 'w', batchId: 'batch-1', confirmed: true, expectedRevision: 0 });
     review = reviewUi.render('BatchProgress', component(f.render(), f.ui.components.BatchProgress).props); assert.match(text(review), /已应用/); assert.ok(!flatten(review).some(node => node.props?.['data-smart-action'] === '确认应用分组建议'));
@@ -651,13 +651,13 @@ test('progress directly stops generation, cancelled drafts retain only server-ap
 test('group commands and forms stay immediately below their target row in document flow', async () => {
   const f = await workspace();
   try {
-    button(f.tree, '分组操作：协变相空间').props.onClick(); let tree = f.render();
+    button(f.tree, '分组操作：界面规范').props.onClick(); let tree = f.render();
     const target = find(tree, node => node.props?.role === 'treeitem' && node.props['aria-level'] === 2);
     assert.equal(target.props.children[0].props.className, 'dsh-sg-folder');
     assert.equal(target.props.children[1].type, f.ui.components.Commands);
     assert.equal(target.props.children[2].props.role, 'group');
     assert.equal(flatten(tree).filter(node => node.type === f.ui.components.Commands).length, 1);
-    assert.equal(button(tree, '分组操作：协变相空间').props['aria-expanded'], true);
+    assert.equal(button(tree, '分组操作：界面规范').props['aria-expanded'], true);
     command(tree, f.ui, '重命名').run(); tree = f.render();
     const renamed = find(tree, node => node.props?.role === 'treeitem' && node.props['aria-level'] === 2);
     assert.equal(renamed.props.children[1].type, f.ui.components.InlinePanel);
@@ -692,7 +692,7 @@ test('preview scope refresh waits for controller busy completion and ignores sta
   pending[0]({ configRevision: 0, sessionIds: ['s'], count: 1, limit: 50 }); await settle();
   props.busy = false; ui.render('BatchPreview', props); ui.effects(); assert.equal(calls.length, 2);
   pending[1]({ configRevision: 0, sessionIds: ['t'], count: 1, limit: 50 }); await settle(); tree = ui.render('BatchPreview', props);
-  assert.deepEqual(selectionChecks(tree, ui).map(node => node.props.label), ['未分组（1）', '选择会话：黑洞热力学']); assert.ok(selectionChecks(tree, ui).every(node => node.props.selected.length === 0)); ui.dispose();
+  assert.deepEqual(selectionChecks(tree, ui).map(node => node.props.label), ['未分组（1）', '选择会话：组件设计参考']); assert.ok(selectionChecks(tree, ui).every(node => node.props.selected.length === 0)); ui.dispose();
 });
 
 test('depth steps are ten pixels and siblings share one offset without accumulated child padding', async () => {
@@ -775,7 +775,7 @@ test('workspace Enable is explicit confirmation without declarations or checkbox
     tree = local.render('AutoGrouping', form.props); assert.equal(button(tree, '启用自动分组').props.disabled, false); assert.ok(!f.calls.some(([method]) => method === 'mutate')); assert.ok(!flatten(tree).some(node => ['input', 'select'].includes(node.type))); assert.ok(!/我同意|承担|会话上下文|模型用量/.test(text(tree))); assert.match(text(tree), /p \/ m/);
     const busyTree = local.render('AutoGrouping', { ...form.props, busy: true }); assert.equal(button(busyTree, '启用自动分组').props.disabled, true); submit(busyTree); assert.ok(!f.calls.some(([method]) => method === 'mutate'));
     tree = local.render('AutoGrouping', form.props); submit(tree); await settle();
-    assert.deepEqual(f.calls.find(([method]) => method === 'mutate')[1], { workspaceId: 'w', configRevision: 0, expectedRevision: 0, operation: { type: 'settings', patch: { enabled: true } } });
+    assert.deepEqual(f.calls.find(([method]) => method === 'mutate')[1], { workspaceId: 'w', autoScope: 'completed-turn-v1', configRevision: 0, expectedRevision: 0, operation: { type: 'settings', patch: { enabled: true } } });
     f.render(); f.ui.effects(); assert.deepEqual(f.actionStates.at(-1), ['w', { canUndo: false, enabled: true }]);
     f.emit({ workspaceId: 'w', action: 'workspace', command: 'auto' }); await settle(); assert.deepEqual(f.calls.filter(([method]) => method === 'mutate').at(-1)[1].operation, { type: 'settings', patch: { enabled: false } });
     assert.ok(!flatten(f.render()).some(node => node.type === f.ui.components.InlinePanel)); assert.ok(!f.calls.some(([method]) => ['models', 'updateGlobalSettings'].includes(method))); local.dispose();
@@ -790,7 +790,7 @@ test('automatic grouping confirmation is permanently stale after route or revisi
     tree = ui.render('AutoGrouping', nextProps); assert.equal(button(tree, '启用自动分组').props.disabled, true); assert.match(text(tree), /配置已更新。/); assert.match(text(tree), /p \/ m/); submit(tree); ui.effects(); tree = ui.render('AutoGrouping', nextProps); assert.equal(button(tree, '启用自动分组').props.disabled, true); submit(tree); assert.deepEqual(calls, []);
     tree = ui.render('AutoGrouping', props); assert.equal(button(tree, '启用自动分组').props.disabled, true); submit(tree); assert.deepEqual(calls, []); ui.dispose();
     const reopened = harness(); tree = reopened.render('AutoGrouping', nextProps); assert.equal(button(tree, '启用自动分组').props.disabled, false); assert.ok(!text(tree).includes('重新打开后确认')); submit(tree); await settle();
-    assert.deepEqual(calls, [['mutate', { operation: { type: 'settings', patch: { enabled: true } }, configRevision: nextProps.configRevision }]]); reopened.dispose();
+    assert.deepEqual(calls, [['mutate', { operation: { type: 'settings', patch: { enabled: true } }, autoScope: 'completed-turn-v1', configRevision: nextProps.configRevision }]]); reopened.dispose();
   }
 });
 
@@ -817,9 +817,9 @@ test('undo availability requires latest revision and unchanged effective global 
 test('native folder glyphs reuse one hover-swapped slot and locks never use an available native Tooltip', async () => {
   const primitives = { IconFolderCloseRegular: () => null, IconFolderOpenRegular: () => null, IconTriangleRightFillRegular: () => null, Tooltip() { throw new Error('No native Tooltip'); } }, f = await workspace(undefined, undefined, true, {}, primitives);
   try {
-    let tree = f.render(), toggle = button(tree, '折叠分组：量子引力'); assert.ok(component(toggle, primitives.IconFolderOpenRegular)); const triangle = component(toggle, primitives.IconTriangleRightFillRegular); assert.equal(triangle.props['data-expanded'], undefined); assert.equal(triangle.props.className, 'dsh-sg-chevron dsh-sg-chevron-expanded'); assert.ok(!flatten(toggle).some(node => node.type === 'svg'));
+    let tree = f.render(), toggle = button(tree, '折叠分组：产品设计'); assert.ok(component(toggle, primitives.IconFolderOpenRegular)); const triangle = component(toggle, primitives.IconTriangleRightFillRegular); assert.equal(triangle.props['data-expanded'], undefined); assert.equal(triangle.props.className, 'dsh-sg-chevron dsh-sg-chevron-expanded'); assert.ok(!flatten(toggle).some(node => node.type === 'svg'));
     assert.ok(!flatten(tree).some(node => node.type === primitives.Tooltip)); const lock = button(tree, '解锁分组名称和位置'); assert.equal(lock.props.type, 'button'); assert.equal(lock.props.title, undefined); assert.ok(lock.props.className.includes('dsh-sg-hover-action'));
-    toggle.props.onClick(); tree = f.render(); toggle = button(tree, '展开分组：量子引力'); assert.ok(component(toggle, primitives.IconFolderCloseRegular)); assert.equal(component(toggle, primitives.IconTriangleRightFillRegular).props.className, 'dsh-sg-chevron');
+    toggle.props.onClick(); tree = f.render(); toggle = button(tree, '展开分组：产品设计'); assert.ok(component(toggle, primitives.IconFolderCloseRegular)); assert.equal(component(toggle, primitives.IconTriangleRightFillRegular).props.className, 'dsh-sg-chevron');
     assert.match(SMART_GROUPS_CSS, /\.dsh-sg-glyph-slot\{width:16px;height:20px/); assert.match(SMART_GROUPS_CSS, /\.dsh-sg-folder:hover \.dsh-sg-folder-glyph\{display:none/); assert.match(SMART_GROUPS_CSS, /\.dsh-sg-folder:hover \.dsh-sg-chevron-slot\{display:inline-flex/); assert.match(SMART_GROUPS_CSS, /prefers-reduced-motion:reduce/);
   } finally { f.ui.dispose(); }
 });
@@ -829,7 +829,7 @@ test('row lock icons toggle both domains and blank ungrouped sessions directly w
     let document = documentFixture(); const nodes = nodesFixture(), group = target === 'a';
     if (target === 'blank') { nodes.push({ id: 'blank', blank: true }); document.assignments.blank = { groupId: null, manualLock: true }; }
     const f = await workspace(document, nodes, true); let stopped = 0; const event = { stopPropagation() { stopped++; } }, subject = group ? '分组名称和位置' : '会话分组';
-    const row = tree => find(tree, node => group ? node.props?.className === 'dsh-sg-folder' && flatten(node).some(child => child.props?.['aria-label'] === '折叠分组：量子引力') : node.props?.className === 'dsh-sg-session' && nativeRows(node).includes(target));
+    const row = tree => find(tree, node => group ? node.props?.className === 'dsh-sg-folder' && flatten(node).some(child => child.props?.['aria-label'] === '折叠分组：产品设计') : node.props?.className === 'dsh-sg-session' && nativeRows(node).includes(target));
     try {
       let tree = f.render(), control = button(row(tree), `解锁${subject}`); assert.equal(control.props['aria-pressed'], true); assert.ok(control.props.className.includes('dsh-sg-hover-action')); assert.equal(control.props.disabled, false); control.props.onClick(event);
       tree = f.render(); control = button(row(tree), `解锁${subject}`); assert.equal(control.props.disabled, true); control.props.onClick(event); await settle();
@@ -868,20 +868,20 @@ test('native group creation is scoped, duplicate-safe, available at depth three,
   const document = documentFixture(), f = await workspace(document, nodesFixture(), true), creates = []; let finish;
   f.api.createInGroup = (workspaceId, groupId) => { creates.push([workspaceId, groupId]); return new Promise(resolve => { finish = resolve; }); };
   try {
-    let tree = f.render(); button(tree, '折叠分组：边界荷').props.onClick(); tree = f.render();
-    const create = button(tree, '在“边界荷”中新建会话'); assert.equal(create.props.disabled, false); assert.equal(flatten(create).find(node => node.type === 'svg').props.viewBox, '0 0 24 24');
+    let tree = f.render(); button(tree, '折叠分组：可访问性').props.onClick(); tree = f.render();
+    const create = button(tree, '在“可访问性”中新建会话'); assert.equal(create.props.disabled, false); assert.equal(flatten(create).find(node => node.type === 'svg').props.viewBox, '0 0 24 24');
     create.props.onClick(); create.props.onClick(); tree = f.render(); assert.deepEqual(creates, [['w', 'c']]);
-    assert.equal(button(tree, '在“边界荷”中新建会话').props['aria-busy'], true); assert.equal(button(tree, '在“量子引力”中新建会话').props.disabled, true); assert.equal(button(tree, '分组操作：量子引力').props.disabled, true);
+    assert.equal(button(tree, '在“可访问性”中新建会话').props['aria-busy'], true); assert.equal(button(tree, '在“产品设计”中新建会话').props.disabled, true); assert.equal(button(tree, '分组操作：产品设计').props.disabled, true);
     const pendingLocks = flatten(tree).filter(node => node.type === 'button' && node.props.className?.startsWith('dsh-sg-lock-button')); assert.ok(pendingLocks.length > 0 && pendingLocks.every(node => node.props.disabled));
     assert.deepEqual(new Set(pendingLocks.map(node => node.props['aria-pressed'])), new Set([true, false]));
     for (const lock of pendingLocks) { assert.ok(lock.props.className.includes('dsh-sg-hover-action')); lock.props.onClick({ stopPropagation() {} }); }
     assert.ok(!f.calls.some(([method]) => method === 'mutate'));
-    button(tree, '折叠分组：量子引力').props.onClick(); f.render(); f.ui.effects();
+    button(tree, '折叠分组：产品设计').props.onClick(); f.render(); f.ui.effects();
     f.props.nodes.push({ id: 'exact-fresh-session', title: '新会话', blank: true }); f.setDocument({ ...document, revision: 1, assignments: { ...document.assignments, 'exact-fresh-session': { groupId: 'c', manualLock: true } } });
     finish({ sessionId: 'exact-fresh-session' }); await settle(); tree = f.render(); f.ui.effects(); tree = f.render();
-    assert.ok(button(tree, '折叠分组：量子引力')); assert.ok(button(tree, '折叠分组：协变相空间')); assert.ok(button(tree, '折叠分组：边界荷')); assert.ok(nativeRows(tree).includes('exact-fresh-session'));
+    assert.ok(button(tree, '折叠分组：产品设计')); assert.ok(button(tree, '折叠分组：界面规范')); assert.ok(button(tree, '折叠分组：可访问性')); assert.ok(nativeRows(tree).includes('exact-fresh-session'));
     const createdRow = find(tree, node => node.props?.className === 'dsh-sg-session' && nativeRows(node).includes('exact-fresh-session')); assert.ok(find(createdRow, node => node.props?.['aria-label'] === '解锁会话分组')); assert.ok(!flatten(createdRow).some(node => node.type === 'input'));
-    assert.equal(f.props.currentId, 's', 'creation must not infer or mutate current-session identity'); assert.equal(button(tree, '在“边界荷”中新建会话').props.disabled, false);
+    assert.equal(f.props.currentId, 's', 'creation must not infer or mutate current-session identity'); assert.equal(button(tree, '在“可访问性”中新建会话').props.disabled, false);
     assert.ok(f.calls.filter(([method]) => method === 'snapshot').length >= 2); assert.ok(!f.calls.some(([method]) => ['mutate', 'classify', 'applyBatch'].includes(method)));
   } finally { f.ui.dispose(); }
 });
@@ -890,11 +890,11 @@ test('native creation partial failure is visible and never silently retried or d
   const f = await workspace(documentFixture(), nodesFixture(), true); let creates = 0;
   f.api.createInGroup = async () => { creates++; const error = new Error('revision-conflict'); error.code = 'revision-conflict'; error.createdSessionId = 'created-orphan'; throw error; };
   try {
-    button(f.render(), '在“量子引力”中新建会话').props.onClick(); await settle(); const tree = f.render(); assert.equal(creates, 1); assert.match(text(tree), /会话已创建，分组结果待核对/); assert.equal(button(tree, '在“量子引力”中新建会话').props.disabled, false);
+    button(f.render(), '在“产品设计”中新建会话').props.onClick(); await settle(); const tree = f.render(); assert.equal(creates, 1); assert.match(text(tree), /会话已创建，分组结果待核对/); assert.equal(button(tree, '在“产品设计”中新建会话').props.disabled, false);
     button(tree, '刷新').props.onClick(); await settle(); assert.equal(creates, 1); assert.ok(!f.calls.some(([method]) => ['mutate', 'classify', 'delete'].includes(method)));
   } finally { f.ui.dispose(); }
   const noBridge = await workspace();
-  try { assert.equal(button(noBridge.tree, '在“量子引力”中新建会话').props.disabled, true); assert.ok(!flatten(noBridge.tree).some(node => /在“未分组”中新建会话/.test(node.props?.['aria-label'] || ''))); } finally { noBridge.ui.dispose(); }
+  try { assert.equal(button(noBridge.tree, '在“产品设计”中新建会话').props.disabled, true); assert.ok(!flatten(noBridge.tree).some(node => /在“未分组”中新建会话/.test(node.props?.['aria-label'] || ''))); } finally { noBridge.ui.dispose(); }
 });
 
 test('created-and-grouped session remains visible when native opening fails', async () => {
@@ -905,7 +905,7 @@ test('created-and-grouped session remains visible when native opening fails', as
     const error = new Error('open failed'); error.code = 'created-session-open-failed'; error.createdSessionId = 'created-not-opened'; throw error;
   };
   try {
-    button(f.render(), '在“量子引力”中新建会话').props.onClick(); await settle(); const tree = f.render(); assert.equal(creates, 1); assert.match(text(tree), /已创建并移入分组，但未能打开/); assert.ok(button(tree, '折叠分组：量子引力')); assert.ok(nativeRows(tree).includes('created-not-opened'));
+    button(f.render(), '在“产品设计”中新建会话').props.onClick(); await settle(); const tree = f.render(); assert.equal(creates, 1); assert.match(text(tree), /已创建并移入分组，但未能打开/); assert.ok(button(tree, '折叠分组：产品设计')); assert.ok(nativeRows(tree).includes('created-not-opened'));
     assert.ok(!f.calls.some(([method]) => method === 'mutate'));
   } finally { f.ui.dispose(); }
 });
@@ -927,19 +927,17 @@ test('stale review restarts through explicit discard then fresh selection with n
   } finally { f.ui.dispose(); }
 });
 
-test('privacy skip feedback appears only when the Host encountered restricted candidates',()=>{
-  for (const count of [undefined,0,3]) {
-    const ui=harness(),document=documentFixture();
-    const tree=ui.render('BatchPreview',{document,nodes:nodesFixture(),preview:{configRevision:0,sessionIds:[],count:0,limit:50,privacySkipped:count},controller:{},busy:false,onClose(){}});
-    assert.equal(text(tree).includes('已按记忆权限跳过 3 个'),count===3);ui.dispose();
-  }
+test('manual preview shows the selected count and the model input scope',()=>{
+  const ui=harness(),document=documentFixture();
+  const tree=ui.render('BatchPreview',{document,nodes:nodesFixture(),preview:{configRevision:0,sessionIds:[],count:0,limit:50},controller:{},busy:false,onClose(){}});
+  assert.match(text(tree),/可选 0 个会话 · 已选择 0 个/);assert.match(text(tree),/发送选中会话的对话摘录和分组信息/);ui.dispose();
 });
 
 for (const phase of ['before-start','new-scope']) test(`failed ${phase} cannot replay or strand a preview; explicit retry clears selection`,async()=>{
   const ui=harness(),document=documentFixture(),calls=[];Object.assign(document.settings,{provider:'p',model:'m'});
   const preview={configRevision:0,previewId:'initial',sessionIds:['t'],count:1,limit:1};
   const props={document,nodes:nodesFixture(),preview,controller:{async execute(method,payload){
-    calls.push([method,payload]);if(calls.length===1)throw Error('privacy-changed');
+    calls.push([method,payload]);if(calls.length===1)throw Error('source-changed');
     return method==='preview'?{...preview,previewId:'fresh'}:{queued:1};
   }},busy:false,onClose(){}};
   const render=()=>{const tree=ui.render('BatchPreview',props);ui.effects();return tree;};
@@ -954,10 +952,10 @@ for (const phase of ['before-start','new-scope']) test(`failed ${phase} cannot r
   assert.equal(calls[2][0],'classify');assert.equal(calls[2][1].previewId,'fresh');assert.equal(calls.length,3);ui.dispose();
 });
 
-test('normal private skips are not generic errors in Activity',()=>{
+test('ineligible sessions are not generic errors in Activity',()=>{
   const ui=harness();
-  const tree=ui.render('Activity',{status:{items:[{status:'skipped',reason:'privacy-off'}]}});
-  assert.match(text(tree),/已跳过 · 记忆权限未开启或不可用/);assert.doesNotMatch(text(tree),/操作未完成/);ui.dispose();
+  const tree=ui.render('Activity',{status:{items:[{status:'skipped',reason:'ineligible'}]}});
+  assert.match(text(tree),/已跳过 · 会话暂不可整理/);assert.doesNotMatch(text(tree),/操作未完成/);ui.dispose();
 });
 
 test('Settings distinguishes a failed model catalog from an empty or unselected model',()=>{

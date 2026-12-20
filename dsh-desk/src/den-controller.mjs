@@ -97,7 +97,7 @@ export function denScrollLeft({ current, viewportLeft, viewportWidth, paneLeft, 
   return Math.max(0, Math.min(limit, current + delta))
 }
 
-export function createDenActions({ store, workspace, deskPrefs, terminalRuntime, fileRuntime, fileCoordinator = fileRuntime && createDenFileCoordinator({ runtime: fileRuntime }), sessionList, workspaceList, uiWorkspace, layout, storage, readBoundSession, readBoundInput, createWorkspaceSession, selectSessionPreset }) {
+export function createDenActions({ store, workspace, deskPrefs, terminalRuntime, fileRuntime, fileCoordinator = fileRuntime && createDenFileCoordinator({ runtime: fileRuntime }), sessionList, workspaceList, uiWorkspace, layout, storage, readBoundSession, readBoundInput, createWorkspaceSession, selectSessionPreset, requestComposer }) {
   const read = store.getSnapshot
   const modal = createDenSignal(null)
   const notice = createDenSignal(null)
@@ -148,7 +148,7 @@ export function createDenActions({ store, workspace, deskPrefs, terminalRuntime,
     const index = desk?.boards.findIndex(item => item.id === desk.activeBoardId) ?? -1
     return old?.id ?? store.insertBoard(deskId, { kind: 'session', sessionId }, index < 0 ? undefined : index + 1)
   }
-  const focus = (id, { pan = true, requestPin = true, host = true, immediate = false } = {}) => {
+  const focus = (id, { pan = true, requestPin = true, host = true, immediate = false, composer = false } = {}) => {
     const location = denLocate(read(), id)
     if (!location) return false
     const { desk, board } = location
@@ -158,6 +158,7 @@ export function createDenActions({ store, workspace, deskPrefs, terminalRuntime,
       store.focusBoard(id)
       if (denActive(read()).board?.id !== id) return false
     }
+    if (composer && board.kind === 'session' && inMain()) requestComposer?.(id, board.sessionId)
     if (pan) requestReveal(id, immediate || active.desk?.id !== desk.id)
     if (board.kind === 'session' && host) rememberHost(board.sessionId, id)
     if (board.kind === 'web' && requestPin && inMain()) requestSheet(board.id, board.sheetId)
@@ -180,8 +181,7 @@ export function createDenActions({ store, workspace, deskPrefs, terminalRuntime,
     const boardId = locateOrInsert(id, deskId)
     if (!boardId) return false
     ensureMain()
-    focus(boardId, { host })
-    return true
+    return focus(boardId, { host, composer: true })
   }
   const coreIds = new Set()
   let terminalBoards = []
@@ -430,7 +430,7 @@ export function createDenActions({ store, workspace, deskPrefs, terminalRuntime,
       if (!inMain()) return
       const { desk, index } = denActive(read())
       const n = desk?.boards.length ?? 0
-      if (n) focus(desk.boards[(Math.max(index, 0) + delta + n) % n].id)
+      if (n) focus(desk.boards[(Math.max(index, 0) + delta + n) % n].id, { composer: true })
     },
     reorderFocused(delta) {
       const { board, desk, index } = denActive(read())
@@ -537,7 +537,8 @@ export function createDenActions({ store, workspace, deskPrefs, terminalRuntime,
       if (!draftSafe()) return false
       const operation = beginBlankChange(boardId, sessionId)
       if (!operation) return false
-      const valid = () => operation.valid() && draftSafe()
+      let selection
+      const valid = () => !selection?.aborted && operation.valid() && draftSafe()
       try {
         const pick = id => workspaceList.getSnapshot().items?.find(item => item.workspaceId === id)
         const workspace = pick(workspaceId)
@@ -554,6 +555,7 @@ export function createDenActions({ store, workspace, deskPrefs, terminalRuntime,
         })
         const fresh = () => createWorkspaceSession?.({ workspaceId, ...options })
         const needFresh = reusable && locateSession(reusable)
+        selection = layout.beginNavigation?.()
         let next = await (needFresh ? fresh() : uiWorkspace.connectWorkspace(workspaceId, options))
         if (!valid() || !pick(workspaceId)) return false
         // The destination might have opened in the meantime. Never steal it.
@@ -568,10 +570,11 @@ export function createDenActions({ store, workspace, deskPrefs, terminalRuntime,
         store.reconcile(status())
         if (!valid()) return false
         if (!store.replaceSessionBoard(boardId, sessionId, next)) { commandError(); return false }
+        requestComposer?.(boardId, next)
         rememberHost(next, boardId)
         return true
       } catch {
-        if (operation.valid()) commandError()
+        if (valid()) commandError()
         return false
       } finally { operation.done() }
     },
@@ -580,9 +583,12 @@ export function createDenActions({ store, workspace, deskPrefs, terminalRuntime,
       const operation = beginBlankChange(boardId, sessionId)
       if (!operation) return false
       try {
-        if (sessionList.getSnapshot().byId[sessionId]?.projectionValues?.agentPreset === presetId) return true
+        const values = sessionList.getSnapshot().byId[sessionId]?.projectionValues
+        if (values?.agentPreset === presetId) return true
+        if (values?.agentPresetSelectable === false) return false
+        // A successful RPC returns the preset actually committed by the Host.
         const result = await selectSessionPreset(sessionId, presetId)
-        if (result?.ok === true) return operation.valid()
+        if (result?.ok === true && result.value === presetId) return operation.valid()
         if (operation.valid()) commandError()
         return false
       } catch {
@@ -596,10 +602,12 @@ export function createDenActions({ store, workspace, deskPrefs, terminalRuntime,
       const sessionId = hostSelected()
       if (disposed || !inMain() || !desk || (expectedLauncher && priorModal !== expectedLauncher)) return false
       const epoch = ++launchEpoch
+      // A native Workspace request can supersede us before either catalog changes.
+      const selection = layout.beginNavigation?.()
       let stale = false
       const ownsView = () => {
         const now = denActive(read())
-        return !disposed && launchEpoch === epoch && inMain() && modal.getSnapshot() === priorModal
+        return !disposed && !selection?.aborted && launchEpoch === epoch && inMain() && modal.getSnapshot() === priorModal
           && now.desk?.id === desk.id && now.board?.id === board?.id && hostSelected() === sessionId
       }
       const observe = () => { if (!ownsView()) stale = true }
@@ -689,7 +697,7 @@ export function createDenActions({ store, workspace, deskPrefs, terminalRuntime,
     },
   }
   try {
-    unsubscribe.push(sessionList.subscribe(queueHostSync))
+    unsubscribe.push(sessionList.subscribe(navigation.onSessionChange))
     unsubscribe.push(workspaceList.subscribe(queueHostSync))
     unsubscribe.push(store.subscribe(synchronizeRecords))
     unsubscribe.push(layout.panelInfo.subscribe(() => {

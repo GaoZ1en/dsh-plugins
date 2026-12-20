@@ -24,6 +24,30 @@ export function denPdfBytes(source) {
   return new Uint8Array(value)
 }
 
+// Only the trusted, version-bound local reader supplies ranges. PDF.js sees
+// bytes, never a file path, a URL or the Desktop bridge.
+export function denPdfSource(engine, source, fail) {
+  if (typeof source?.readRange !== 'function') {
+    const data = denPdfBytes(source)
+    if (!data) throw Error('Invalid PDF bytes')
+    return { data }
+  }
+  const life = new AbortController()
+  const range = new engine.PDFDataRangeTransport(source.byteLength, source.initial.slice(), true)
+  range.abort = () => life.abort()
+  range.requestDataRange = (begin, end) => {
+    if (life.signal.aborted) return
+    void source.readRange(begin, end, life.signal).then(bytes => {
+      if (!life.signal.aborted) range.onDataRange(begin, bytes)
+    }).catch(error => {
+      if (life.signal.aborted) return
+      life.abort()
+      fail(error)
+    })
+  }
+  return { range, rangeChunkSize: source.initial.length, disableRange: false }
+}
+
 class DenPdfOfflineBinaryFactory {
   fetch() { return Promise.reject(new Error('PDF optional external resources are disabled')) }
 }

@@ -1,13 +1,13 @@
 {
   "name": "@koishi/dsh-smart-session-groups",
-  "version": "0.3.0-rc.9.public.1",
+  "version": "0.3.0-rc.11.public.1",
   "private": true,
   "type": "module",
   "description": "Three-level workspace session groups with optional AI classification and durable manual overrides.",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "engines": {
     "node": ">=22.19.0",
-    "dsh": "0.2.2-rc.1 || 0.2.2-rc.3 || 0.2.2-rc.5"
+    "dsh": "0.3.0-rc.1"
   },
   "exports": {
     ".": "./src/index.js",
@@ -47,6 +47,7 @@
         "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-session-status",
         "@deepseek-ai/dsh-client-ui-sidebar",
         "@deepseek-ai/dsh-client-ui-context-menu",
         "@deepseek-ai/dsh-client-ui-workspace"
@@ -65,20 +66,20 @@
     "zod": "4.6.7"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0",
-    "@deepseek-ai/dsh-storage-domain": "0.2.2-rc.1 || 0.2.2-rc.3 || 0.2.2-rc.5"
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.1"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/cordis-plugin-loader": "1.1.0",
-    "@deepseek-ai/dsh-client-connection": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-client-ui-workspace": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-storage": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-storage-domain": "0.2.2-rc.1",
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/cordis-plugin-loader": "1.2.0",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-workspace": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-storage": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.1",
     "acorn": "8.17.0",
     "playwright": "1.61.1",
-    "react": "18.3.1",
-    "react-dom": "18.3.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "yaml": "2.8.4"
   },
   "repository": {

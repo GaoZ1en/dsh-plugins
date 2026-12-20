@@ -32,9 +32,10 @@ test('explicit summarizer and exact model policy override follow the current rou
   assert.equal(r.provider, 'summary-p'); assert.equal(r.model, 'summary-m'); assert.equal(r.maxTokens, 8192);
   assert.throws(() => buildSummaryRequest({ messages: [] }, agent({ provider: 'p', model: 'm' }), { ...base, maxTokens: 0 }), /budget/);
 });
-test('single-field route override falls back only the omitted field', () => {
-  const r = buildSummaryRequest({ messages: [] }, agent({ provider: 'p', model: 'm' }), { ...base, summarizationModel: 'other' });
-  assert.equal(r.provider, 'p'); assert.equal(r.model, 'other');
+test('partial summary routes are rejected instead of mixing providers', () => {
+  for (const key of ['summarizationModel', 'summarizationProvider']) {
+    assert.throws(() => buildSummaryRequest({ messages: [] }, agent({ provider: 'p', model: 'm' }), { ...base, [key]: 'other' }), /together/);
+  }
 });
 
 test('stream collection requires a real finish chunk and preserves usage', async () => {
@@ -112,4 +113,3 @@ test('UTF-16 limits never truncate an emoji, formula, or incomplete summary', ()
   assert.throws(() => finalizeCheckpoint({ summary: [{ type: 'reasoning', text: 'private' }] }, footer), /text summary/);
   assert.throws(() => finalizeCheckpoint({ summary: [{ type: 'text', text: '  ' }] }, footer), /no text/);
 });
-

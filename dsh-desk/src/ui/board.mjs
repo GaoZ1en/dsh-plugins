@@ -1,5 +1,5 @@
 import { denActiveFileSheet } from '../den-state.mjs'
-import { denNativeSessionMenu, denShouldFocusPane, denToolsExpansion, denSetBoardTools, denSetSessionTools } from '../den-tools.mjs'
+import { denNativeSessionMenu, denShouldFocusPane, denToolsExpansion, denSetBoardTools } from '../den-tools.mjs'
 import { absentSignal, createDenSignalHook } from './signal.mjs'
 
 const TOOLS_VIEW = 'koishi.den.tools'
@@ -10,7 +10,7 @@ export function createBoardView(React, deps, { button, icon, icons, glyph, PaneB
   const useSignal = createDenSignalHook(React)
 
   return memo(function Pane({ board, title, webTabs, width, metrics, active, onDesk, visible, warmed, stripRef, overlayMeasure, t,
-    SessionProvider, renderSlot, renderFactorySlot, register, rail, railOrder, badges, toolsHosting, anchoredTools, useSessionAccess,
+    SessionProvider, renderSlot, renderFactorySlot, register, rail, railOrder, presetName, directCount, toolsHosting, useSessionAccess, useTheme,
     sessionSummary, sessionConfirmed, catalogError, mainSessionId, archived }) {
     const [delta, setDelta] = useState(null)
     const [settled, setSettled] = useState(false)
@@ -71,17 +71,12 @@ export function createBoardView(React, deps, { button, icon, icons, glyph, PaneB
     const expanded = useSignal(expansion ?? absentSignal)
     const embeddedTools = expansion !== null && typeof expanded === 'boolean'
     const toolsActive = embeddedTools && active && !bodyHidden
-    const anchored = !toolsHosting && active && !bodyHidden && Boolean(sessionId && anchoredTools?.sessionId === sessionId)
-    const canShowTools = embeddedTools || anchored
-    const toolsOpen = anchored ? anchoredTools.expanded : toolsActive && expanded
+    const toolsOpen = toolsActive && expanded
     const selectView = id => {
       if (!onDesk || !actions.inMain()) return
-      if (canShowTools) {
+      if (embeddedTools) {
         try {
-          const open = id === TOOLS_VIEW
-          if (anchored) {
-            if (!denSetSessionTools(deps.rightbar, sessionId, open)) return
-          } else if (!denSetBoardTools(store, deps.toolsHosting, toolsHosting, board.id, sessionId, open)) return
+          if (!denSetBoardTools(store, deps.toolsHosting, toolsHosting, board.id, sessionId, id === TOOLS_VIEW)) return
         } catch { actions.reportError(); return }
       }
       if (id !== TOOLS_VIEW) setChosen(id)
@@ -94,46 +89,52 @@ export function createBoardView(React, deps, { button, icon, icons, glyph, PaneB
       h(WebBoard, { board, stripRef, t, visible: onDesk && !fileSheet, selected: active, onFocus: focusOnContent }))) : null
     let body = null
     if ((warmed || active) && board.kind === 'terminal') body = TerminalBody
-      ? h(TerminalBody, { board, visible: onDesk && visible, language: locale(), onRetryTerminal: actions.retryTerminal, onOpenLink: actions.openTerminalLink, onRemoveTerminal: actions.removeUnavailableTerminal })
+      ? h(TerminalBody, { board, useTheme, visible: onDesk && visible, language: locale(), onRetryTerminal: actions.retryTerminal, onOpenLink: actions.openTerminalLink, onRemoveTerminal: actions.removeUnavailableTerminal })
       : h('div', { className: 'kden-empty', role: 'alert' }, t('terminalUnavailable'),
         button(t('removeTerminalBoard'), t('removeTerminalBoard'), () => actions.removeUnavailableTerminal(board.id)))
     const menuProps = sessionConfirmed && denNativeSessionMenu(board, sessionSummary, onDesk, t('sessionMore'))
     const sessionMenu = menuProps ? renderFactorySlot?.('contextMenu.button', menuProps) : null
     if (board.kind === 'session' && (warmed || active)) body = !sessionConfirmed
       ? h('div', { className: 'kden-empty', role: 'status' }, t(catalogError ? 'sessionUnavailable' : 'loading'))
-      : h(SessionBoard, { SessionProvider, renderSlot, renderFactorySlot, t, view,
+      : h(SessionBoard, { SessionProvider, renderSlot, renderFactorySlot, t, view, useTheme,
         embeddedTools, toolsActive, toolsOpen,
         headerTarget: onDesk && (visible || active) ? headerTarget : null, boardWidth,
         showOverlay: active && onDesk && visible && !toolsOpen, area, stripRef, overlayMeasure,
         pane: { boardId: board.id, sessionId: board.sessionId, summary: sessionSummary, focused: active && onDesk, archived, mainSessionId,
-          canInteract: !bodyHidden && !toolsOpen && !fileSheet, presetName: badges?.presetName } })
-    const focusPane = event => { if (denShouldFocusPane(event)) focusOnContent() }
+          canInteract: !bodyHidden && !toolsOpen && !fileSheet, presetName } })
+    const focusPane = event => {
+      // A closing picker can return focus to the old board before the target
+      // is visible. Pointer/keyboard interaction cancels the request first.
+      if (event.type === 'focus' && deps.composerFocus?.pending()) return
+      if (denShouldFocusPane(event)) focusOnContent()
+    }
     const fileBody = fileSheet && FileView ? h(PaneBoundary, { t, key: fileSheet.id },
       h(FileView, { board: { id: fileSheet.id, kind: 'file', file: fileSheet.file },
         ownerBoardId: board.id, visible: onDesk && (visible || active), t, useSessionAccess,
         render: ({ controls, body: content }) => h(React.Fragment, null,
           fileHeadTarget ? createPortal(controls, fileHeadTarget) : null, content),
       })) : null
+    // Only the host's single current chat can keep its layout on a return
+    // trip to the reader. Other warmed chats remain display:none.
+    const parked = !onDesk && sessionId && sessionId === mainSessionId && warmed
     return h('section', { className: 'kden-board', ref: putRef, hidden: !onDesk,
-      'data-den-drop-session': sessionId ?? undefined,
-      'data-den-drop-paused': sessionId && (bodyHidden || toolsOpen || fileSheet || view !== 'chat') ? '' : undefined,
-      'data-den-tools-owner': anchored || undefined,
+      'data-den-parked': parked ? '' : undefined, inert: parked || undefined,
       'data-current': active, 'data-board-id': board.id, 'aria-label': title, style: { order: railOrder, '--kden-board-w': `${boardWidth}px` },
       onPointerDownCapture: focusPane, onFocusCapture: focusPane },
       h('header', { className: 'kden-board-head' },
         h('span', { className: 'kden-board-kind', title: t(displayedKind) }, icon(icons[displayedKind], 14)),
-        button(title, title, () => actions.focus(board.id), { ...rail.handleTitle(board.id), className: 'kden-btn kden-board-title', 'aria-current': active || undefined }),
-        badges?.presetName || badges?.directCount ? h('span', { className: 'kden-board-meta' },
-          badges.presetName ? h('span', { className: 'kden-preset-name', title: t('preset') + ': ' + badges.presetName }, badges.presetName) : null,
-          badges.directCount ? h('span', null, badges.directCount + t(badges.directCount === 1 ? 'subagentOne' : 'subagentMany')) : null) : null,
+        button(title, title, () => actions.focus(board.id, { composer: true }), { ...rail.handleTitle(board.id), className: 'kden-btn kden-board-title', 'aria-current': active || undefined }),
+        presetName || directCount ? h('span', { className: 'kden-board-meta' },
+          presetName ? h('span', { className: 'kden-preset-name', title: t('preset') + ': ' + presetName }, presetName) : null,
+          directCount ? h('span', null, directCount + t(directCount === 1 ? 'subagentOne' : 'subagentMany')) : null) : null,
         board.kind === 'session' ? h('div', { className: 'kden-head-animations', ref: setHeaderTarget }) : null,
         h('div', { className: 'kden-head-tools' },
           fileSheet ? h('div', { className: 'kden-file-head-target', ref: setFileHeadTarget }) : null, sessionMenu, sheetControls,
           protectedBoard ? h('span', { className: 'kden-pin', role: 'img', 'aria-label': t('pin') }, '◆')
             : glyph('close', t('closeBoard'), () => actions.closeBoard(board.id)))),
-      sessionId && (knownViews.length || canShowTools) ? h(Tabs, {
+      sessionId && (knownViews.length || embeddedTools) ? h(Tabs, {
         variant: 'view', label: t('view'), items: [{ id: 'chat', label: t('chat') }, ...knownViews,
-          ...(canShowTools ? [{ id: TOOLS_VIEW, label: t('tools') }] : [])],
+          ...(embeddedTools ? [{ id: TOOLS_VIEW, label: t('tools') }] : [])],
         selected: toolsOpen ? TOOLS_VIEW : view, onSelect: selectView,
       }) : null,
       h('div', { key: 'body', ref: area, className: 'kden-board-body', inert: bodyHidden || undefined }, webBody, fileBody,

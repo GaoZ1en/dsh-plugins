@@ -17,12 +17,15 @@ async function setup({ values = new Map(), deskPrefs, activePanelId = null, term
   const sessions = createDenSignal(sessionPhase === 'ready' ? catalog('s1') : { phase: sessionPhase, ids: [], byId: {} })
   const workspaces = createDenSignal({ phase: workspacePhase, archivedSessionIds: [] })
   const panel = createDenSignal({ activePanelId })
-  const host = []
+  let navigation
+  const beginNavigation = () => { navigation?.abort(); navigation = new AbortController(); return navigation.signal }
+  const host = [], focusRequests = []
   const actions = createDenActions({ store, workspace, deskPrefs, terminalRuntime, fileRuntime, storage, sessionList: sessions, workspaceList: workspaces,
+    requestComposer: (boardId, sessionId) => focusRequests.push([boardId, sessionId]),
     uiWorkspace: { connectWorkspace, openSession(id) { host.push(id); sessions.set(catalog(id)); panel.set({ activePanelId: null }) } },
-    layout: { panelInfo: panel, selectPanel(id) { panel.set({ activePanelId: id }) } } })
+    layout: { beginNavigation, panelInfo: panel, selectPanel(id) { panel.set({ activePanelId: id }) } } })
   await Promise.resolve()
-  return { store, actions, workspace, workspaces, sessions, panel, catalog, host, done() { actions.dispose(); return workspace.dispose() } }
+  return { store, actions, workspace, workspaces, sessions, panel, catalog, host, focusRequests, beginNavigation, done() { actions.dispose(); return workspace.dispose() } }
 }
 
 for (const catalogName of ['sessions', 'workspaces']) for (const phase of ['loading', 'error']) {
@@ -167,6 +170,37 @@ test('partial controller setup releases all earlier resources even if one unsubs
   }
 })
 
+test('session navigation requests the exact composer, unlike click capture, reflow and catalog updates', async t => {
+  const f = await setup()
+  t.after(f.done)
+  const current = () => denActive(f.store.getSnapshot()).board.id
+  const first = current()
+  assert.deepEqual(f.focusRequests, [])
+  f.actions.routeSession('s2') // Launcher and quick finder
+  const opened = f.actions.reveal.getSnapshot()
+  assert.equal(opened.immediate, false)
+  const second = current()
+  await Promise.resolve()
+  f.actions.moveFocus(-1)
+  assert.deepEqual(f.actions.reveal.getSnapshot(), { ...opened, id: first, seq: opened.seq + 1 })
+  await Promise.resolve()
+  f.actions.moveFocus(1)
+  assert.deepEqual(f.actions.reveal.getSnapshot(), { ...opened, seq: opened.seq + 2 })
+  await Promise.resolve()
+  assert.deepEqual(f.focusRequests, [[second, 's2'], [first, 's1'], [second, 's2']])
+  f.actions.focus(first, { pan: false })
+  f.actions.requestReveal(first, true)
+  await Promise.resolve()
+  f.sessions.set(f.catalog('s1'))
+  await Promise.resolve()
+  assert.equal(f.focusRequests.length, 3)
+  f.sessions.set(f.catalog('s3')) // Sidebar
+  await Promise.resolve()
+  assert.deepEqual(f.focusRequests[3], [current(), 's3'])
+  f.actions.openWeb('https://example.test/')
+  assert.equal(f.focusRequests.length, 4)
+})
+
 test('sidebar navigation focuses a unique Session Board across desks and never reacts to intermediate panel state', async () => {
   const { store, actions, sessions, panel, catalog, done } = await setup()
   const first = denActive(store.getSnapshot()).board
@@ -187,8 +221,70 @@ test('sidebar navigation focuses a unique Session Board across desks and never r
   await done()
 })
 
+test('RC.1 routes projected child Sessions outside primary ids; only archive/removal retires the board', async t => {
+  const f = await setup()
+  t.after(f.done)
+  const catalog = (mainView, selected) => {
+    const list = f.catalog(selected)
+    list.byId.child = { id: 'child', parentId: 's1', origin: 'subagent', retainedBy: { mainView } }
+    list.byId.stale = { id: 'stale', retainedBy: {} }
+    return list
+  }
+  f.sessions.set(catalog(1, 's1')) // mainView retain, before previous release
+  f.sessions.set(catalog(1))
+  await Promise.resolve()
+  const child = denActive(f.store.getSnapshot()).board
+  assert.equal(child.sessionId, 'child')
+  assert.equal(f.actions.hostSelected(), 'child')
+  assert.equal(f.actions.routeSession('stale'), false)
+  f.sessions.set(catalog(0, 's1'))
+  await Promise.resolve()
+  assert.equal(denActive(f.store.getSnapshot()).board.sessionId, 's1')
+  assert.equal(denActive(f.store.getSnapshot()).desk.boards.some(b => b.id === child.id), true)
+  f.sessions.set(catalog(1))
+  await Promise.resolve()
+  assert.equal(denActive(f.store.getSnapshot()).board.id, child.id)
+  f.workspaces.set({ phase: 'ready', archivedSessionIds: ['child'] })
+  await Promise.resolve()
+  assert.equal(denActive(f.store.getSnapshot()).desk.boards.some(b => b.id === child.id), false)
+  assert.deepEqual(f.host, [])
+})
+
+test('RC.1 reopening the same mainView refocuses or restores its board; ordinary updates keep local focus', async t => {
+  const f = await setup()
+  t.after(f.done)
+  const prior = denActive(f.store.getSnapshot()).board.id
+  const pulse = () => {
+    const overlap = f.catalog('s1')
+    overlap.byId.s1.retainedBy.mainView = 2
+    f.sessions.set(overlap)
+    f.sessions.set(f.catalog('s1'))
+  }
+  const web = f.actions.openWeb('https://example.test/')
+  f.sessions.set(f.catalog('s1'))
+  await Promise.resolve()
+  assert.equal(denActive(f.store.getSnapshot()).board.id, web)
+  pulse()
+  await Promise.resolve()
+  assert.equal(denActive(f.store.getSnapshot()).board.id, prior)
+  assert.ok(f.actions.closeBoard(prior))
+  assert.equal(denActive(f.store.getSnapshot()).board.id, web)
+  f.panel.set({ activePanelId: 'settings' })
+  pulse()
+  await Promise.resolve()
+  assert.equal(denActive(f.store.getSnapshot()).board.id, web)
+  f.panel.set({ activePanelId: null })
+  await Promise.resolve()
+  assert.equal(denActive(f.store.getSnapshot()).board.sessionId, 's1')
+  pulse()
+  f.actions.focus(web)
+  await Promise.resolve()
+  assert.equal(denActive(f.store.getSnapshot()).board.id, web, 'newer explicit local focus wins')
+  assert.deepEqual(f.host, [])
+})
+
 test('a dismissed or superseded Session launch leaves the Host result alive without stealing focus', async t => {
-  for (const change of ['dismiss', 'replace modal', 'panel round trip', 'board round trip', 'native focus', 'failure']) {
+  for (const change of ['dismiss', 'replace modal', 'panel round trip', 'board round trip', 'native focus', 'pending navigation', 'failure']) {
     let finish, fail
     const hostWrites = []
     const f = await setup({ connectWorkspace(id) { hostWrites.push(id); return new Promise((ok, bad) => { finish = ok; fail = bad }) } })
@@ -201,10 +297,12 @@ test('a dismissed or superseded Session launch leaves the Host result alive with
     else if (change === 'panel round trip') { f.panel.set({ activePanelId: 'plugins' }); f.panel.set({ activePanelId: null }) }
     else if (change === 'board round trip') { f.actions.openWeb('https://example.test/'); f.actions.focus(prior) }
     else if (change === 'native focus') f.sessions.set(f.catalog('s3'))
+    else if (change === 'pending navigation') f.beginNavigation()
     else f.actions.dismiss()
     if (change === 'failure') fail(new Error('late rejection'))
     else finish('s2')
     assert.equal(await pending, false, change)
+    assert.equal(f.focusRequests.some(([, id]) => id === 's2'), false)
     assert.deepEqual(hostWrites, ['workspace'])
     assert.equal(f.host.includes('s2'), false)
     assert.ok(!f.store.getSnapshot().desks.flatMap(desk => desk.boards).some(board => board.sessionId === 's2'))
@@ -218,6 +316,7 @@ test('a Session launch whose context stays current routes exactly once', async t
   f.actions.openLauncher()
   assert.equal(await f.actions.createSession('workspace', f.actions.modal.getSnapshot()), true)
   assert.equal(denActive(f.store.getSnapshot()).board.sessionId, 's2')
+  assert.deepEqual(f.focusRequests, [[denActive(f.store.getSnapshot()).board.id, 's2']])
   assert.deepEqual(f.host, ['s2'])
 })
 
@@ -442,11 +541,11 @@ test('toggleFocusedPin delegates to the selected Sheet or focused board; a blank
 test('restoration and Desk selection load only a selected fixed sheet on the visible main panel', async () => {
   const values = new Map([
     ['koishi.web.desks.v1', JSON.stringify({ version: 1, activeDeskId: 'one', desks: [
-      { id: 'one', name: 'One', activeBoardId: 'fixed1', boards: [{ id: 'fixed1', kind: 'web', sheetId: 'shared1', sheets: [{ id: 'shared1', pinId: 'web:example' }] }] },
+      { id: 'one', name: 'One', activeBoardId: 'fixed1', boards: [{ id: 'fixed1', kind: 'web', sheetId: 'shared1', sheets: [{ id: 'shared1', pinId: 'web:chatgpt' }] }] },
       { id: 'two', name: 'Two', activeBoardId: 'fixed2', boards: [{ id: 'fixed2', kind: 'web', sheetId: 'shared2', sheets: [{ id: 'shared2', pinId: 'web:second' }] }] },
     ] })],
     ['koishi.web.pins.v1', JSON.stringify({ version: 1, initialized: true, pinnedPages: [
-      { id: 'web:example', title: 'One', startUrl: 'https://example.test/' },
+      { id: 'web:chatgpt', title: 'One', startUrl: 'https://chatgpt.com/' },
       { id: 'web:second', title: 'Two', startUrl: 'https://example.org/' },
     ] })],
   ])
@@ -457,9 +556,9 @@ test('restoration and Desk selection load only a selected fixed sheet on the vis
   panel.set({ activePanelId: null })
   await Promise.resolve()
   assert.equal(denActive(store.getSnapshot()).board.id, 'fixed1')
-  assert.deepEqual(requested(), ['web:example'])
+  assert.deepEqual(requested(), ['web:chatgpt'])
   assert.equal(actions.switchDeskAt(2), true)
-  assert.deepEqual(requested(), ['web:example', 'web:second'])
+  assert.deepEqual(requested(), ['web:chatgpt', 'web:second'])
   await done()
 })
 

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "聊天 · 科学计算",
+    "description": "限制 Chat 可用工具，默认只保留原有联网工具。可选 Python 绘图（macOS、SageMath 10.9）、独立 Markdown 笔记、Codex 图片与 Mathematica。外部服务可接收数据，Mathematica 执行权限取决于服务器。"
+  }
+}

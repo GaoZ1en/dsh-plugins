@@ -4,7 +4,6 @@ import { denCompileNoteSnippets, denReadNoteDeclarations } from './den-note-engi
 // callback (upstream src/default_snippets.js). Treat it as quoted data. The
 // only translation is to Desk's capped, deterministic identity node.
 const DEN_OBSIDIAN_IDENTITY = "(match) => {\n\t\tconst n = match[1];\n\n\t\tlet arr = [];\n\t\tfor (let j = 0; j < n; j++) {\n\t\t\tarr[j] = [];\n\t\t\tfor (let i = 0; i < n; i++) {\n\t\t\t\tarr[j][i] = (i === j) ? 1 : 0;\n\t\t\t}\n\t\t}\n\n\t\tlet output = arr.map(el => el.join(\" & \")).join(\" \\\\\\\\\\n\");\n\t\toutput = `\\\\begin{pmatrix}\\n${output}\\n\\\\end{pmatrix}`;\n\t\treturn output;\n\t}"
-const DEN_OBSIDIAN_MAX_BYTES = 256 * 1024
 const DEN_OBSIDIAN_MATH_FLAGS = ['autoDelete$', 'autofractionEnabled', 'matrixShortcutsEnabled', 'taboutEnabled', 'taboutExitEquationOnlyOnEOL', 'autoEnlargeBrackets', 'autoEnlargeBracketsSpace', 'colorPairedBracketsEnabled', 'highlightCursorBracketsEnabled', 'highlightDollarEnabled', 'concealEnabled', 'mathPreviewEnabled', 'mathPreviewPositionIsAbove', 'mathPreviewLivePreviewDisplay']
 const DEN_OBSIDIAN_MATH_STRINGS = ['autofractionSymbol', 'autofractionBreakingChars']
 const DEN_OBSIDIAN_MATH_LISTS = ['matrixShortcutsEnvNames', 'matrixShortcutsMacroNames', 'taboutClosingSymbols', 'autoEnlargeBracketsTriggers']
@@ -22,7 +21,7 @@ export function denImportObsidianLatexSuite(source) {
   let converted = 0
   const skipped = []
   const fail = (code, detail = {}) => ({ source: null, math: null, summary: null, error: { code, ...detail } })
-  if (typeof source !== 'string' || source.length > DEN_OBSIDIAN_MAX_BYTES || new TextEncoder().encode(source).length > DEN_OBSIDIAN_MAX_BYTES) return fail('size')
+  if (typeof source !== 'string') return fail('json')
   let data
   try { data = JSON.parse(source.replace(/^\uFEFF/u, '')) } catch { return fail('json') }
   if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.snippets !== 'string'
@@ -66,10 +65,10 @@ export function denImportObsidianLatexSuite(source) {
   for (const key of DEN_OBSIDIAN_MATH_FLAGS) if (typeof data[key] === 'boolean') {
     math[key === 'mathPreviewLivePreviewDisplay' ? 'mathPreviewBelowEditedBlock' : key] = data[key]
   }
-  for (const key of DEN_OBSIDIAN_MATH_STRINGS) if (typeof data[key] === 'string' && data[key].length <= 256 && !/[\u0000\r\n\u007f]/u.test(data[key])) math[key] = data[key]
+  for (const key of DEN_OBSIDIAN_MATH_STRINGS) if (typeof data[key] === 'string' && !/[\u0000\r\n\u007f]/u.test(data[key])) math[key] = data[key]
   for (const key of DEN_OBSIDIAN_MATH_LISTS) {
     const value = typeof data[key] === 'string' ? data[key].split(',').map(part => part.trim()).filter(Boolean) : data[key]
-    if (Array.isArray(value) && value.length <= 64 && value.every(part => typeof part === 'string' && part.length <= 80 && !/[\u0000\r\n\u007f]/u.test(part))) math[key] = value.slice()
+    if (Array.isArray(value) && value.every(part => typeof part === 'string' && !/[\u0000\r\n\u007f]/u.test(part))) math[key] = value.slice()
   }
   return { source: result, math, error: null, summary: { total: config.rules?.length ?? 0, imported: base.rules.length,
     converted: data.snippetsEnabled === false ? 0 : converted, defaults: compiled.rules.filter(row => row.stock).length,

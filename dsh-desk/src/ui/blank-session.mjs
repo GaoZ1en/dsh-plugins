@@ -6,7 +6,7 @@ export function createBlankSessionDock(React, deps, { button, icon, icons }, { B
   const { actions, workspaceList } = deps
   const useSignal = createDenSignalHook(React)
   const codingTools = deps.codingTools ?? { getSnapshot: () => false, subscribe: () => () => {} }
-  const builtInPresetNames = new Map([['standard', 'presetStandardName'], ['ptc', 'presetPtcName'], ['minimal', 'presetMinimalName'], ['cordis', 'presetCordisName']])
+  const builtInPresetNames = new Map([['standard', 'presetStandardName'], ['chat', 'presetChatName'], ['ptc', 'presetPtcName'], ['minimal', 'presetMinimalName'], ['cordis', 'presetCordisName']])
 
   // The global dock outlet also renders in other Conversation occurrences.
   // Only the exact Desk board owning this scope may contribute controls.
@@ -40,7 +40,8 @@ export function createBlankSessionDock(React, deps, { button, icon, icons }, { B
     const options = presets.filter(option => option.broken === undefined && (showCodingTools || option.name !== undefined || (option.id !== 'ptc' && option.id !== 'minimal')))
     const loadForBlank = live && mayListPresets
     useEffect(() => { if (loadForBlank) void deps.readPresets() }, [loadForBlank, sessionId])
-    const canPickPreset = loadForBlank && maySelectPreset && (presetPhase !== 'ready' || options.length > 0)
+    const selectable = useProjection('agentPresetSelectable') ?? pane.summary?.projectionValues?.agentPresetSelectable
+    const canPickPreset = loadForBlank && maySelectPreset && selectable !== false && (presetPhase !== 'ready' || options.length > 0)
     const menuId = React.useId()
     const [request, setRequest] = useState(null)
     const [directoryRequest, setDirectoryRequest] = useState(null)

@@ -1,4 +1,5 @@
 import { FRAME_STYLE } from './chrome.mjs'
+import { registerObservatory } from './observatory.mjs'
 import { installPalette } from './palette.mjs'
 import { REASONING_STYLE, registerReasoning } from './reasoning.mjs'
 
@@ -15,7 +16,7 @@ function whileEnabled(prefs, key, install) {
   return () => { stop(); release?.() }
 }
 
-export function registerDeskAppearance(ctx, React, prefs) {
+export function registerDeskAppearance(ctx, React, prefs, observatory) {
   const { slots } = ctx
   const AppearanceStyle = () => {
     const { frame, reasoning } = React.useSyncExternalStore(prefs.subscribe, prefs.getSnapshot)
@@ -27,4 +28,5 @@ export function registerDeskAppearance(ctx, React, prefs) {
   }, AppearanceStyle))
   ctx.effect(() => whileEnabled(prefs, 'reasoning', () => registerReasoning(slots, React)))
   ctx.effect(() => whileEnabled(prefs, 'palette', () => installPalette(ctx.theme)))
+  ctx.effect(() => whileEnabled(prefs, 'observatory', () => registerObservatory(slots, React, observatory)))
 }

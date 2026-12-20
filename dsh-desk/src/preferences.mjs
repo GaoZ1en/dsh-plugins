@@ -3,7 +3,7 @@
 export const DESK_PREFS_KEY = 'koishi.desk.preferences.v1'
 export const DESK_DEFAULTS = Object.freeze({
   boardWidth: 50, railGap: 12, widthStep: 10,
-  palette: true, frame: true, reasoning: true,
+  palette: true, frame: true, reasoning: true, observatory: true, starfield: true,
   autosaveMs: 850, completion: true,
 })
 export const LAYOUT_LIMITS = Object.freeze({ boardWidth: [35, 100], railGap: [4, 24], widthStep: [5, 20] })

@@ -28,7 +28,8 @@ const staged = JSON.parse(await readFile(new URL('../package.json', import.meta.
 assert.deepEqual(manifest, staged);
 assert.equal(manifest.name, '@koishi/dsh-markdown-copy');
 assert.equal(manifest.private, true);
-assert.equal(manifest.license, 'MIT');
+assert.equal(manifest.license, 'SEE LICENSE IN LICENSE');
+assert.equal(manifest.engines.dsh, '0.3.0-rc.1');
 assert.equal(manifest.exports['./client'], './lib/client.js');
 assert.ok(['prepack', 'prepare', 'postpack', 'preinstall', 'install', 'postinstall'].every(name => !manifest.scripts[name]));
 assert.ok(['dependencies', 'optionalDependencies', 'peerDependencies', 'bundleDependencies', 'bundledDependencies'].every(name => manifest[name] === undefined));

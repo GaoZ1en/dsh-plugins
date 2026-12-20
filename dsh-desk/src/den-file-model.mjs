@@ -50,11 +50,12 @@ function denFileIssue(code) {
 }
 async function denReadSelectedFile(file, type) {
   if (!file || !Number.isSafeInteger(file.size) || file.size < 0) throw denFileIssue('fileReadFailed')
-  const bytes = new Uint8Array(await file.arrayBuffer())
-  if (bytes.length !== file.size) throw denFileIssue('fileChanged')
+  const ranged = type === 'pdf' && file.size > 1024 * 1024 && typeof file.readRange === 'function'
+  const bytes = ranged ? await file.readRange(0, 128 * 1024) : new Uint8Array(await file.arrayBuffer())
+  if (bytes.length !== (ranged ? 128 * 1024 : file.size)) throw denFileIssue('fileChanged')
   if (type === 'pdf') {
     if (!new TextDecoder().decode(bytes.subarray(0, 1024)).includes('%PDF-')) throw denFileIssue('fileFormat')
-    return { bytes }
+    return { bytes: ranged ? { initial: bytes, byteLength: file.size, readRange: file.readRange } : bytes }
   }
   try { return { text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } }
   catch { throw denFileIssue('fileFormat') }

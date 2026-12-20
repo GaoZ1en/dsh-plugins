@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createDenUI } from '../src/den-ui.mjs'
 import { createDenSignal } from '../src/den-controller.mjs'
+import { deskSessionSelector } from '../src/ui/workspace.mjs'
 import { createComponentHarness, nodes } from './support/dialog-component.mjs'
 
 const left = { kind: 'session', id: 'a', sessionId: 'left' }
@@ -17,6 +18,35 @@ const tabRow = tree => one(tree, n => n.props.variant === 'view').props
 const content = tree => one(tree, n => !!n.props.pane)
 const surface = tree => one(tree, n => n.props.name === 'sidebar.right.surface').props
 const dock = tree => one(tree, n => n.props.className === 'kden-conversation-layer')
+
+test('Desk skips streaming catalog churn but refreshes titles, badges, blank eligibility and the main owner', () => {
+  const select = deskSessionSelector(['left', 'right'])
+  const make = (fields = {}, subagentCatalog = [], main = 'left') => ({
+    phase: 'ready', ids: ['other', 'left', 'right'], projectionsBySession: { left: { values: { subagentCatalog } } },
+    byId: { other: {}, left: { title: 'A', ...fields, retainedBy: { mainView: Number(main === 'left') } },
+      right: { title: 'B', retainedBy: { mainView: Number(main === 'right') } } },
+  })
+  const first = select(make())
+  for (let i = 0; i < 100; i++) {
+    const next = make({ running: i % 2, updatedAt: i })
+    next.byId.other.title = String(i)
+    assert.equal(select(next), first)
+  }
+  const badge = select(make({}, ['child']))
+  assert.equal(badge.rows.left.directCount, 1)
+  assert.equal(badge.rows.right, first.rows.right)
+  assert.equal(select(make({}, ['replacement'])), badge)
+  for (const fields of [{ displayTitle: 'renamed' }, { blank: true }, { removed: true },
+    { projectionValues: { agentPreset: 'standard', agentPresetSelectable: false } }]) {
+    const before = select(make())
+    const after = select(make(fields))
+    assert.notEqual(after.rows.left, before.rows.left)
+    assert.equal(after.rows.right, before.rows.right)
+  }
+  const switched = select(make({}, [], 'right'))
+  assert.equal(switched.mainSessionId, 'right')
+  assert.equal(select({ ...make(), phase: 'error' }).phase, 'error')
+})
 
 // Exercise the production ESM factories with explicit hook/component updates.
 // The Session reference and slot structure are the contract here, not a DOM.
@@ -43,9 +73,10 @@ function fixture(t, { deskPrefs, refreshGeometry } = {}) {
   const sessionList = createDenSignal({ phase: 'ready', ids: ['left', 'right'], byId: { left: {}, right: { retainedBy: { mainView: 1 } } } })
   const panel = createDenSignal({ activePanelId: null })
   const sidebar = () => {}
+  const reveal = createDenSignal(null)
   const ui = createDenUI(React, {
     actions: {
-      modal: createDenSignal(null), reveal: createDenSignal(null), notice: createDenSignal(null),
+      modal: createDenSignal(null), reveal, notice: createDenSignal(null),
       inMain: () => panel.getSnapshot().activePanelId === null, focus: id => select(id),
     },
     store, deskPrefs, refreshGeometry, views, sessionList, toolsHosting, toggleSidebar: sidebar, shortcutError: createDenSignal(null),
@@ -58,8 +89,28 @@ function fixture(t, { deskPrefs, refreshGeometry } = {}) {
     usePanelInfo: fn => fn(panel.getSnapshot()), renderSlot: slot, renderFactorySlot: slot,
   })
   t.after(() => workspace.unmount())
-  return { workspace, mount, changes, retained, host, toolsHosting, select, panel, views, sidebar, store }
+  return { workspace, mount, changes, retained, host, toolsHosting, select, panel, views, sidebar, store, reveal }
 }
+
+test('only the warm main chat may keep layout across Desks and it has no interactive surface', t => {
+  const f = fixture(t)
+  f.toolsHosting.set(f.host)
+  const [a, b] = panes(f.workspace.render())
+  const parked = { onDesk: false, warmed: true, visible: false, active: false }
+  const pane = f.mount(b.type, { ...b.props, ...parked })
+  t.after(() => pane.unmount())
+  assert.equal(pane.tree.props['data-den-parked'], '')
+  assert.equal(pane.tree.props.hidden, true)
+  assert.equal(pane.tree.props.inert, true)
+  assert.equal(content(pane.tree).props.pane.canInteract, false)
+  assert.equal(content(pane.tree).props.toolsActive, false)
+  assert.equal(content(pane.tree).props.showOverlay, false)
+  assert.equal(pane.render({ ...a.props, ...parked }).props['data-den-parked'], undefined)
+  f.panel.set({ activePanelId: 'settings' })
+  const hidden = panes(f.workspace.render())[1]
+  assert.equal(pane.render({ ...hidden.props, warmed: true }).props['data-den-parked'], undefined)
+  assert.equal(pane.render({ ...b.props, visible: true, warmed: true }).props.inert, undefined)
+})
 
 test('storage retry is outside the truncated header text and disappears on recovery', t => {
   const { workspace, store } = fixture(t)
@@ -140,6 +191,27 @@ test('host arrival and loss preserve the board order, Session identity, view and
   assert.deepEqual(f.retained, ['left'])
 })
 
+test('embedded Tools keep the board width without triggering RC.1 automatic fullscreen on resize', t => {
+  const f = fixture(t)
+  f.toolsHosting.set(f.host)
+  const [first] = panes(f.workspace.render())
+  const pane = f.mount(first.type, { ...first.props, visible: true })
+  tabRow(pane.tree).onSelect(toolsId)
+  const body = content(pane.render())
+  const board = f.mount(body.type, body.props)
+  t.after(() => { board.unmount(); pane.unmount() })
+  for (const [viewport, boardWidth, expected] of [[1200, 360, 1200], [768, 340, 768], [767, 340, 768], [540, 516, 768], [960, 462, 960]]) {
+    window.innerWidth = viewport
+    const tools = surface(board.render({ ...body.props, boardWidth }))
+    assert.equal(tools.active, true)
+    assert.equal(tools.placement, 'embedded')
+    assert.equal(tools.width, boardWidth - 2)
+    assert.equal(tools.viewportWidth, expected)
+  }
+  assert.deepEqual(f.changes, [['left', true]])
+  assert.deepEqual(f.retained, ['left'])
+})
+
 test('delayed Tools alone adds a view strip without changing the keyed conversation body or rail', t => {
   const f = fixture(t)
   const rail = one(f.workspace.tree, n => n.props.className === 'kden-strip')
@@ -167,6 +239,56 @@ test('delayed Tools alone adds a view strip without changing the keyed conversat
     assert.equal(nodes(tree, n => n.props.variant === 'view').length, Number(ready))
   }
   first.unmount()
+})
+
+test('a chat at the rail edge unlocks on the first visible pixel without a second geometry pass', t => {
+  let report
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver')
+  globalThis.IntersectionObserver = class {
+    constructor(fn) { report = fn }
+    observe() {} unobserve() {} disconnect() {}
+  }
+  t.after(() => { if (original) Object.defineProperty(globalThis, 'IntersectionObserver', original); else delete globalThis.IntersectionObserver })
+  const f = fixture(t)
+  const moves = []
+  let reads = 0
+  const scroller = { clientWidth: 590, clientLeft: 0, scrollWidth: 1168, scrollLeft: 0,
+    getBoundingClientRect: () => ({ left: 0 }), scrollTo(options) { moves.push(options) } }
+  one(f.workspace.tree, n => n.props.className === 'kden-strip').props.ref(scroller)
+  const [first] = panes(f.workspace.render())
+  first.props.register('a', { getBoundingClientRect: () => ({ left: 12 - scroller.scrollLeft, right: 578 - scroller.scrollLeft }) })
+  const node = { dataset: { boardId: 'b' }, getBoundingClientRect() {
+    ++reads; return { left: 590 - scroller.scrollLeft, right: 1156 - scroller.scrollLeft }
+  } }
+  first.props.register('b', node)
+  f.workspace.render()
+  report([{ target: node, isIntersecting: true, intersectionRatio: 0 }])
+  reads = 0
+  f.select('b'); f.reveal.set({ id: 'b', immediate: false })
+  assert.equal(panes(f.workspace.render())[1].props.visible, false)
+  assert.deepEqual(moves, [{ left: 578, behavior: 'smooth' }])
+  assert.equal(reads, 1)
+  scroller.scrollLeft = 1
+  report([{ target: node, isIntersecting: true, intersectionRatio: 1 / 566 }])
+  const target = panes(f.workspace.render())[1]
+  const pane = f.mount(target.type, target.props)
+  assert.equal(content(pane.tree).props.pane.canInteract, true)
+  assert.equal(reads, 1)
+  f.select('a'); f.reveal.set({ id: 'a', immediate: false }); f.workspace.render()
+  assert.equal(moves.length, 2, 'reverse before the departing animation can move the target offscreen')
+  f.reveal.set({ id: 'a', immediate: false }); f.workspace.render()
+  assert.equal(moves.length, 2, 'a stationary visible chat needs no scroll')
+  f.select('b'); f.reveal.set({ id: 'b', immediate: false }); f.workspace.render()
+  assert.equal(moves.at(-1).behavior, 'smooth', 'partially visible chat')
+  scroller.scrollLeft = 0
+  report([{ target: node, isIntersecting: true, intersectionRatio: 0 }])
+  f.reveal.set({ id: 'b', immediate: false }); f.workspace.render()
+  assert.equal(moves.length, 4)
+  assert.deepEqual(moves.at(-1), { left: 578, behavior: 'smooth' }, 'fully offscreen chat')
+  window.matchMedia = query => ({ matches: query === '(prefers-reduced-motion: reduce)' })
+  f.reveal.set({ id: 'b', immediate: false }); f.workspace.render()
+  assert.deepEqual(moves.at(-1), { left: 578, behavior: 'instant' }, 'respect reduced motion')
+  pane.unmount()
 })
 
 test('a live rail reflow reuses the workspace, remeasures guests and never persists a programmatic pan', t => {

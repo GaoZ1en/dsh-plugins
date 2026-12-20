@@ -74,6 +74,12 @@ export async function denTerminalPaint(xterm, frame, signal) {
   return denTerminalWrite(xterm, frame.screen, signal)
 }
 
+const DEN_TERMINAL_FONTS = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+function denTerminalFamily(theme) {
+  const family = theme?.fontFamilies?.terminal
+  return family ? family + ', ' + DEN_TERMINAL_FONTS : DEN_TERMINAL_FONTS
+}
+
 // The bundled xterm default is 15 CSS pixels. Desk uses one size smaller.
 export function denTerminalFontSize(preferred) {
   return Math.max(6, (Number.isFinite(preferred) ? preferred : 15) - 1)
@@ -91,7 +97,9 @@ export function createDenTerminalBody(React, runtime, assets) {
     return constructors = loaded
   }
 
-  return function DenTerminalBody({ board, visible = true, t, language = 'zh', theme, onRetryTerminal, onOpenLink, onRemoveTerminal }) {
+  const noTheme = () => undefined
+  return function DenTerminalBody({ board, visible = true, t, language = 'zh', useTheme = noTheme, onRetryTerminal, onOpenLink, onRemoveTerminal }) {
+    const theme = useTheme(snapshot => snapshot)
     const { id, sessionId, terminalId, terminalAttemptId } = board
     const model = useMemo(() => {
       try { return runtime.view(board) } catch { return null }
@@ -124,6 +132,8 @@ export function createDenTerminalBody(React, runtime, assets) {
         if (xterm.options.theme?.background !== style.backgroundColor || xterm.options.theme?.foreground !== style.color) {
           xterm.options.theme = { background: style.backgroundColor, foreground: style.color, cursor: style.color }
         }
+        const fontFamily = denTerminalFamily(palette)
+        if (xterm.options.fontFamily !== fontFamily) xterm.options.fontFamily = fontFamily
         const fontSize = denTerminalFontSize(palette?.fontSizes?.terminal)
         if (xterm.options.fontSize !== fontSize) xterm.options.fontSize = fontSize
         if (!live.info || !live.environment) return
@@ -159,7 +169,7 @@ export function createDenTerminalBody(React, runtime, assets) {
             const live = current.current
             if (live.visible) denActivateTerminalLink(event, value, url => live.onOpenLink?.(id, url))
           }, allowNonHttpProtocols: false },
-          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+          fontFamily: denTerminalFamily(current.current.theme),
           fontSize: denTerminalFontSize(current.current.theme?.fontSizes?.terminal), scrollback: 1000 })
         fit = new FitAddon()
         xterm.loadAddon(fit)

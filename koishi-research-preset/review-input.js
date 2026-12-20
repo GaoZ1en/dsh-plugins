@@ -15,14 +15,28 @@ export function stageCandidate(args) {
   return Object.freeze({ chat, claims, arguments: objections });
 }
 
-// Include inbox arrivals even if subsequently removed before reaching a step.
-export function humanArrival(agent) {
-  const last = agent.session.snapshotEvents().findLast(({ type, data }) =>
-    (type === 'user/message' && human(data)) || (type === 'agent/inbox/spliced' && data.inserted.some(human)));
-  return last?.seq ?? null;
+// The persisted session need not keep the entire log resident. Refuse missing
+// ranges rather than sending partially reconstructed context to another model.
+export async function reviewEvents(session, signal) {
+  const end = session.seq;
+  if (!Number.isSafeInteger(end) || end <= 0 || end > 100000) invalid('Unverifiable review range.');
+  const events = [];
+  for (let start = 0; start < end; start += 256) {
+    signal?.throwIfAborted();
+    const stop = Math.min(start + 256, end);
+    const page = await session.readEvents(start, stop);
+    signal?.throwIfAborted();
+    if (page.length !== stop - start) invalid('Missing review history.');
+    for (let seq = start; seq < stop; seq++) {
+      const event = page[seq - start];
+      if (event?.seq !== seq) invalid('Missing review history.');
+      if (session.isOwnSeq(seq) && ['goal/change', 'user/message', 'command/run', 'turn/start', 'turn/end', 'tool/call', 'tool/result'].includes(event.type)) events.push(event);
+    }
+  }
+  return events;
 }
 
-// Same direct-owner shapes as Desk: local plain user or an owner RPC.
+// Accept only a plain local user or an owner RPC.
 // A principal (even an owner-looking one), relay metadata, malformed optional
 // fields, or an unknown source must never authorize a second model request.
 function owner(message) {
@@ -34,8 +48,7 @@ function owner(message) {
     keys.every(key => ['kind', 'rpcId', 'clientTimeZone'].includes(key)));
 }
 
-// rc.5 Commands always writes { kind: 'user' } for command/run. The event
-// cannot distinguish an owner from a delegate. Accept only a native model
+// Do not treat a slash command as proof of ownership. Accept only a native model
 // mutation in a turn with direct user input. Never pass through command args.
 function mutationTurn(events, change) {
   const turn = events.findLast(e => e.seq < change.seq && ['turn/start', 'turn/end', 'goal/change'].includes(e.type));
@@ -55,9 +68,7 @@ function invalid(message) { throw new Error(message); }
 
 /** Only this Goal's own human text is eligible. Do not follow links, load files,
  * read Desk, include prior turns as context, or trust a model-generated objective. */
-export function buildPacket(agent, goal, submission) {
-  const session = agent.session;
-  const events = session.snapshotEvents().filter(event => session.isOwnSeq(event.seq));
+export function buildPacket(events, goal, submission) {
   const changes = events.filter(e => e.type === 'goal/change' && e.data.version === 1 && e.data.kind === 'goal/change');
   const current = changes.at(-1)?.data.goal;
   const creation = changes.findLast(e => e.data.operation === 'create' && e.data.goal?.id === goal.id);
@@ -101,8 +112,7 @@ export function buildPacket(agent, goal, submission) {
 
 /** Count only native, committed review denials since this Goal was created or
  * explicitly resumed. No state files, transcript imports or cached approvals. */
-export function revisionsUsed(agent, goal) {
-  const events = agent.session.snapshotEvents();
+export function revisionsUsed(events, goal) {
   const edge = events.findLast(e => e.type === 'goal/change' && e.data.goal?.id === goal.id &&
     ['create', 'resume'].includes(e.data.operation));
   if (!edge) return 0;

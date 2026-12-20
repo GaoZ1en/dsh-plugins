@@ -1,4 +1,4 @@
-// DSH 0.2.2-rc.3: remote.terminal owns the PTY; RemoteStream owns reconnection.
+// The terminal Remote owns the PTY; the gateway's RemoteStream owns reconnection.
 // A board retains its exact identity across desks. Only a visible body attaches
 // output/input; neither stopping a follower nor losing a hold closes the PTY.
 const DEN_TERMINAL_ID = /^[\w-]{1,128}$/u

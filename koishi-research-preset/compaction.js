@@ -4,7 +4,7 @@ import { summarizeWithLengthRecovery } from './compaction-recovery.js';
 import { archiveCompactionInput } from './compaction-evidence.js';
 
 export const name = 'koishi-research-compaction';
-export const inject = ['loader', 'llm', 'tokenMeter', 'sessions', 'spillStore'];
+export const inject = ['loader', 'llm', 'tokenMeter', 'sessions', 'sessionProjections', 'spillStore'];
 
 export async function apply(ctx, config = {}) {
   const { engineConfig, summaryPolicy, recoveryPolicy, summaryProfile } = splitResearchConfig(config);
@@ -21,9 +21,15 @@ export async function apply(ctx, config = {}) {
   class ResearchCompaction extends BasicCompactionEngine {
     async summarize(input, agent, signal) {
       signal?.throwIfAborted();
+      // The rc.1 base engine registers this host-only state before activation.
+      // Read it via public SessionData, never the engine's private handle: the
+      // latest request header may point to a route which only ever overflowed.
+      const route = agent.session.readonlyView().getState('compactionAnsweredRoute');
+      if (!route?.meta.registered) throw new Error('Compaction route projection is unavailable.');
+      if (route.meta.error) throw route.error;
       // Already inside the official transaction. Failure leaves history intact.
       const { footer } = await archiveCompactionInput({ input, session: agent.session, store, signal, summaryProfile });
-      const options = buildSummaryRequest(input, agent, this.config, signal, { summaryPolicy, evidenceFooter: footer, summaryProfile });
+      const options = buildSummaryRequest(input, agent, this.config, signal, { summaryPolicy, evidenceFooter: footer, summaryProfile, answeredRoute: route.value });
       try {
         const checkpoint = await summarizeWithLengthRecovery({
           options, footer, summaryPolicy, recoveryPolicy, summaryProfile, store, signal,

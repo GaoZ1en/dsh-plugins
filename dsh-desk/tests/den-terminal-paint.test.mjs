@@ -67,9 +67,17 @@ test('Body fit waits through queued resize and its ACK; Host state resizes once 
     write(data, done) { painted.push(['write', this.cols, this.rows, data]); done() }
   }
   const Body = createDenTerminalBody(React, runtime, { Terminal: Screen, FitAddon: class { proposeDimensions() { return { cols: 100, rows: 30 } } } })
-  const render = () => { refIndex = effectIndex = 0; Body({ board }); for (const apply of layout.splice(0)) apply() }
+  let theme = { fontFamilies: { terminal: 'Monaco' }, fontSizes: { terminal: 16 } }
+  const render = () => { refIndex = effectIndex = 0; Body({ board, useTheme: select => select(theme) }); for (const apply of layout.splice(0)) apply() }
   t.after(async () => { for (const effect of effects.toReversed()) effect.off?.(); await runtime.dispose() })
   render(); await turn()
+  assert.equal(term.options.fontSize, 15)
+  assert.match(term.options.fontFamily, /^Monaco, ui-monospace,/u)
+  theme = { fontFamilies: { terminal: '' }, fontSizes: { terminal: 18 } }
+  render(); measure()
+  assert.equal(term.options.fontSize, 17)
+  assert.match(term.options.fontFamily, /^ui-monospace,/u)
+  assert.equal(attachments.length, 1)
   const { feed, sent } = attachments[0]
   feed.push(hostSnapshot('tty', { inputWindow: { maxBytes: 85, frameOverheadBytes: 10 } })); await turn()
   render()

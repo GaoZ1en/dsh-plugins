@@ -134,9 +134,13 @@ for (const [label, content, options] of [
   ['streaming', '<p>not settled</p>', { outerAttrs: 'data-streaming="true"' }],
   ['hidden ancestor', '<p>hidden</p>', { outerAttrs: 'hidden' }],
   ['reasoning ancestor', '<p>reasoning</p>', { outerAttrs: 'data-variant="think"' }],
+  ['Chat reasoning group', '<p>reasoning</p>', { outerAttrs: 'data-chat-group-part="reasoning"' }],
+  ['hidden Chat process', '<p>hidden process</p>', { outerAttrs: 'data-turn-process-hidden="true"' }],
   ['editable', '<div contenteditable="true">draft</div>'],
   ['invalid math', '<span class="katex-error">\\invalid</span>'],
   ['math without source', '<span class="katex"><span class="katex-html">x</span></span>'],
+  ['blank annotation', '<span class="katex"><annotation encoding="application/x-tex"> </annotation></span>'],
+  ['ambiguous formula', '<span class="katex"><annotation encoding="application/x-tex">x</annotation><annotation encoding="application/x-tex">y</annotation></span>'],
 ]) {
   test(`handler leaves ${label} selection and clipboard untouched`, () => {
     withFixture(({ doc, select }) => {
@@ -148,6 +152,16 @@ for (const [label, content, options] of [
     }, content, options);
   });
 }
+test('an assistant step without a durable text source is never intercepted', () => {
+  withFixture(({ doc, source, select }) => {
+    source.removeAttribute('data-text-interaction-source');
+    select();
+    const { event, writes } = copyEvent(doc);
+    assert.equal(createCopyHandler(doc)(event), false);
+    assert.equal(event.defaultPrevented, false);
+    assert.equal(writes.length, 0);
+  });
+});
 test('focused textarea prevents hijacking even while the document has an assistant selection', () => {
   withFixture(({ doc, select }) => {
     const textarea = doc.createElement('textarea');
@@ -180,6 +194,24 @@ test('native button copy event is not intercepted despite an existing assistant 
     assert.equal(writes.length, 0);
   });
 });
+test('RC.1 toolbar, action icons and non-cancelable copies retain native ownership', () => {
+  withFixture(({ doc, source, select }) => {
+    select();
+    doc.addEventListener('copy', createCopyHandler(doc), true);
+    for (const attr of ['data-code-block-banner', 'role="button"', 'data-text-interaction-exclude']) {
+      doc.body.insertAdjacentHTML('beforeend', `<div ${attr}><svg><path/></svg></div>`);
+      const { event, writes } = copyEvent(doc);
+      doc.body.lastElementChild.querySelector('path').dispatchEvent(event);
+      assert.equal(event.defaultPrevented, false);
+      assert.deepEqual(writes, []);
+    }
+    const { event, writes } = copyEvent(doc);
+    Object.defineProperty(event, 'cancelable', { value: false });
+    source.dispatchEvent(event);
+    assert.deepEqual(writes, []);
+  });
+});
+
 test('hidden selection endpoint is not claimed by the clipboard handler', () => {
   withFixture(({ doc, select }) => {
     select(doc.querySelector('#secret'));

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createWebCarrier, nativeGuestAttributes } from '../src/carrier.mjs'
 
-// Compatibility contract checked against the installed 0.2.2-rc.1 official
+// Compatibility contract checked against the 0.3.0-rc.1 official
 // ElectronWebviewPresentation and installNativeKeyboard. No DOM emulation.
 test('actual native carrier attributes identify the approved guest for native shortcut routing', () => {
   const reservation = { lease: 'approved-lease-123', partition: 'platform-returned-partition' }
@@ -25,6 +25,17 @@ test('keyboard classification never invents a persistent partition or another ow
   }
 })
 
+test('an unsupported Desktop protocol cannot bind a guest or acquire a native lease', async () => {
+  const attributes = {}, frame = Object.assign(new EventTarget(), { setAttribute(k, v) { attributes[k] = v }, remove() {} })
+  const web = createWebCarrier({ append(node) { assert.equal(node, frame) } }, {}, {
+    document: { createElement(tag) { assert.equal(tag, 'iframe'); return frame } },
+    dshDesktop: { protocolVersion: 2, get browser() { assert.fail('unrecognized bridge') } },
+  })
+  await web.ready
+  assert.equal(attributes['data-sidebar-browser-frame'], 'iframe')
+  await web.dispose()
+})
+
 test('attached guest has host routing attributes, forwards favicon events and retires its lease', async t => {
   const attrs = {}, calls = [], changes = []
   const reservation = { lease: 'owned', partition: 'host-scope' }
@@ -38,7 +49,7 @@ test('attached guest has host routing attributes, forwards favicon events and re
     guest.dispatchEvent(new Event('dom-ready'))
   } }, { onState: change => changes.push(change) }, {
     document: { createElement(tag) { assert.equal(tag, 'webview'); return guest } },
-    dshDesktop: { browser: { async acquire(scope) { calls.push(scope); return reservation }, async release(id) { calls.push(id) } } },
+    dshDesktop: { protocolVersion: 1, browser: { async acquire(scope) { calls.push(scope); return reservation }, async release(id) { calls.push(id) } } },
   })
   t.after(() => web.dispose())
   await web.ready

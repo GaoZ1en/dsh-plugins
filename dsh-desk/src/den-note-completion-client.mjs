@@ -63,14 +63,12 @@ export function createDenNoteCompletionClient(win, { timeoutMs = 62_000 } = {}) 
       if (reply.status === 422 && result === 'context-limit') throw failure('contextLimit')
       if (reply.status !== 200 || !/^text\/plain(?:;|$)/iu.test(reply.headers.get('content-type') ?? '') || !reply.body) throw failure('unavailable')
       const reader = reply.body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true })
-      let length = 0, text = '', drained = false
+      let text = '', drained = false
       try {
         for (;;) {
           const { value, done } = await untilAbort(reader.read(), signal)
           signal.throwIfAborted()
           if (done) { drained = true; break }
-          length += value.byteLength
-          if (length > 4096) throw failure('invalidReply')
           text += decoder.decode(value, { stream: true })
         }
         text += decoder.decode()

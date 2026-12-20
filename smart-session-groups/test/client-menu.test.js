@@ -2,13 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as addon from '../src/client-addon.js';
 import { readFile, access } from 'node:fs/promises';
-import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import vm from 'node:vm';
 import * as jsx from 'react/jsx-runtime';
 import * as React from 'react';
-import { parse } from 'acorn';
-import { targetSDK, sdkFile } from './target-sdk.js';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { targetSDK } from './target-sdk.js';
 
 const {attachSmartGroupMenu,installSmartGroupSettings}=addon;
 
@@ -112,12 +111,12 @@ test('unload cancels pending delivery and stale actions/subscriptions without to
   assert.equal(f.api.subscribeAction,undefined);assert.equal(f.api.setActionState,undefined);assert.equal(f.api.openCommands,undefined);
 });
 
-const sdk=process.env.DSH_SDK_ROOT ? resolve(process.env.DSH_SDK_ROOT) : undefined;
+const sdk=process.env.DSH_SDK_ROOT;
 const target=await targetSDK(sdk);
-const contextAsset=sdkFile(sdk,'dsh-client-ui-context-menu','lib/client.js');
-const workspaceAsset=sdkFile(sdk,'dsh-client-ui-workspace','lib/client.js');
+const contextAsset=target.menu;
+const workspaceAsset=target.workspace;
 let available=true;try{await access(contextAsset);await access(workspaceAsset);}catch{available=false;}
-const exactOptions={skip:!available&&'Requires configured audited DSH context-menu and workspace SDK'};
+const exactOptions={skip:!available&&'Requires audited Desktop context-menu and workspace SDK'};
 const settle=async()=>{for(let n=0;n<8;n++)await Promise.resolve();};
 function snapshot(initial) {
   let value=initial;const listeners=new Set();
@@ -134,15 +133,15 @@ async function nativeFixture() {
   const window={__ModuleLoader__:{load(value){registration=value;}},addEventListener(){},removeEventListener(){}};
   const setTimer=fn=>{const id=++sequence;timers.set(id,fn);return id;},clearTimer=id=>timers.delete(id);
   vm.runInNewContext(source,{window,document,Element,HTMLElement,DOMRect,AbortController,AbortSignal,console,queueMicrotask,setTimeout:setTimer,clearTimeout:clearTimer});
-  function NativeMenu(){}
+  let menuProps;function NativeMenu(props){menuProps=props;return null;}
   const modules={
     react:React,
     'react/jsx-runtime':jsx,
-    '@deepseek-ai/dsh-client-ui-primitives':{Menu:NativeMenu,MENU_TRANSITION_MS:{replace:0,dismiss:0,prepare:0}},
+    '@deepseek-ai/dsh-client-ui-primitives/client':{Menu:NativeMenu,MENU_TRANSITION_MS:{replace:0,dismiss:0,prepare:0}},
     '@deepseek-ai/dsh-client-store':{createSnapshotStore:snapshot,defineStore(spec){return {create(){const state=snapshot(spec.init());return {...state,actions:Object.fromEntries(Object.entries(spec.actions).map(([name,fn])=>[name,(...args)=>{const draft={...state.getSnapshot()};fn(draft,...args);state.set(draft);}]))};}};}}
   };
   const plugin=registration.factory(name=>{assert.ok(Object.hasOwn(modules,name),name);return modules[name];});
-  const ctx={locale:{...snapshot(0),register(){},bind:()=>key=>key},shortcuts:{catalog:snapshot([])},
+  const ctx={uiSession:{sessionStatus:Object.assign(snapshot(new Map()),{readingReady:snapshot(true)})},locale:{...snapshot(0),register(){},bind:()=>key=>key},shortcuts:{catalog:snapshot([])},
     effect(fn){const release=fn();if(typeof release==='function')effects.push(release);return release;},provide(name,value){ctx[name]=value;},
     slots:{provideRoot(){},registerFactory(){return()=>{};},inject(_name,fn){const release=fn();if(typeof release==='function')effects.push(release);return release;},register(options,component){overlays.push({options,component});return()=>{};}},
     workspaces:{list:snapshot({items:[{workspaceId:'w',sessionIds:['s']}],pinnedSessionIds:[],archivedSessionIds:[]})}};
@@ -153,7 +152,7 @@ async function nativeFixture() {
   ctx.contextMenus.close=()=>{closeCalls++;return close();};
   const overlay=overlays.find(entry=>entry.options.id==='context-menu');assert.ok(overlay);
   const state=overlay.options.store.create(),injected=overlay.options.inject();
-  return {ctx,menus,opened,overlay,state,injected,NativeMenu,get closeCalls(){return closeCalls;},
+  return {ctx,menus,opened,overlay,state,injected,NativeMenu,get menuProps(){return menuProps;},get closeCalls(){return closeCalls;},
     async publish(){await settle();for(const [id,fn] of [...timers]){timers.delete(id);fn();}await settle();},
     async select(index=0){await this.publish();injected.select(state.getSnapshot().items[index].id);await settle();},
     dispose(){for(const release of effects.reverse())release();timers.clear();}};
@@ -171,8 +170,8 @@ test('exact SDK renders the workspace contribution as one native leaf and select
     f.ctx.contextMenus.open({kind:'workspace',value:{workspaceId:'w'}},{x:10,y:20});await f.publish();
     const current=f.state.getSnapshot();assert.deepEqual(Array.from(current.items,item=>item.label),['会话分组']);
     assert.equal(current.items[0].children,undefined);
-    const rendered=f.overlay.component({...f.injected,t:key=>key,useStore:()=>current,actions:f.state.actions,useCatalog:()=>[],renderSlot(){}}).props.children[0];
-    assert.equal(rendered.type,f.NativeMenu);assert.equal(rendered.props.items.length,1);
+    renderToStaticMarkup(React.createElement(f.overlay.component,{...f.injected,t:key=>key,useStore:()=>current,actions:f.state.actions,useCatalog:()=>[],renderSlot(){}}));
+    const rendered={props:f.menuProps};assert.equal(rendered.props.items.length,1);
     assert.equal(rendered.props.items[0].submenu,undefined);assert.equal(rendered.props.items[0].label,'会话分组');
     await f.select();assert.deepEqual(received,[{workspaceId:'w',action:'workspace',command:'manage'}]);
     assert.equal(f.opened.length,1,'Only the official workspace menu was opened');assert.equal(f.closeCalls,0);
@@ -184,7 +183,7 @@ async function registerOfficialSessionMenus(f,actions) {
   // Evaluate the untouched official registration function, not a synthetic native
   // provider. No bundle/module is changed or replaced by this fixture.
   const source=await readFile(workspaceAsset,'utf8');
-
+  const {parse}=await import('acorn');
   const ast=parse(source,{ecmaVersion:'latest',sourceType:'module'});let declaration;
   function visit(node){
     if(!node||typeof node!=='object')return;
@@ -201,11 +200,11 @@ test('exact SDK official session providers, ordering, callbacks and live members
   await registerOfficialSessionMenus(f,Object.fromEntries(['pinSession','unpinSession','requestSessionRename','forkSession','copySessionId','archiveSession','unarchiveSession'].map(name=>[name,(...args)=>calls.push([name,...args])])));
   const official=f.menus.slice(),release=attachSmartGroupMenu(f.ctx,api),stop=api.subscribeAction(event=>received.push(event),'w');
   try {
-    assert.deepEqual(official.map(entry=>entry.id),['session.pin','session.rename','session.fork','session.id','session.archive']);
+    assert.deepEqual(official.map(entry=>entry.id),['session.pin','session.rename','session.read-state','session.fork','session.id','session.id','session.archive']);
     assert.deepEqual(f.menus.slice(0,official.length),official);
     assert.deepEqual(f.menus.slice(official.length).map(entry=>entry.target),['workspace']);assert.equal(api.openCommands,undefined);
     const target={kind:'session',value:{sessionId:'s',displayTitle:'Original'}};
-    const labels=['menu.pinSession','rename','menu.fork','menu.sessionId','menu.archiveSession'];
+    const labels=['menu.pinSession','rename','menu.markUnread','menu.fork','menu.sessionId','menu.archiveSession'];
     f.ctx.contextMenus.open(target,{x:10,y:20});await f.publish();
     assert.deepEqual(Array.from(f.state.getSnapshot().items,item=>item.label),labels);
     api.setActionState('w',{canUndo:true,enabled:true});await f.publish();
@@ -220,7 +219,7 @@ test('exact SDK official session providers, ordering, callbacks and live members
     assert.equal(f.ctx.contextMenus.active.getSnapshot(),active,'Unloading grouping does not close the official session menu');
     assert.deepEqual(Array.from(f.state.getSnapshot().items,item=>item.label),['menu.unpinSession',...labels.slice(1)]);
     assert.equal(f.closeCalls,0);assert.equal(api.subscribeAction,undefined);assert.equal(api.setActionState,undefined);
-    await f.select(2);assert.deepEqual(calls.at(-1),['forkSession','s']);
+    await f.select(3);assert.deepEqual(calls.at(-1),['forkSession','s']);
   } finally {stop();release();f.dispose();}
 });
 

@@ -1,3 +1,9 @@
+The following MIT notice covers the existing style module as published
+at 771ff60821d26d64464e8da5ba2e75a2d51c0f0d. New original additions,
+including the observatory and sky renderer, are covered by the Desk
+LICENSE (MITNC-1.0). The adapted catalog in hyg.mjs is separate data;
+see HYG-NOTICE.txt for its CC BY-SA 4.0 terms.
+
 MIT License
 
 Copyright (c) 2026 koishi

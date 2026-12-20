@@ -1,0 +1,4 @@
+.verify/
+.tmp/
+__pycache__/
+*.pyc

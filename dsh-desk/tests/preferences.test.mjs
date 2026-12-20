@@ -15,7 +15,7 @@ test('Desk defaults are read-only on startup, partial changes merge without eras
   const { prefs, data, storage } = fixture()
   assert.equal(data.size, 0)
   assert.deepEqual(prefs.getSnapshot(), { boardWidth: 50, railGap: 12, widthStep: 10, palette: true,
-    frame: true, reasoning: true, autosaveMs: 850, completion: true })
+    frame: true, reasoning: true, observatory: true, starfield: true, autosaveMs: 850, completion: true })
   const peer = createDeskPreferences(storage)
   peer.update({ frame: false, autosaveMs: 400 })
   prefs.update({ boardWidth: 100, widthStep: 15, railGap: 6 })
@@ -78,13 +78,15 @@ test('appearance switches release their actual owners and do not churn on layout
     } } }
   registerDeskAppearance(ctx, {}, prefs)
   prefs.update({ railGap: 24, autosaveMs: 1500, frame: false })
-  assert.equal(history.length, 3)
+  assert.equal(history.length, 4)
+  assert.ok(owners.has('conversation.input.overlay'))
+  prefs.update({ observatory: false }); assert.ok(!owners.has('conversation.input.overlay'))
   prefs.update({ reasoning: false }); assert.ok(!owners.has(reasoning) && owners.has(palette))
   prefs.update({ palette: false }); assert.deepEqual([...owners], ['shell.overlay'])
-  prefs.update({ reasoning: true, palette: true }); assert.equal(owners.size, 3)
+  prefs.update({ reasoning: true, palette: true, observatory: true }); assert.equal(owners.size, 4)
   for (const dispose of releases.reverse()) dispose()
   prefs.update({ reasoning: false, palette: false }); prefs.update(DESK_DEFAULTS)
-  assert.equal(owners.size, 0); assert.equal(history.length, 5)
+  assert.equal(owners.size, 0); assert.equal(history.length, 7)
 })
 
 test('settings use a complete bilingual label set and native theme tokens', () => {

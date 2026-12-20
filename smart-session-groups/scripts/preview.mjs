@@ -1,13 +1,25 @@
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PUBLIC_CSS_MODULES, readUpstream } from './build-client.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const read=path=>readFile(resolve(root,path),'utf8');
 const strip=source=>source.replace(/^import .*;\n/gm,'').replace(/^export (?=(?:function|const|class) )/gm,'');
-const [react,dom,runtime,ui,domain,addon,upstream]=await Promise.all(['node_modules/react/umd/react.development.js','node_modules/react-dom/umd/react-dom.development.js','src/client-runtime.js','src/client-ui.js','src/domain.js','src/client-addon.js'].map(read).concat(readUpstream()));
-const [, npmRowClass, addonRowClass] = PUBLIC_CSS_MODULES[1];
-const nativeRowCSS=JSON.parse(upstream.match(/const css\$1 = (".*");/)[1]).replaceAll(npmRowClass, addonRowClass);
+import { createRequire } from 'node:module';
+import { dirname } from 'node:path';
+import { Script } from 'node:vm';
+import { readUpstream, PUBLIC_CSS_MODULES, UPSTREAM_SHA256, sha256 } from './build-client.mjs';
+const req=createRequire(process.env.DSH_REACT_ROOT ? resolve(process.env.DSH_REACT_ROOT,'package.json') : import.meta.url);
+const domReq=createRequire(req.resolve('react-dom'));
+const [runtime,ui,domain,addon,upstream]=await Promise.all(['src/client-runtime.js','src/client-ui.js','src/domain.js','src/client-addon.js'].map(read).concat(readUpstream()));
+if(sha256(upstream)!==UPSTREAM_SHA256)throw Error('Unexpected workspace baseline');
+const nativeRowCSS=upstream.match(/"src\/client\/rows\/Rows\.module\.css":\{text:context=>`([^`]+)`/)[1].replaceAll(PUBLIC_CSS_MODULES[1][1], PUBLIC_CSS_MODULES[1][2]);
+// React 19 no longer publishes UMD files. Embed just the production CJS modules for the offline page.
+const react=[];
+for (const [id,dep,file] of [['react','react','react'],['scheduler','scheduler','scheduler'],['react-dom','react-dom','react-dom'],['react-dom/client','react-dom','react-dom-client']]) {
+  const bytes=await read(resolve(dirname(domReq.resolve(dep+'/package.json')),'cjs',file+'.production.js'));
+  react.push('modules['+JSON.stringify(id)+']=(function(exports,require){\n'+bytes+'\nreturn exports;})({},name=>modules[name]);');
+}
+const web='const modules={};\n'+react.join('\n')+'\nconst React=modules.react,ReactDOM=modules["react-dom/client"];';
 const demo=String.raw`
 const rules=(()=>{__DOMAIN_SOURCE__return {createWorkspace,mutateWorkspace,applyClassification,validateWorkspace};})();
 const h=React.createElement;
@@ -25,10 +37,10 @@ let doc=rules.createWorkspace('preview');
 const context=()=>({expectedRevision:doc.revision,sessionIds:nodes.map(n=>n.id),now:Date.now()});
 const change=operation=>doc=rules.mutateWorkspace(doc,operation,context());
 if(!params.has('plain')){
-for(const [id,name,parentId] of [['gravity','产品设计',null],['cps','界面规范','gravity'],['charges','可访问性','cps'],['lqg','设计草稿','gravity'],['math','行政记录',null]])change({type:'createGroup',id,name,parentId});
-change({type:'assign',sessionIds:['s1'],groupId:'charges'});
-change({type:'assign',sessionIds:['s2'],groupId:'cps'});
-change({type:'assign',sessionIds:['s3'],groupId:'lqg'});
+for(const [id,name,parentId] of [['product','产品设计',null],['ui','界面规范','product'],['a11y','可访问性','ui'],['drafts','设计草稿','product'],['math','行政记录',null]])change({type:'createGroup',id,name,parentId});
+change({type:'assign',sessionIds:['s1'],groupId:'a11y'});
+change({type:'assign',sessionIds:['s2'],groupId:'ui'});
+change({type:'assign',sessionIds:['s3'],groupId:'drafts'});
 change({type:'assign',sessionIds:['s4','s5'],groupId:'math'});
 change({type:'unlockSessions',sessionIds:['s2','s3','s4','s5'],confirmed:true});
 change({type:'unlockGroup',groupId:'math'});
@@ -93,7 +105,8 @@ document.querySelector('#global-settings').onclick=()=>openSettings();
 document.querySelector('#close-settings').onclick=()=>{settingsRoot.render(null);document.querySelector('#settings-preview').hidden=true;document.querySelector('.preview-layout').hidden=false;};
 `;
 // Domain scope is isolated from UI/runtime declarations. All behavior runs offline.
-const script=[react,dom,strip(runtime),strip(ui),strip(addon),demo.replace('__DOMAIN_SOURCE__',strip(domain))].join('\n').replace(/<\/script/gi,'<\\/script');
+const script=[web,strip(runtime),strip(ui),strip(addon),demo.replace('__DOMAIN_SOURCE__',strip(domain))].join('\n').replace(/<\/script/gi,'<\\/script');
+new Script(script);
 const html=`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'"><title>智能分组 · 本地预览</title>
 <style>
 :root{color-scheme:dark;--dsh-sidebar-paint-inset:3px;--dsw-alias-background-primary:#292637;--dsw-alias-label-primary:#e4e1ec;--dsw-alias-label-secondary:#b5b0c5;--dsw-alias-label-tertiary:#858096;--dsw-alias-border-default:#ffffff14;--dsw-alias-interactive-bg-hover:#ffffff09;--dsw-alias-interactive-primary:#a8b6ee;--dsw-focus-ring-color:#a8b6ee;--dsw-radius-md:6px;--dsw-radius-lg:12px;--bg:#211f2d;--sidebar:#272433}

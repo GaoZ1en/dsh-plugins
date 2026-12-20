@@ -7,22 +7,23 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'uiConversation'],
       apply(ctx) {
         const registry = ctx.uiConversation.events;
-        const retry = registry.entries().find(d => d.target === 'chat' && d.kind === 'model-retry');
+        const chat = registry.entries().filter(d => d.target === 'chat');
+        const retry = chat.find(d => d.kind === 'model-retry');
         const descriptor = retry && Object.getOwnPropertyDescriptor(retry, 'buildViewNode');
-        if (!descriptor?.writable || typeof descriptor.value !== 'function') {
+        const terminal = ['turn-error', 'turn-max-tokens'].every(kind =>
+          chat.some(d => d.kind === kind && typeof d.buildViewNode === 'function'));
+        if (!terminal || !descriptor?.writable || typeof descriptor.value !== 'function') {
           throw new Error('Incompatible Chat model-retry definition');
         }
 
-        // DSH 0.2.2-rc.3 has no per-definition visibility filter. Adapt only the
-        // view projection, not match/update: the same retry events must still
-        // clear interrupted assistant streams and reach Turn/Trajectory consumers.
+        // RC.1 filters hidden nodes before grouping. Retain its complete native
+        // projection (including failed/inFlight and the stable key), changing
+        // only visibility. Other consumers still receive the original events.
         ctx.effect(() => {
           function quietProjection(context) {
-            // A retry already materialized before the queued rebuild must keep
-            // its identity for that incremental batch (assembler invariant).
-            const previous = context.current.get('chat');
-            return previous == null ? null : previous.visibility === 'hidden'
-              ? previous : { ...previous, visibility: 'hidden' };
+            const node = descriptor.value.call(this, context);
+            if (node?.target !== 'chat' || node.kind !== 'model-retry' || node.visibility !== 'visible') return node;
+            return { ...node, visibility: 'hidden' };
           }
           retry.buildViewNode = quietProjection;
           const restore = () => {

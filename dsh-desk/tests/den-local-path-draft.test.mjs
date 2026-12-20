@@ -4,7 +4,7 @@ import { createDenFileRuntime, denFileMeta } from '../src/den-file-model.mjs'
 import { denConvertRecoveredPaths } from '../src/den-document-engine.mjs'
 
 for (const disk of ['unchanged disk', 'different disk']) test(`migrated draft compares bytes, not the obsolete token: ${disk}`, async () => {
-  const id = '00000000-0000-4000-8000-000000000001', name = 'Notes.md', path = '/docs/Notes.md'
+  const id = '4096754d-70f4-4cf7-975a-78e72567e67d', name = 'Notes.md', path = '/docs/Notes.md'
   const board = { id: 'sheet', kind: 'file', file: { name, type: 'note', path } }
   const key = JSON.stringify(['sheet', 'note', name, 'native', id])
   const payload = { key, target: `native:${id}`, version: 'opaque-v1-stat', text: 'new draft', baseline: 'unchanged disk', format: 1 }

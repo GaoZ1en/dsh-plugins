@@ -63,8 +63,18 @@ export function createDeskTabs(React, { store, actions }, { button }, DeskContex
         if (last.keyboard) revealTab(tab)
       }
       rail?.layout()
-    })
-    useLayoutEffect(() => { revealTab(ref.current?.querySelector('[aria-selected=true]')) }, [selected])
+    }, [rail, items])
+    useLayoutEffect(() => {
+      const row = ref.current
+      if (!row) return
+      const reveal = () => revealTab(row.querySelector('[aria-selected=true]'))
+      // The header commits before the boards. Measuring here forces layout
+      // with the old guest geometry and before the PDF has paused.
+      const win = row.ownerDocument?.defaultView
+      if (!rail || !win?.requestAnimationFrame) { reveal(); return }
+      const id = win.requestAnimationFrame(reveal)
+      return () => win.cancelAnimationFrame(id)
+    }, [rail, selected])
     return h('div', { ref, role: 'tablist', 'aria-label': label, className: 'kden-tablist kden-' + variant + '-tabs' },
       items.map((item, index) => {
         const gesture = rail?.handleTitle(item.id)
@@ -112,8 +122,9 @@ export function createDeskTabs(React, { store, actions }, { button }, DeskContex
     const menuId = React.useId()
     const [request, setRequest] = useState(null)
     const desk = desks.find(item => item.id === request?.deskId)
+    const items = React.useMemo(() => desks.map(({ id, name }) => ({ id, label: name })), [desks])
     return h(React.Fragment, null,
-      h(Tabs, { variant: 'desk', label: t('desk'), selected, items: desks.map(({ id, name }) => ({ id, label: name })), onSelect: actions.openDesk,
+      h(Tabs, { variant: 'desk', label: t('desk'), selected, items, onSelect: actions.openDesk,
         menuId, contextId: desk?.id, onContext: (deskId, trigger, point) => setRequest({ deskId, trigger, point }) }),
       // DSH counts every [role=menu] as a modal, even a closed popover.
       // Only mount the semantic menu while a real Desk menu was requested.
@@ -121,5 +132,6 @@ export function createDeskTabs(React, { store, actions }, { button }, DeskContex
         dismiss: () => setRequest(null), items: denDeskContextItems(desks, desk.id, t, actions.openBoardDialog) }) : null)
   }
 
-  return { Tabs, DeskTabs }
+  return { Tabs, DeskTabs: React.memo(DeskTabs, (a, b) => a.selected === b.selected && a.t === b.t &&
+    a.desks.length === b.desks.length && a.desks.every(({ id, name }, i) => id === b.desks[i].id && name === b.desks[i].name)) }
 }

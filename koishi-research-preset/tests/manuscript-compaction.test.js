@@ -68,7 +68,7 @@ async function fixture({ profile = 'manuscript', body = STATE, finish = { kind: 
   const seqs = [5, 18, 8];
   const events = new Map(messages.map((message, i) => [seqs[i], { seq: seqs[i], type: `${message.role}/message`, message }]));
   const session = {
-    id: 'manuscript-adapter', surface: { nodes: seqs }, eventAt: seq => events.get(seq), deriveEventMessage: event => event.message,
+    id: 'manuscript-adapter', surface: { nodes: seqs }, readonlyView: () => ({ readEvents: async seq => [events.get(seq)], getState: () => ({ meta: { registered: true } }) }), deriveEventMessage: event => event.message,
     requestHeader: () => ({ config: { provider: 'current', model: 'active' } }), toolHistory: () => history,
   };
   class Base { static Config = {}; constructor(ctx, cfg) { this.ctx = ctx; this.config = cfg; } }

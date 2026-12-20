@@ -4,8 +4,8 @@ import { startDenLocalPathMigration } from '../src/den-apply.mjs'
 import { createDenState, DEN_STORAGE_KEY } from '../src/den-state.mjs'
 import { createDenFileRuntime } from '../src/den-file-model.mjs'
 
-const id = '00000000-0000-4000-8000-000000000001'
-const pdfId = '00000000-0000-4000-8000-000000000002'
+const id = '4096754d-70f4-4cf7-975a-78e72567e67d'
+const pdfId = '0603b2e4-4a2d-438c-b099-b80d5d73e0ca'
 const note = { name: 'Notes.md', type: 'note', documentId: id }
 const pdf = { name: 'Paper.pdf', type: 'pdf', documentId: pdfId, page: 11, zoom: 1.25 }
 const notePath = '/docs/Notes.md', pdfPath = '/other/Paper.pdf'

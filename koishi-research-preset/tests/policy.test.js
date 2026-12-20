@@ -42,9 +42,8 @@ function toolPolicyFixture() {
   const ctx = {
     systemPrompt: { variable() {}, context() {} },
     tools: {
-      guard() {},
-      schemas,
-      // 0.2.2-rc.5 has no presentAs: native execution belongs to a preset row.
+      setHosts() {},
+      getAll: schemas,
       restrict(filter) {
         assert.deepEqual(Object.keys(filter), ['deny'], 'policy must never create an allowlist');
         assert.ok(filter.deny.length > 0);
@@ -82,7 +81,7 @@ test('tool policy denies the complement of approved capabilities, preserving res
   assert.deepEqual(f.modes, []);
   assert.deepEqual(f.filters, [{ deny: ['skills_mcp_manager', 'plugin_manager'] }]);
   assert.deepEqual(f.schemas(f.research).map(tool => tool.name), ['session_search', 'mcp__sage__sage_run', 'working_directory', 'read']);
-  assert.deepEqual(inheritedUnapprovedTools({ schemas: () => [] }), []);
+  assert.deepEqual(inheritedUnapprovedTools({ getAll: () => [] }), []);
 });
 
 test('every management tool registered after apply is hidden without recursive restriction churn', () => {
@@ -259,7 +258,7 @@ test('unknown future globals are denied initially and late without touching othe
 test('all approved exact names may arrive late without enabling providers or copying schemas', () => {
   const f = toolPolicyFixture(); apply(f.ctx);
   assert.equal(new Set(APPROVED_TOOLS).size, APPROVED_TOOLS.length);
-  assert.equal(APPROVED_TOOLS.length, 42);
+  assert.equal(APPROVED_TOOLS.length, 30);
   assert.ok(Object.isFrozen(APPROVED_TOOLS));
   for (const name of APPROVED_TOOLS) {
     f.register(name);

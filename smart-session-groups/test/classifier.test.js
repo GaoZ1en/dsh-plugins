@@ -81,9 +81,9 @@ test('late membership guard blocks transcript dispatch after provider preparatio
   assert.equal(streamCalls,0);
 });
 test('reuse prompt includes protected existing groups and known assignment counts without merging authority',()=>{
-  const d=document();d.groups=[{id:'g',parentId:null,name:'Quantum gravity',description:'Research',manualLock:true}];
+  const d=document();d.groups=[{id:'g',parentId:null,name:'Product design',description:'Research',manualLock:true}];
   d.assignments={s:{groupId:'g'},t:{groupId:'g'}};
-  const input=JSON.parse(classificationInput(d,'s',{messages:[{role:'user',text:'New boundary charge computation'}],truncated:false}));
+  const input=JSON.parse(classificationInput(d,'s',{messages:[{role:'user',text:'New component review'}],truncated:false}));
   assert.equal(input.existingGroups[0].knownAssignedCount,2);
   assert.equal(input.existingGroups[0].manualLock,true);
   assert.match(CLASSIFICATION_SYSTEM,/at most ONE/);

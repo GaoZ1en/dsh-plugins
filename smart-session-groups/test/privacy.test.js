@@ -2,8 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
-import { targetSDK } from './target-sdk.js';
-import { captureWindow, windowDialogue } from '../src/privacy.js';
+import { captureSource, windowDialogue } from '../src/privacy.js';
 import { loadSource } from '../src/index.js';
 import { classifyWithModel } from '../src/classifier.js';
 import { createWorkspace } from '../src/domain.js';
@@ -47,15 +46,17 @@ for(const state of ['not-claimed','cancelled','rewritten','copied','source-ref',
   assert.deepEqual(d.extract(state==='old-id'?2:0,state==='overwritten'?[event.seq]:[]),[]);
 });
 
-test('the service is resolved on each check; neither returned objects nor provider identity are trusted',()=>{
-  const issued={since:0,epoch:'first'};
-  let service={grouping:()=>issued};
-  const ctx={get(name){assert.equal(name,'koishiDeskPrivacy');return service;}};
-  const window=captureWindow(ctx,'s');assert.equal(window.current(),true);
-  issued.since=1;assert.equal(window.current(),false);issued.since=0;
-  service={grouping:()=>({since:0,epoch:'later'})};assert.equal(window.current(),false);
-  service=null;assert.equal(window.current(),false);
-  assert.equal(captureWindow({},'s'),null);
+test('a source follows workspace membership, archive and session identity without a plugin service',()=>{
+  const header={id:'s',createdAt:1,cwd:'/one'}, workspace={sessionIds:['s']};
+  const ctx={agents:new Map(),workspaceRegistry:{get:()=>workspace,archivedSessionIds:[]}};
+  const binding=captureSource(ctx,'w','s',header);assert.equal(binding.current(),true);
+  for(const patch of [{id:'other'},{cwd:'/two'},{createdAt:2},{origin:'subagent'},{delegationDepth:1}]) {
+    assert.equal(binding.current({...header,...patch}),false);
+  }
+  ctx.agents.set('s',{session:{header:{...header,createdAt:2}}});assert.equal(binding.current(),false);
+  ctx.agents.clear();ctx.workspaceRegistry.archivedSessionIds.push('s');assert.equal(binding.current(),false);
+  ctx.workspaceRegistry.archivedSessionIds=[];workspace.sessionIds=[];assert.equal(binding.current(),false);
+  assert.equal(captureSource(ctx,'w','s',header),null);
 });
 
 test('actual classification boundary checks before prepareCall and after awaited preparation',async()=>{
@@ -70,15 +71,19 @@ test('actual classification boundary checks before prepareCall and after awaited
 });
 
 const sdk=process.env.DSH_SDK_ROOT;
-test('installed SDK: actual Session and SessionQuery surface plus inbox distinguish delayed user admission without model traffic',{
+test('installed SDK: automatic grouping sees the new turn; explicit preview sees eligible history',{
   skip:!sdk&&'Set DSH_SDK_ROOT to select an audited Desktop SDK',
-}, async()=>{
-  await targetSDK(resolve(sdk));
+}, async t=>{
   const req=createRequire(join(resolve(sdk),'package.json'));
-  const {Session}=req('@deepseek-ai/dsh-session');
+  const {checkSessionLog,buildSessionHeader}=req('@deepseek-ai/dsh-session');
+  const {Session}=req('@deepseek-ai/dsh-session-store');
+  const {SessionDataService,ArraySessionData}=req('@deepseek-ai/dsh-session-data');
+  const {Context}=req('@deepseek-ai/cordis');
   const {SessionQueryEngine}=req('@deepseek-ai/dsh-session-query');
   const {createUserMessage}=req('@deepseek-ai/dsh-llm');
-  const session=Session.create('sg-privacy-test'),events=[];
+  const root=new Context(),id='sg-privacy-test';t.after(()=>root.fiber.dispose());
+  const data=new ArraySessionData(checkSessionLog(id,buildSessionHeader(id),[],0,'snapshot'),new SessionDataService(root));
+  const session=Session.fromData(data,{mode:'create'}),events=[];
   const append=(...args)=>events.push(session.append(...args));
   for(const [index,text] of ['Private','New'].entries()) {
     const user=createUserMessage({source:{kind:'user'},content:[{type:'text',text}]});
@@ -90,10 +95,21 @@ test('installed SDK: actual Session and SessionQuery surface plus inbox distingu
   }
   const engine=Object.create(SessionQueryEngine.prototype);
   engine._corpus={load:id=>{assert.equal(id,session.id);return {header:session.header,inheritedEventCount:0,events};}};
-  const ctx={sessionQuery:engine,workspaceRegistry:{get:()=>({sessionIds:[session.id]}),archivedSessionIds:[]},agents:new Map(),
-    get:()=>({grouping:(id,header)=>id===session.id && header?.createdAt===session.header.createdAt?{epoch:'a',since:1}:null})};
-  const source=await loadSource(ctx,'w',session.id,new AbortController().signal,captureWindow(ctx,session.id,session.header));
+  const ctx={sessionQuery:engine,workspaceRegistry:{get:()=>({sessionIds:[session.id]}),archivedSessionIds:[]},agents:new Map()};
+  const load=end=>loadSource(ctx,'w',session.id,new AbortController().signal,captureSource(ctx,'w',session.id,session.header,end));
+  const source=await load(events.at(-1).seq);
   assert.equal(source.eligible,true);assert.deepEqual(source.dialogue,[{role:'user',text:'New'}]);
+  assert.equal((await load(4)).eligible,false);
+  assert.deepEqual((await load()).dialogue.map(m=>m.text),['Private','New']);
+});
+
+test('same-length RC.1 surface and log from different SessionData incarnations are not combined',()=>{
+  const d=dialogue();d.splice([visible]);d.splice([],1);d.commit(visible);
+  const log={events:d.events,session:{id:'s',createdAt:10},inheritedEventCount:0};
+  const surface={...log,capturedThroughSeq:d.events.length-1};
+  assert.deepEqual(windowDialogue(surface,log,0),[{role:'user',text:'Visible'}]);
+  assert.deepEqual(windowDialogue(surface,{...log,session:{id:'s',createdAt:11}},0),[]);
+  assert.deepEqual(windowDialogue(surface,{...log,session:{id:'other',createdAt:10}},0),[]);
 });
 
 for (const action of ['edit','steer']) test(`same-window ${action} keeps original owner and never upgrades a pre-window input`,()=>{

@@ -1,10 +1,9 @@
 import { constants as F, closeSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, join } from 'node:path'
-import { validateDenPromptItem } from './den-prompt-model.mjs'
+import { createDenPromptJsonReader, validateDenPromptItem } from './den-prompt-model.mjs'
 
-export const DEN_PROMPT_LIBRARY_LIMIT = 4 * 1024 * 1024
-const MAX_ITEMS = 2048
+const IO_CHUNK = 64 * 1024
 const error = code => Object.assign(Error(code), { code })
 const nat = n => Number.isSafeInteger(n) && n >= 0
 const exists = path => {
@@ -44,25 +43,30 @@ export function createDenPromptStore(profileDir) {
     if (!statSync(dir).isDirectory()) throw error('unavailable')
     return true
   }
-  function read(entry = exists(path), write = false) {
+  function read(entry = exists(path), write = false, signal) {
     if (!entry) return { version: 1, seq: 0, items: [] }
     if (write && entry.isSymbolicLink()) throw error('read-only')
     const fd = openSync(path, (write ? F.O_RDWR | F.O_NOFOLLOW : F.O_RDONLY) | F.O_NONBLOCK)
     try {
       const stat = fstatSync(fd)
       if (write && !sameEntry(stat, entry)) throw error('conflict')
-      if (!stat.isFile() || !stat.size || stat.size > DEN_PROMPT_LIBRARY_LIMIT) throw error('unavailable')
-      const bytes = Buffer.alloc(stat.size)
+      if (!stat.isFile() || !Number.isSafeInteger(stat.size) || stat.size <= 0) throw error('unavailable')
+      // Read the opened file's observed extent, not an actively growing stream.
+      const bytes = Buffer.alloc(Math.min(stat.size, IO_CHUNK)), decoder = new TextDecoder('utf-8', { fatal: true })
+      const reader = createDenPromptJsonReader({ envelope: true })
       let offset = 0
-      while (offset < bytes.length) {
-        const n = readSync(fd, bytes, offset, bytes.length - offset, null)
-        if (!n) throw error('unavailable'); offset += n
-      }
       try {
-        const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
-        if (data?.version !== 1 || !nat(data.seq) || !Array.isArray(data.items) || data.items.length > MAX_ITEMS) throw error('unavailable')
+        while (offset < stat.size) {
+          signal?.throwIfAborted()
+          const n = readSync(fd, bytes, 0, Math.min(bytes.length, stat.size - offset), null)
+          if (!n) throw error('unavailable'); offset += n
+          reader.write(decoder.decode(bytes.subarray(0, n), { stream: true }))
+        }
+        reader.write(decoder.decode())
+        const data = reader.finish()
+        if (data?.version !== 1 || !nat(data.seq) || !Array.isArray(data.items)) throw error('unavailable')
         return data
-      } catch { throw error('unavailable') }
+      } catch { signal?.throwIfAborted(); throw error('unavailable') }
     } finally { closeSync(fd) }
   }
   function indexRows(state) {
@@ -84,14 +88,35 @@ export function createDenPromptStore(profileDir) {
     return { indexes, items: valid, skipped: state.items.length - valid.length }
   }
   function commit(state, before, signal) {
-    const text = JSON.stringify(state)
-    if (Buffer.byteLength(text) > DEN_PROMPT_LIBRARY_LIMIT || state.items.length > MAX_ITEMS) throw error('capacity')
     const temp = join(dir, `.${randomUUID()}.tmp`)
     const fd = openSync(temp, 'wx', 0o600)
     let installed = false
     try {
       try {
-        writeFileSync(fd, text)
+        // Keep the v1 JSON format and quarantined rows, without serializing the
+        // whole library to one more string (or encoded byte buffer).
+        let chunk = '{', separator = ''
+        const append = text => {
+          if (chunk.length + text.length >= IO_CHUNK) {
+            signal?.throwIfAborted()
+            writeFileSync(fd, chunk)
+            chunk = ''
+            if (text.length >= IO_CHUNK) { writeFileSync(fd, text); return }
+          }
+          chunk += text
+        }
+        for (const key of Object.keys(state)) {
+          append(separator + JSON.stringify(key) + ':'); separator = ','
+          if (key !== 'items') { append(JSON.stringify(state[key])); continue }
+          append('[')
+          for (const [i, item] of state.items.entries()) {
+            if (i) append(',')
+            append(JSON.stringify(item))
+          }
+          append(']')
+        }
+        append('}')
+        writeFileSync(fd, chunk)
         // Preserve ordinary read bits (e.g. 0644) without creating a mutable
         // staging inode for other users or copying executable/special bits.
         if (before) fchmodSync(fd, 0o600 | (before.mode & 0o044))
@@ -115,8 +140,8 @@ export function createDenPromptStore(profileDir) {
         typeof arg.id !== 'string' || !arg.id.trim() || arg.id.length > 160 || !nat(arg.rev) || arg.rev === 0) throw error('invalid')
     return { id: arg.id, rev: arg.rev }
   }
-  function snapshot() {
-    const result = directory(false) ? indexRows(read()) : { items: [], skipped: 0 }
+  function snapshot(signal) {
+    const result = directory(false) ? indexRows(read(undefined, false, signal)) : { items: [], skipped: 0 }
     return { items: result.items, skipped: result.skipped }
   }
   return {
@@ -133,7 +158,7 @@ export function createDenPromptStore(profileDir) {
       const db = new DatabaseSync(lock)
       try {
         db.exec('PRAGMA busy_timeout=500; BEGIN IMMEDIATE')
-        const before = exists(path), state = read(before, true)
+        const before = exists(path), state = read(before, true, signal)
         const { indexes, items } = indexRows(state)
         const index = indexes.get(arg.id), previous = items.find(row => row.id === arg.id)
         if ((index !== undefined && !previous) || (previous?.rev ?? 0) !== arg.rev || (!previous && op !== 'save')) throw error('conflict')

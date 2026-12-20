@@ -55,7 +55,8 @@ export function observeNativeWebCommits(guest, onCommitted) {
 }
 
 export function createWebCarrier(host, handlers, environment = globalThis) {
-  const bridge = environment.dshDesktop?.browser
+  const desktop = environment.dshDesktop
+  const bridge = desktop?.protocolVersion === 1 ? desktop.browser : undefined
   if (!bridge || typeof bridge.acquire !== 'function' || typeof bridge.release !== 'function') {
     return createIframeCarrier(host, handlers, environment)
   }
@@ -100,8 +101,8 @@ export function createWebCarrier(host, handlers, environment = globalThis) {
   }
   void (async () => {
     try {
-      // Keep the old personal scope to reuse process-local website storage;
-      // this does not inspect cookies or promise persistence across app restarts.
+      // Only Desktop chooses the partition, including the persistent personal
+      // scope on the customized build. Never read or migrate login data.
       const reservation = await bridge.acquire('dsh-dots:personal-browser')
       if (disposed) { await bridge.release(reservation.lease); return }
       lease = reservation.lease
@@ -160,6 +161,7 @@ function createIframeCarrier(host, handlers, environment) {
   let currentUrl = handlers.initialUrl || 'about:blank'
   const frame = environment.document.createElement('iframe')
   frame.className = 'kw-iframe'
+  frame.setAttribute('data-sidebar-browser-frame', 'iframe')
   frame.setAttribute('title', 'Web')
   frame.setAttribute('referrerpolicy', 'no-referrer')
   frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox')

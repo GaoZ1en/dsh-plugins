@@ -1,10 +1,10 @@
+import { nativeView } from './native-view.js';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 export const name = 'koishi-research-reviewer';
 export const inject = ['tools', 'systemPrompt'];
 export const REVIEWER_PRESET = name;
-const ROLE_TOOLS = ['review_read', 'review_search', 'review_edit'];
 const CAPTURE = 'structured_output';
 const REVIEW_LABEL = 'Research completion review';
 const runs = new Map();
@@ -213,22 +213,6 @@ export function apply(ctx) {
     for (const run of owner.active) run.controller.abort(new ReviewerError('REVIEW_PRESET_UNLOADED', 'Reviewer preset was unloaded.'));
   });
 
-  // `restrict` is model-facing only. Keep the complement current without
-  // masking definitions inherited by the real child from this preset's layer.
-  const hidden = new Set();
-  const hideGlobals = () => {
-    const extra = tools.schemas().map(schema => schema.name).filter(key => !ROLE_TOOLS.includes(key)
-      && key !== CAPTURE && !hidden.has(key));
-    for (const key of extra) hidden.add(key);
-    if (!extra.length) return;
-    try { tools.restrict({ deny: extra }); } catch (error) {
-      for (const key of extra) hidden.delete(key);
-      throw error;
-    }
-  };
-  ctx.on('tools/change', hideGlobals);
-  hideGlobals();
-
   ctx.on('agent/created', ({ agent }) => {
     const run = reviewerRole(agent, owner, true);
     if (run) agent.model.select(run.model);
@@ -244,12 +228,13 @@ export function apply(ctx) {
     }
     // A fresh review cannot be steered with another agent's messages or a
     // second user request once the designated opening has been admitted.
-    if (event.messages.some(message => ['agent-message', 'agent-relay'].includes(message.source?.kind))) return { kind: 'reject' };
-    if (run.turn !== undefined) return run.turn === event.turn && !event.messages.some(message => message.source?.kind === 'user')
+    const external = message => ['user', 'agent-message', 'agent-relay'].includes(message.source?.kind);
+    if (run.turn !== undefined) return run.turn === event.turn && !event.messages.some(external)
       ? next() : { kind: 'reject' };
-    const task = event.messages.find(message => message.source?.kind === 'user' &&
-      message.content?.some(block => block.type === 'text' && block.text === run.prompt[0].text));
-    if (!task) return { kind: 'reject' };
+    const inputs = event.messages.filter(external);
+    const task = inputs[0];
+    if (inputs.length !== 1 || task.source.kind !== 'agent-message' || task.source.senderSessionId !== run.parentId ||
+      !task.content?.some(block => block.type === 'text' && block.text === run.prompt[0].text)) return { kind: 'reject' };
     const decision = await next();
     if (decision.kind !== 'enter' || !decision.messages.some(message => message.id === task.id)) return { kind: 'reject' };
     run.signal.throwIfAborted();
@@ -281,7 +266,7 @@ export function apply(ctx) {
       }
     } };
     definitions.set(name, definition);
-    tools.register(definition, { when: ({ agent }) => reviewerRole(agent, owner, true) !== undefined });
+    tools.register(definition);
   }
 
   add('review_read', 'Use id "index" to list the current task sources, submitted drafts and available evidence. Read an item by its id to get its text and a citation.', readParameters,
@@ -360,22 +345,25 @@ export function apply(ctx) {
       return { recorded: true };
     },
   };
-  tools.register(capture, { when: ({ agent }) => reviewerRole(agent, owner, true) !== undefined });
+  tools.register(capture);
+  // Match identities, not names: ambient tools and namesakes cannot participate.
+  tools.setHosts(nativeView((definition, agent) => reviewerRole(agent, owner) !== undefined &&
+    (definition === capture || definitions.get(definition.name) === definition)));
   tools.guard(exec => {
     const run = reviewerRole(exec.agent, owner, true);
-    if (!run || run.turn === undefined || !exec.toolSet || exec.parent !== undefined || exec.signal.aborted) return deny('Tool call is outside an authorized reviewer model step.');
+    if (!run || run.turn === undefined || exec.toolStep?.agent !== exec.agent || exec.parent !== undefined || exec.signal.aborted) return deny('Tool call is outside an authorized reviewer model step.');
     if (run.capture) return deny('The verdict for this review was already submitted.');
     if (!routeMatches(run, exec.agent)) {
       run.routeMismatch = true;
       return deny('Reviewer model does not match its fixed host route.', 'REVIEW_ROUTE_MISMATCH');
     }
-    const definition = tools.executable(exec.name, exec.agent, exec.toolSet);
+    const definition = exec.definition && exec.toolStep.declares(exec.definition) ? exec.definition : undefined;
     if (exec.name === CAPTURE && definition === capture) {
       try {
-        if ([...run.repairs.keys()].some(id => !run.readIds.has(id) || run.readIds.get(id) === exec.toolSet)) {
+        if ([...run.repairs.keys()].some(id => !run.readIds.has(id) || run.readIds.get(id) === exec.toolStep)) {
           throw invalid('Reread each edited deliverable in an earlier step before submitting your verdict.');
         }
-        run.captures.set(exec, validateReport(exec.arguments, run, exec.toolSet));
+        run.captures.set(exec, validateReport(exec.arguments, run, exec.toolStep));
       } catch (error) { return deny(error.message, error.code); }
       return undefined;
     }
@@ -405,9 +393,9 @@ export function apply(ctx) {
       entry.apply?.();
       if (entry.citation) {
         if (!run.citable.has(entry.citation.ref)) {
-          run.citable.set(entry.citation.ref, { ...entry.citation, producedIn: exec.toolSet });
+          run.citable.set(entry.citation.ref, { ...entry.citation, producedIn: exec.toolStep });
         }
-        if (!run.readIds.has(entry.citation.id)) run.readIds.set(entry.citation.id, exec.toolSet);
+        if (!run.readIds.has(entry.citation.id)) run.readIds.set(entry.citation.id, exec.toolStep);
       }
     }
   });
@@ -420,7 +408,7 @@ function reviewConfig(config) {
     || (reviewTimeoutMs !== undefined && (!Number.isSafeInteger(reviewTimeoutMs) || reviewTimeoutMs < 1 || reviewTimeoutMs > 2_147_483_647))) {
     throw new ReviewerError('REVIEW_CONFIG', 'Configure a fixed reviewer provider/model, optional reasoning effort and valid review deadline.');
   }
-  // An explicit undefined overrides same-route parent effort in rc.5's spread.
+  // An explicit undefined overrides same-route parent effort in rc.1's spread.
   return { model: { provider: reviewer.provider, model: reviewer.model, reasoningEffort: reviewer.reasoningEffort }, reviewTimeoutMs };
 }
 
@@ -431,7 +419,7 @@ export async function runReview(ctx, { agent, config, packet, signal, onEvidence
   const prepared = preparePacket(packet);
   const subagents = ctx.subagents;
   const spawn = subagents.getProvider('spawn');
-  if (spawn?.inheritsParentContext !== false || typeof spawn.prepareContinuable !== 'function'
+  if (spawn?.inheritsParentContext !== false || spawn.continuable !== true
     || !['agentPreset', 'agentOptions', 'depthLimit'].every(key => spawn.capabilities?.[key] === true)) {
     throw new ReviewerError('REVIEW_SPAWN_UNAVAILABLE', 'The isolated in-process spawn provider is unavailable.');
   }

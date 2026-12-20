@@ -83,6 +83,15 @@ test('only actual delivered closing text rings on settlement', () => {
   assert.doesNotMatch(JSON.stringify(after), /Actual delivered assistant text|runtime summary/);
 });
 
+test('cancellations and unknown RC.1 queue targets never ring', () => {
+  const before = fold(fresh(), catalog(0));
+  for (const patch of [{outcome:'canceled'}, {target:'unknown'}]) {
+    const event = inbox(1, 7000, message());
+    Object.assign(event.data, patch);
+    assert.equal(applyEvent(before, event), before);
+  }
+});
+
 test('ignores unrelated, unknown-sender, inherited, and replaced messages', () => {
   const state = fold(init({}, 4), catalog(4), catalog(5, 'child-b', { name: 'checker' }));
   const [first, second] = view(state);

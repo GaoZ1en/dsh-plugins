@@ -1,0 +1,13 @@
+{
+  "name": "@koishi/dsh-chat-science",
+  "version": "0.1.0-rc.3.public.1",
+  "license": "SEE LICENSE IN LICENSE",
+  "description": "Tool allowlist for Chat with opt-in calculations, plots, local notes and image tools.",
+  "private": true,
+  "type": "module",
+  "engines": { "dsh": "0.3.0-rc.1" },
+  "exports": { ".": "./index.js", "./package.json": "./package.json", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "files": ["index.js", "memory.js", "science.js", "runner.js", "cell.py", "locale/*.json", "icon.svg", "cordis.patch.yml", "README.md"],
+  "scripts": { "test": "node --test tests/*.test.js" }
+}

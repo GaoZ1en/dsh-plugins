@@ -4,13 +4,10 @@ import { activateDenClient, closeDenResources, denClientLifetime } from './den-c
 import { createDenActions } from './den-controller.mjs'
 import { createDenState } from './den-state.mjs'
 import { createDenUI } from './den-ui.mjs'
-import { createDenDropRouter, installDenNativeDropSlot } from './den-safety.mjs'
 import { createDeskPreferences } from './preferences.mjs'
 import { createDeskSettings } from './settings/view.mjs'
 import { createDeskDocuments } from './runtime/documents.mjs'
 import { connectDeskTools, createDeskHost } from './runtime/host.mjs'
-import { createMemoryUI } from './memory-ui/index.mjs'
-import { createMemoryClient, registerMemoryHealth } from './runtime/memory.mjs'
 import { mountDeskPrompts } from './runtime/prompts.mjs'
 import { connectDeskSessions } from './runtime/sessions.mjs'
 import { installDeskShortcuts } from './runtime/shortcuts.mjs'
@@ -61,27 +58,14 @@ function mountDesk(ctx, host, assets, life, onStop) {
   const { WebSurface, PinForm, view } = surfaces.connect(actions)
   const { toolsHosting, resolveNativeClose } = connectDeskTools(ctx, store, onStop)
   const PromptSessionScope = mountDeskPrompts(ctx, host, assets, locale, onStop)
-  // Stock rc.5 listens for drops on the document, not on each occurrence.
-  // Keep its intake and scope it to one embedded composer, never to focus.
-  const slots = ctx.slots
-  if (slots.entries && slots.entriesOfSlot && slots.subscribe) {
-    const drag = ctx.get('fileDrag')
-    const router = createDenDropRouter({ readFileDrag: typeof drag?.read === 'function' ? data => drag.read(data) : undefined })
-    onStop(installDenNativeDropSlot(React, slots, { router, scope: PromptSessionScope }))
-    onStop(router.install(host.win, () => actions.notice.set('dropUnavailable')))
-  }
   const { QuickOpen, controls } = installDeskShortcuts({ host, actions, resolveNativeClose, t, React, onStop })
   const ui = createDenUI(React, {
-    store, deskPrefs, actions, createPortal, locale, PromptSessionScope, toolsHosting, rightbar: ctx.get('sidebarRight'),
+    store, deskPrefs, actions, createPortal, locale, PromptSessionScope, toolsHosting,
     ...sessions.view, ...documents.view, pickFile: documents.pickFile(actions), ...view, ...controls,
   })
-  const memory = createMemoryClient(host.win)
-  onStop(() => memory.dispose())
-  registerMemoryHealth(ctx, memory)
-  const { MemorySwitch, MemorySettings } = createMemoryUI(React, { memory, createPortal })
-  const Settings = createDeskSettings(React, { deskPrefs, web: view.web, PinForm, SnippetConfig: documents.settings(actions), MemorySettings })
+  const Settings = createDeskSettings(React, { deskPrefs, web: view.web, PinForm, SnippetConfig: documents.settings(actions) })
   registerDeskSlots(ctx.slots, assets, {
-    ...ui, Settings, MemorySwitch, QuickOpen, WebSurface, TerminalBody: view.TerminalBody,
+    ...ui, Settings, QuickOpen, WebSurface, TerminalBody: view.TerminalBody,
   })
-  registerDeskAppearance(ctx, React, deskPrefs)
+  registerDeskAppearance(ctx, React, deskPrefs, assets.observatory)
 }

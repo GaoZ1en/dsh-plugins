@@ -1,6 +1,6 @@
-# Implementation contract — 0.3.0-rc.9.public.1
+# Implementation contract — 0.3.0-rc.11.public.1
 
-The supported DSH versions are listed in the package manifest. The client build baseline is the public npm release of `@deepseek-ai/dsh-client-ui-workspace` 0.2.2-rc.1. Tests use ESM JavaScript, node:test, Cordis 4.1.0 and React 18.3.1. Installation/profile changes are separate from local development.
+The DSH and public npm `@deepseek-ai/dsh-client-ui-workspace` baseline is 0.3.0-rc.1. Tests use ESM JavaScript, node:test, Cordis 4.2.0 and React 19.3.1. Installation/profile changes are separate from local development.
 
 ## Domain and persistence
 
@@ -14,13 +14,13 @@ AI only adds groups and assigns unlocked sessions. Model output permits at most 
 
 Original grouping domain: `koishi_smart_session_groups`, v1, workspaces and metadata tables. [Global settings](<src/global-settings.js>) use a separate v1 domain, `koishi_smart_session_groups_settings`, configuration table. Legacy rows remain unchanged during migration/global saves. Unique configured legacy settings are preserved; distinct routes or parameters require explicit choice. Group caps cannot be lowered below existing stored group counts. Global and workspace writes share a durability lock.
 
-## Desk privacy
+## Source validation and explicit consent
 
-[Host authorization](<src/privacy.js>) dynamically resolves `ctx.get('koishiDeskPrivacy')?.grouping(sessionId, header)`. Only a synchronous valid `{epoch:string,since:number}` is readable; absent, malformed, asynchronous and thrown results deny AI use. Headers come from the Host registry/query, never the browser. The epoch is held only by in-memory guards, not in documents, usage, RPC responses or model input. Every source must stay in its original epoch and keep the same inclusive `since` floor. This plugin does not query memory entries.
+The addon no longer consults Desk. The existing `settings.enabled` flag alone is **not consent** for independent automatic grouping. On read, the store treats it as false unless `settings.autoScope` is `completed-turn-v1`, including in undo snapshots. Reads do not rewrite stored records. Only a fresh enable confirmation with the current model revision records the scope; disabling removes it. New workspaces start disabled. Older releases may reject records containing the optional scope, so back up before upgrading.
 
-The Host pairs the current `readSurface` cut with a replay-validated `readSession` log. Both queues are reconstructed from `agent/inbox/spliced` positions. Only fresh non-inherited owner user IDs enqueued in-window, claimed rather than cancelled, then committed with matching source and content as visible originals are evidence. Delegated principals are excluded. Pending owner edits and immediate next-turn → next-step transfers may retain identity only when the predecessor was itself eligible. Context/tool messages, replacements, private inputs admitted late and replies following mixed inputs are excluded. At least one eligible user text is required before quota reservation or prediction. Automatic work captures a grant at turn end; requeues retain it, not a refreshed one.
+The [Host](<src/privacy.js>) pairs the current `readSurface` cut with the `readSession` log, matching session identity, inherited length and sequence range. Both queues are reconstructed from `agent/inbox/spliced` positions. Only non-inherited owner inputs claimed rather than cancelled, then committed with matching source and content as visible originals are evidence. Delegated principals, replacement messages and replies after mixed inputs are excluded. At least one eligible user text is required before quota reservation or prediction. Automatic jobs bind to the new completed turn; manual classification can include eligible history regardless of prior Desk settings.
 
-Manual previews bind a one-use UUID to workspace, revision, grouped scope, configuration and candidate grants on the Host (15 minutes, at most 32 previews). The selected subset is checked again when queued. Failed starts discard the local selection and one-use reference. Retry refetches the current scope only, never automatically resubmits. Prepare and stream boundaries revalidate the entire draft because the virtual tree includes earlier proposals. A changed grant invalidates partial and completed suggestions, including after cancellation. Both automatic and staged writes recheck inside the synchronous storage updater. A later switch cannot undo already-dispatched calls, reserved quota or committed changes. Manual grouping uses no grant.
+Manual previews bind a one-use UUID to workspace, revision, grouped scope, configuration and candidate session identities on the Host (15 minutes, at most 32 previews). Preview uses no model. Generation requires a confirmed selection; application requires separate confirmation. Failed starts discard the local selection and one-use reference. Prepare and dispatch boundaries revalidate the draft because the virtual tree includes earlier proposals. Session identity, membership, locks and source changes can invalidate work. Both automatic and staged writes recheck inside the synchronous storage updater. Cancellation cannot undo dispatched calls, reserved quota or committed changes.
 
 ## RPC
 
@@ -34,11 +34,11 @@ connection.rpc.call('/api', 'koishi.smartGroups.' + operation, payload, signal)
 Eleven operations:
 
 - `snapshot {workspaceId}` → `{document,sessionIds,status,configRevision}`. Document settings combine shared configuration and workspace enabled.
-- `mutate {workspaceId,expectedRevision,operation,configRevision?}` → `{document,configRevision}`. Config revision is required for enabling automatic classification; ordinary manual mutations/disabling do not require it.
+- `mutate {workspaceId,expectedRevision,operation,configRevision?,autoScope?}` → `{document,configRevision}`. Config revision and `autoScope:'completed-turn-v1'` are required for enabling automatic classification, not for disabling it or ordinary manual mutations.
 - `models {}` → `{providers:[{id,name,models:[{id,name}],error?}]}`.
 - `globalSettings {}` → `{revision,settings,migration}`.
 - `updateGlobalSettings {expectedRevision,settings,confirmed:true}` → the same global view. Settings is the full shared object, excluding enabled.
-- `preview {workspaceId,includeGrouped?:boolean}` → `{previewId,sessionIds,count,limit,notice,configRevision,privacySkipped}`. Ungrouped first, privacy checks before ≤200 candidate surface reads, ≤50 returned IDs.
+- `preview {workspaceId,includeGrouped?:boolean}` → `{previewId,sessionIds,count,limit,notice,configRevision}`. Ungrouped first, ≤200 candidate surface reads, ≤50 returned IDs.
 - `classify {workspaceId,previewId,sessionIds,confirmed:true,maxCalls,includeGrouped?:boolean,configRevision}` → `{queued,batchId}`. This generates suggestions only. Count ≤maxCalls≤50; grouped scope must be explicit.
 - `applyBatch {workspaceId,batchId,expectedRevision,confirmed:true}` → `{document,batch}`. Applies all ready successes atomically, accepting no client result/subset payload.
 - `discardBatch {workspaceId,batchId}` → `{discarded:true,batch}`.
@@ -55,7 +55,7 @@ Configuration is bound to consent and work using durable revision plus an epheme
 
 ## Client integration
 
-[Builder](<scripts/build-client.mjs>) pins the public npm client and checks that its transformations can restore the upstream bytes. Addon CSS has distinct class and tag identifiers, retaining the original rules without relying on the native workspace module's generated class names. The addon keeps the original uiWorkspace provider, composer dependency, native menus and shortcuts. Sidebar occurrences own unique alias child declarations and mirror native extension entries through public slot APIs. No original apply is rerun. If Automation 1.0.27 has already wrapped the official occurrence, the addon accepts that known wrapper and registers its own grouped occurrence. Automation can then wrap the new winner; Tasks keeps the native store and shows groups, while Scheduled uses its own store and the ungrouped native renderer with the same authorized aliases.
+[Builder](<scripts/build-client.mjs>) pins the public npm client and checks that its transformations can restore the upstream bytes. Addon CSS uses scoped class names in RC.1 module metadata. The addon keeps the original uiWorkspace provider, composer dependency, native menus and shortcuts. Sidebar occurrences own unique alias child declarations and mirror native extension entries through public slot APIs. No original apply is rerun. Historical Automation wrapper tests are not a compatibility guarantee for RC.1.
 
 [Adapter](<src/client-addon.js>) adds one native workspace leaf item that opens document-flow management, and a `settings.section` registration. It adds no submenu, command-popup provider/API, individual-session menu items or manual batch-selection entry; row lock buttons and own-ID drag operations replace those actions. A command on a collapsed workspace uses the exact pinned native view action, then delivers a bounded/expiring event to the mounted grouping UI. Provider/model controls are global, with a separate catalog-error state, wrapping labels, announced values and one Tab stop per searchable option list. Daily quota is visible next to the model controls; invalid advanced fields remain identified even when collapsed. Workspace controls include only the local automatic toggle and grouping operations.
 

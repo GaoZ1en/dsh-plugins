@@ -2,14 +2,6 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { IncomingMessage } from 'node:http'
 import { isIPv4, Socket } from 'node:net'
 
-// Used by Host features restricted to the authenticated local browser owner.
-export function denIsLoopbackOrigin(origin) {
-  try {
-    const { hostname, protocol } = new URL(origin)
-    return (protocol === 'http:' || protocol === 'https:') && ['127.0.0.1', '[::1]', 'localhost'].includes(hostname)
-  } catch { return false }
-}
-
 const localDeskRequest = new AsyncLocalStorage()
 
 const authoritySyntax = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?$/iu
@@ -23,7 +15,7 @@ const loopbackAddress = address => {
 export function denDeskLocalWebOrigin(webServer) {
   try {
     const origin = new URL(webServer.getOrigin())
-    if (denIsLoopbackOrigin(origin.href) && authoritySyntax.test(origin.host) &&
+    if ((origin.protocol === 'http:' || origin.protocol === 'https:') && authoritySyntax.test(origin.host) &&
       !origin.username && !origin.password && origin.pathname === '/' && !origin.search && !origin.hash) return origin
   } catch {}
 }
@@ -55,13 +47,27 @@ export function isLocalDeskRequest(request, webOrigin, { requireOriginForPost = 
 }
 
 export function admitLocalDeskBrowser(connection, request) {
-  const { peer, rejection } = connection.admit(request)
+  // WebServer already owns the native socket. The Fetch signal aborts only
+  // on disconnect, not on a successful response; passing it again would pin
+  // Token's per-request login until logout. Keep cancellation at the handler.
+  const { headers, socket, method, url } = request
+  const { peer, rejection } = connection.admit({ headers, socket, method, url })
   if (rejection !== undefined) return { rejection }
-  if (!peer || peer !== connection.browserPeer || peer.principal?.kind !== 'owner' || peer.signal.aborted) return { rejection: 403 }
-  return { peer }
+  // RC.1 assigns a separate Peer to Desktop and to each Token browser login.
+  // `browserPeer` means in-process code; API and remote logins can be owner too.
+  // Re-admit ONLY official Desktop/browser credentials; require the same Peer.
+  // Connection verifies the private handshake or audience, signature and
+  // revocation. Cookie names/versions alone never authorize a request.
+  if (!peer || peer === connection.browserPeer || peer.principal?.kind !== 'owner' || peer.signal.aborted) return { rejection: 403 }
+  const cookies = header(request, 'cookie')
+  const cookie = typeof cookies === 'string' && cookies.split(';').map(pair => pair.trim())
+    .filter(pair => pair.startsWith('dsh-desktop-session=') || /^dsh-auth-[A-Za-z0-9_-]{43}=v1\./u.test(pair)).join('; ')
+  if (!cookie) return { rejection: 403 }
+  const verified = connection.admit({ headers: { host: header(request, 'host'), cookie }, socket: request.socket })
+  return verified.peer === peer && !peer.signal.aborted ? { peer } : { rejection: 403 }
 }
 
-// rc.5 connection/request is the official authenticated /api waterfall. Do
+// RC.1 connection/request wraps the authenticated /api transport. Do
 // not install another native route ahead of it, which would bypass the Host's
 // other connection middleware. Only Desk's exact private routes are gated.
 export function installDenDeskLocalOrigin(ctx, webOrigin, paths) {

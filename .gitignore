@@ -4,6 +4,7 @@ node_modules/
 .test-artifacts/
 .plugin-audits/
 .upstream/
+.verify/
 .tmp/
 .deployment-backups/
 *.tgz

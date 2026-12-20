@@ -51,7 +51,7 @@ test('one runtime ticker covers all selected sheets, hidden notes stay writable,
 
 test('stale first resume cannot resurrect bytes or fork an unbounded set of readers under rapid selection', async () => {
   const b = board('pdf', 'page.pdf'), runtime = createDenFileRuntime({ pollMs: Infinity }), slow = gate(); let reads = 0
-  const reader = async () => ++reads === 2 ? slow.promise : file(`%PDF-${reads}`)
+  const reader = async () => ++reads === 2 ? slow.promise : file(`%PDF-${reads}`, 'page.pdf', `v${reads}`)
   try {
     await runtime.bind(b, { reader }); const jobs = []
     for (let i = 0; i < 8; i++) { await runtime.setActiveSheets([]); jobs.push(runtime.setActiveSheets([b.id])) }
@@ -59,6 +59,24 @@ test('stale first resume cannot resurrect bytes or fork an unbounded set of read
     slow.resolve(file('%PDF-stale')); await Promise.all(jobs)
     assert.equal(reads, 3); assert.equal(new TextDecoder().decode(snapshot(runtime, b).bytes), '%PDF-3')
   } finally { await runtime.dispose() }
+})
+
+test('hiding during a hot range probe ignores its stale result without invalidating the live source', async t => {
+  const b = board('pdf', 'page.pdf', { path: localPath('page.pdf') }), slow = gate()
+  const runtime = createDenFileRuntime({ pollMs: Infinity })
+  t.after(() => runtime.dispose())
+  let probes = 0, drops = 0, reads = 0
+  const fileAt = version => ({ size: 4 * 1024 * 1024, lastModified: version, async readRange(start, end) {
+    reads++; const chunk = new Uint8Array(end - start); chunk.set(bytes('%PDF-1.4')); return chunk
+  } })
+  const handle = { ...b.file, kind: 'file', isNativeDocument: true, dropCache() { drops++ },
+    getFile() { return ++probes === 2 ? slow.promise : fileAt('v1') } }
+  assert.ok(await runtime.bind(b, { handle }))
+  const first = snapshot(runtime, b)
+  await runtime.setActiveSheets([]); const stale = runtime.setActiveSheets([b.id])
+  await runtime.setActiveSheets([]); const latest = runtime.setActiveSheets([b.id])
+  slow.resolve(fileAt('stale')); await Promise.all([stale, latest])
+  assert.equal(snapshot(runtime, b), first); assert.equal(probes, 3); assert.equal(reads, 1); assert.equal(drops, 0)
 })
 
 test('failed in-flight save preserves later ABA input even when it equals the old baseline at teardown', async () => {

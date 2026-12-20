@@ -1,18 +1,17 @@
 # Verification record
 
-`@koishi/dsh-markdown-copy` 0.1.1. The manifest declares DSH `0.2.2-rc.1`, `0.2.2-rc.3`, and `0.2.2-rc.5`; this release check inspected the `0.2.2-rc.5` Desktop installation only.
+`@koishi/dsh-markdown-copy` 0.1.2-rc.1.public.1 targets DSH `0.3.0-rc.1` only.
 
 ## Release checks
 
-- A clean build under Node 24 reproduced the installed 0.1.1 Client byte for byte. The Host entry, bundle patch, locale resources, icon, and manifest values also match the installed package.
-- With frozen development dependencies (install scripts disabled), `pnpm run check` passed the build and syntax check and ran 80 passing tests, with only the optional DSH frontend test skipped. The run against the installed `0.2.2-rc.5` frontend passed all 81 tests. That frontend check reads only the local built asset and validates the semantic DOM markers; no DSH frontend code is redistributed.
-- The installed Client artifact passed the JSDOM smoke test: module registration, KaTeX source recovery, matching `text/plain` and `text/markdown` payloads, and listener disposal. This test neither activates the installed plugin nor reads the system clipboard.
-- `npm pack --dry-run --ignore-scripts` and the local archive check covered the same 11 package files. The archive contains the self-contained Client (16,618 bytes), the original SVG (438 bytes), the Host entry, patch, English and Chinese metadata, manifest, documentation, and MIT notices. No runtime npm dependencies, development dependencies, or local test artifacts are included.
+- Node 26.13.1 with JSDOM 26.1.0 and KaTeX 0.16.22: build and syntax checks passed; 89 local tests passed, 3 optional SDK tests skipped. With the RC.1 SDK all 92 passed. The generated client matched the corresponding production build byte for byte.
+- The optional tests read the Chat and Primitives clients and exercise the fingerprint-checked native KaTeX copy handler in JSDOM. They verify that selection copying supplies Markdown, then yields to native HTML copying when disposed. No DSH client binaries or SDK sources are bundled.
+- The archive verifier checks 11 files including the standalone client, locales, icon, notices and license. The bundle has no runtime npm dependencies.
 
-To run the optional static frontend check, set `DSH_SDK_ROOT` to the local `@deepseek-ai/dsh` package directory in an installation where `@deepseek-ai/dsh-web-frontend` is its sibling. For a Desktop app that exposes the runtime variables and stores packages inside ASAR, use its ASAR-aware executable:
+To run the optional checks, set `DSH_SDK_ROOT` to a trusted external project containing `node_modules/@deepseek-ai/` with `dsh-client-ui-chat` and `dsh-client-ui-primitives` at `0.3.0-rc.1`, and `cordis` at `4.2.0`. An explicitly supplied incompatible SDK fails the checks.
 
 ```sh
-ELECTRON_RUN_AS_NODE=1 DSH_SDK_ROOT="$DSH_INSTALL_DIR" "$DSH_NODE_EXECUTABLE" --test test/*.test.mjs
+DSH_SDK_ROOT=/path/to/sdk-project npm test --ignore-scripts
 ```
 
 ## Manual checks not run for this release
